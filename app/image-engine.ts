@@ -1,39 +1,392 @@
-import type { FilterPreset } from './filters';
-export type AdjustmentState = { filterId: string; intensity: number; exposure: number; contrast: number; saturation: number; temperature: number; fade: number };
-export const DEFAULT_ADJUSTMENTS: AdjustmentState = { filterId: 'skin', intensity: 0, exposure: 0, contrast: 0, saturation: 0, temperature: 0, fade: 0 };
+import type { ColorGrade, FilterPreset, FilterRecipe, HslColor } from './filters';
 
-export function renderFiltered(source: CanvasImageSource, sourceWidth: number, sourceHeight: number, canvas: HTMLCanvasElement, preset: FilterPreset, adjustments: AdjustmentState, maxEdge = 1400) {
-  const scale = Math.min(1, maxEdge / Math.max(sourceWidth, sourceHeight));
-  const width = Math.max(1, Math.round(sourceWidth * scale)); const height = Math.max(1, Math.round(sourceHeight * scale));
-  canvas.width = width; canvas.height = height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true }); if (!ctx) throw new Error('CANVAS_UNAVAILABLE');
-  ctx.clearRect(0, 0, width, height); ctx.drawImage(source, 0, 0, width, height);
-  if (adjustments.intensity === 0 && adjustments.exposure === 0 && adjustments.contrast === 0 && adjustments.saturation === 0 && adjustments.temperature === 0 && adjustments.fade === 0) return;
-  const data = ctx.getImageData(0, 0, width, height); const pixels = data.data; const mix = adjustments.intensity / 100; const recipe = preset.recipe;
-  const brightness = (recipe.brightness * mix + adjustments.exposure * .65) * 2.55;
-  const contrastValue = recipe.contrast * mix + adjustments.contrast; const contrast = (259 * (contrastValue + 255)) / (255 * (259 - contrastValue));
-  const saturation = 1 + (recipe.saturation * mix + adjustments.saturation) / 100; const temperature = (recipe.temperature * mix + adjustments.temperature) * .72; const tint = recipe.tint * mix * .55;
-  const fade = Math.max(0, recipe.fade * mix + adjustments.fade) / 100; const mono = recipe.monochrome && mix > 0 ? 1 : 0; const vignette = recipe.vignette * mix / 100; const grain = recipe.grain * mix;
-  const cx = width / 2, cy = height / 2, maxDistance = Math.sqrt(cx * cx + cy * cy);
-  for (let i = 0; i < pixels.length; i += 4) {
-    let r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]; const a = pixels[i + 3];
-    r = contrast * (r - 128) + 128 + brightness + temperature + tint; g = contrast * (g - 128) + 128 + brightness - tint * .35; b = contrast * (b - 128) + 128 + brightness - temperature + tint;
-    const l = r * .2126 + g * .7152 + b * .0722; r = l + (r - l) * saturation; g = l + (g - l) * saturation; b = l + (b - l) * saturation;
-    if (mono > 0) { r = l; g = l; b = l; }
-    const castStrength = (recipe.castStrength || 0) * mix;
-    if (castStrength > 0) {
-      const cast = l < 128 ? recipe.shadowCast : recipe.highlightCast;
-      if (cast) { r = r * (1 - castStrength) + cast[0] * castStrength; g = g * (1 - castStrength) + cast[1] * castStrength; b = b * (1 - castStrength) + cast[2] * castStrength; }
-    }
-    r = r * (1 - fade) + (r < 128 ? 30 : 225) * fade; g = g * (1 - fade) + (g < 128 ? 28 : 222) * fade; b = b * (1 - fade) + (b < 128 ? 26 : 218) * fade;
-    if (vignette > 0) { const px = i / 4, x = px % width, y = Math.floor(px / width), d = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2) / maxDistance; const shade = 1 - Math.max(0, d - .42) * vignette * 1.5; r *= shade; g *= shade; b *= shade; }
-    if (recipe.glow && l > 150) { const glow = recipe.glow * mix * ((l - 150) / 105); r += glow; g += glow; b += glow; }
-    if (grain > 0) { const noise = (Math.random() - .5) * grain; r += noise; g += noise; b += noise; }
-    // Keep monochrome presets truly neutral after fade, vignette, glow and grain.
-    if (mono > 0) { const gray = r * .2126 + g * .7152 + b * .0722; r = gray; g = gray; b = gray; }
-    pixels[i] = Math.max(0, Math.min(255, r)); pixels[i + 1] = Math.max(0, Math.min(255, g)); pixels[i + 2] = Math.max(0, Math.min(255, b)); pixels[i + 3] = a;
-  }
-  ctx.putImageData(data, 0, 0);
+export type AdjustmentState = {
+  filterId: string;
+  intensity: number;
+  exposure: number;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+  fade: number;
+};
+
+export const DEFAULT_ADJUSTMENTS: AdjustmentState = {
+  filterId: 'skin',
+  intensity: 0,
+  exposure: 0,
+  contrast: 0,
+  saturation: 0,
+  temperature: 0,
+  fade: 0,
+};
+
+type Hsl = { h: number; s: number; l: number };
+type Rgb = [number, number, number];
+
+const CHANNEL_HUES: Record<HslColor, number> = {
+  red: 0,
+  orange: 30,
+  yellow: 60,
+  green: 120,
+  aqua: 180,
+  blue: 220,
+  purple: 280,
+  magenta: 320,
+};
+
+const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, Number.isFinite(value) ? value : min));
+const clamp01 = (value: number) => clamp(value, 0, 1);
+const lerp = (from: number, to: number, amount: number) => from + (to - from) * amount;
+const smoothstep = (edge0: number, edge1: number, value: number) => {
+  const t = clamp01((value - edge0) / Math.max(0.0001, edge1 - edge0));
+  return t * t * (3 - 2 * t);
+};
+const wrap01 = (value: number) => ((value % 1) + 1) % 1;
+const hueDistance = (a: number, b: number) => Math.abs(((a - b + 0.5) % 1 + 1) % 1 - 0.5);
+
+function rgbToHsl(r: number, g: number, b: number): Hsl {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const lightness = (max + min) / 2;
+  const delta = max - min;
+  if (delta < 0.000001) return { h: 0, s: 0, l: lightness };
+  const saturation = delta / (1 - Math.abs(2 * lightness - 1));
+  let hue = 0;
+  if (max === r) hue = ((g - b) / delta) % 6;
+  else if (max === g) hue = (b - r) / delta + 2;
+  else hue = (r - g) / delta + 4;
+  return { h: wrap01(hue / 6), s: clamp01(saturation), l: clamp01(lightness) };
 }
-export async function loadImageFile(file: File) { const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }); return { bitmap, width: bitmap.width, height: bitmap.height }; }
-export function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality = .92) { return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('EXPORT_FAILED')), type, quality)); }
+
+function hslToRgb(hue: number, saturation: number, lightness: number): Rgb {
+  const h = wrap01(hue);
+  const s = clamp01(saturation);
+  const l = clamp01(lightness);
+  if (s < 0.000001) return [l, l, l];
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hueToRgb = (t: number) => {
+    const wrapped = wrap01(t);
+    if (wrapped < 1 / 6) return p + (q - p) * 6 * wrapped;
+    if (wrapped < 1 / 2) return q;
+    if (wrapped < 2 / 3) return p + (q - p) * (2 / 3 - wrapped) * 6;
+    return p;
+  };
+  return [hueToRgb(h + 1 / 3), hueToRgb(h), hueToRgb(h - 1 / 3)];
+}
+
+function blendHue(from: number, to: number, amount: number) {
+  const delta = ((to - from + 0.5) % 1 + 1) % 1 - 0.5;
+  return wrap01(from + delta * clamp01(amount));
+}
+
+function hashNoise(x: number, y: number, seed: number) {
+  let value = Math.imul((x | 0) + (seed | 0), 0x45d9f3b);
+  value ^= Math.imul((y | 0) + Math.imul(seed | 0, 31), 0x27d4eb2d);
+  value = Math.imul(value ^ (value >>> 16), 0x85ebca6b);
+  return (((value ^ (value >>> 13)) >>> 0) / 0x100000000) - 0.5;
+}
+
+function stringSeed(value: string) {
+  let seed = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    seed ^= value.charCodeAt(index);
+    seed = Math.imul(seed, 16777619);
+  }
+  return seed | 0;
+}
+
+function toneCurve(value: number, curve: FilterRecipe['curve']) {
+  const amount = clamp(curve.amount / 100, -1, 1);
+  const toe = clamp01(curve.toe);
+  const shoulder = clamp01(curve.shoulder);
+  let result = 0.5 + (value - 0.5) * (1 + amount * 0.72);
+  result += (1 - smoothstep(0, 0.58, result)) * toe * 0.07;
+  const highMask = smoothstep(0.42, 1, result);
+  result = lerp(result, 0.92 + (result - 0.92) / (1 + shoulder * 4), shoulder * highMask * 0.6);
+  return result;
+}
+
+function applyGrade(hsl: Hsl, grade: ColorGrade, influence: number) {
+  const amount = clamp01(influence);
+  const hueAmount = clamp01(Math.abs(grade.saturation) / 100 * amount * 1.7);
+  const targetHue = wrap01(grade.hue / 360);
+  hsl.h = blendHue(hsl.h, targetHue, hueAmount);
+  hsl.s = clamp01(hsl.s + (grade.saturation / 100) * amount * (0.32 + (1 - hsl.s) * 0.28));
+  hsl.l = clamp01(hsl.l + (grade.luminance / 100) * amount * 0.08);
+}
+
+function applyColorGrading(hsl: Hsl, luminance: number, grading: FilterRecipe['grading'], mix: number) {
+  const strength = clamp01((grading.blending / 100) * mix);
+  if (strength <= 0) return;
+  const balance = clamp(grading.balance / 100, -1, 1);
+  const shadowMask = (1 - smoothstep(0.08, 0.62, luminance)) * (1 - balance * 0.22);
+  const highlightMask = smoothstep(0.38, 0.94, luminance) * (1 + balance * 0.22);
+  const midtoneMask = clamp01(1 - shadowMask - highlightMask * 0.78);
+  applyGrade(hsl, grading.shadows, shadowMask * strength);
+  applyGrade(hsl, grading.midtones, midtoneMask * strength * 0.72);
+  applyGrade(hsl, grading.highlights, highlightMask * strength);
+}
+
+function skinMask(hsl: Hsl) {
+  const hueWeight = 1 - clamp(hueDistance(hsl.h, 20 / 360) / (34 / 360), 0, 1);
+  const saturationWeight = smoothstep(0.12, 0.42, hsl.s) * (1 - smoothstep(0.84, 1, hsl.s));
+  const lightnessWeight = smoothstep(0.12, 0.28, hsl.l) * (1 - smoothstep(0.88, 0.98, hsl.l));
+  return hueWeight * saturationWeight * lightnessWeight;
+}
+
+function applyHighlightRollOff(value: number, amount: number) {
+  const rollOff = clamp01(amount);
+  const excess = Math.max(0, value - 0.76);
+  if (excess <= 0) return value;
+  return 0.76 + excess / (1 + rollOff * 3.5);
+}
+
+function applyBloom(canvas: HTMLCanvasElement, bloom: FilterRecipe['bloom'], mix: number) {
+  const amount = clamp((bloom.amount * mix) / 100, 0, 0.2);
+  if (amount <= 0) return;
+  const width = canvas.width;
+  const height = canvas.height;
+  const maxEdge = 640;
+  const scale = Math.min(1, maxEdge / Math.max(width, height));
+  const smallWidth = Math.max(1, Math.round(width * scale));
+  const smallHeight = Math.max(1, Math.round(height * scale));
+  try {
+    const small = document.createElement('canvas');
+    small.width = smallWidth;
+    small.height = smallHeight;
+    const smallContext = small.getContext('2d', { willReadFrequently: true });
+    if (!smallContext) return;
+    smallContext.drawImage(canvas, 0, 0, smallWidth, smallHeight);
+    const bright = smallContext.getImageData(0, 0, smallWidth, smallHeight);
+    const brightPixels = bright.data;
+    const threshold = clamp01(bloom.threshold);
+    for (let index = 0; index < brightPixels.length; index += 4) {
+      const alpha = brightPixels[index + 3] / 255;
+      const luminance = (brightPixels[index] * 0.2126 + brightPixels[index + 1] * 0.7152 + brightPixels[index + 2] * 0.0722) / 255;
+      const mask = smoothstep(threshold - 0.13, threshold + 0.13, luminance) * alpha;
+      brightPixels[index] = Math.round(brightPixels[index] * mask);
+      brightPixels[index + 1] = Math.round(brightPixels[index + 1] * mask);
+      brightPixels[index + 2] = Math.round(brightPixels[index + 2] * mask);
+      brightPixels[index + 3] = Math.round(255 * mask);
+    }
+    smallContext.putImageData(bright, 0, 0);
+    const blurred = document.createElement('canvas');
+    blurred.width = smallWidth;
+    blurred.height = smallHeight;
+    const blurredContext = blurred.getContext('2d', { willReadFrequently: true });
+    if (!blurredContext) return;
+    blurredContext.clearRect(0, 0, smallWidth, smallHeight);
+    const radius = Math.max(1, Math.min(28, bloom.radius * scale));
+    blurredContext.filter = `blur(${radius}px)`;
+    blurredContext.drawImage(small, 0, 0);
+    blurredContext.filter = 'none';
+    const blurredPixels = blurredContext.getImageData(0, 0, smallWidth, smallHeight).data;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return;
+    const output = context.getImageData(0, 0, width, height);
+    const pixels = output.data;
+    for (let y = 0; y < height; y += 1) {
+      const smallY = Math.min(smallHeight - 1, Math.floor(y * scale));
+      for (let x = 0; x < width; x += 1) {
+        const index = (y * width + x) * 4;
+        const smallIndex = (smallY * smallWidth + Math.min(smallWidth - 1, Math.floor(x * scale))) * 4;
+        const alpha = pixels[index + 3] / 255;
+        if (alpha <= 0) continue;
+        const bloomAlpha = (blurredPixels[smallIndex + 3] / 255) * amount;
+        pixels[index] = Math.round((1 - (1 - pixels[index] / 255) * (1 - (blurredPixels[smallIndex] / 255) * bloomAlpha)) * 255);
+        pixels[index + 1] = Math.round((1 - (1 - pixels[index + 1] / 255) * (1 - (blurredPixels[smallIndex + 1] / 255) * bloomAlpha)) * 255);
+        pixels[index + 2] = Math.round((1 - (1 - pixels[index + 2] / 255) * (1 - (blurredPixels[smallIndex + 2] / 255) * bloomAlpha)) * 255);
+      }
+    }
+    context.putImageData(output, 0, 0);
+  } catch {
+    // Bloom is an enhancement. If a constrained browser cannot allocate its
+    // temporary canvases, keep the already-rendered base image usable.
+  }
+}
+
+export function renderFiltered(
+  source: CanvasImageSource,
+  sourceWidth: number,
+  sourceHeight: number,
+  canvas: HTMLCanvasElement,
+  preset: FilterPreset,
+  adjustments: AdjustmentState,
+  maxEdge = 1400,
+) {
+  const safeSourceWidth = Math.max(1, sourceWidth);
+  const safeSourceHeight = Math.max(1, sourceHeight);
+  const scale = Math.min(1, maxEdge / Math.max(safeSourceWidth, safeSourceHeight));
+  const width = Math.max(1, Math.round(safeSourceWidth * scale));
+  const height = Math.max(1, Math.round(safeSourceHeight * scale));
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) throw new Error('CANVAS_UNAVAILABLE');
+  context.clearRect(0, 0, width, height);
+  context.drawImage(source, 0, 0, width, height);
+
+  const intensity = clamp(adjustments.intensity / 100, 0, 1);
+  const hasManualChanges = adjustments.exposure !== 0 || adjustments.contrast !== 0 || adjustments.saturation !== 0 || adjustments.temperature !== 0 || adjustments.fade !== 0;
+  if (intensity <= 0 && !hasManualChanges) return;
+
+  const recipe = preset.recipe;
+  const data = context.getImageData(0, 0, width, height);
+  const pixels = data.data;
+  const exposureStops = clamp(recipe.exposure * intensity + (adjustments.exposure / 100) * 1.3, -2.4, 2.4);
+  const exposureScale = 2 ** exposureStops;
+  const contrastScale = 1 + clamp((recipe.contrast * intensity + adjustments.contrast) / 100, -0.9, 1.5);
+  const temperature = clamp((recipe.temperature * intensity + adjustments.temperature) / 100, -1, 1);
+  const tint = clamp((recipe.tint * intensity) / 100, -1, 1);
+  const saturationFactor = 1 + clamp((recipe.saturation * intensity + adjustments.saturation) / 100, -0.96, 1.4);
+  const vibrance = clamp((recipe.vibrance * intensity) / 100, -1, 1);
+  const fade = clamp((recipe.fade * intensity + adjustments.fade) / 100, 0, 1);
+  const monoAmount = recipe.monochrome === 100 && intensity > 0 ? 1 : clamp((recipe.monochrome * intensity) / 100, 0, 1);
+  const sourceSeed = stringSeed(preset.id) + (recipe.grain.seed | 0);
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const maxDistance = Math.sqrt(centerX * centerX + centerY * centerY) || 1;
+  const vignetteAmount = clamp((recipe.vignette.amount * intensity) / 100, 0, 0.42);
+  const grainAmount = clamp((recipe.grain.amount * intensity) / 100, 0, 0.5) * 0.12;
+  const grainSize = Math.max(1, recipe.grain.size);
+  const rollOff = clamp01(recipe.highlightRollOff);
+  const shadowLift = clamp01(recipe.shadowLift) * intensity;
+  const hslChannels = (Object.entries(recipe.hsl) as [HslColor, FilterRecipe['hsl'][HslColor]][])
+    .filter(([, channel]) => channel.hue !== 0 || channel.saturation !== 0 || channel.luminance !== 0)
+    .map(([color, channel]) => ({
+      center: CHANNEL_HUES[color] / 360,
+      hue: channel.hue / 360,
+      saturation: channel.saturation / 100,
+      luminance: channel.luminance / 100,
+    }));
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = (y * width + x) * 4;
+      const alpha = pixels[index + 3];
+      const original: Rgb = [pixels[index] / 255, pixels[index + 1] / 255, pixels[index + 2] / 255];
+      const originalHsl = rgbToHsl(original[0], original[1], original[2]);
+      let r = original[0] * exposureScale;
+      let g = original[1] * exposureScale;
+      let b = original[2] * exposureScale;
+
+      r *= 1 + temperature * 0.14;
+      g *= 1 - Math.abs(temperature) * 0.025 - tint * 0.075;
+      b *= 1 - temperature * 0.14;
+      r *= 1 + tint * 0.045;
+      b *= 1 + tint * 0.045;
+
+      let luminance = clamp01(r * 0.2126 + g * 0.7152 + b * 0.0722);
+      const shadowMask = 1 - smoothstep(0.08, 0.62, luminance);
+      const highlightMask = smoothstep(0.38, 0.95, luminance);
+      const whiteMask = smoothstep(0.72, 1, luminance);
+      const blackMask = 1 - smoothstep(0, 0.34, luminance);
+      const shadowChange = (recipe.shadows * intensity / 100) * 0.2;
+      const highlightChange = (recipe.highlights * intensity / 100) * 0.16;
+      const whiteChange = (recipe.whites * intensity / 100) * 0.12;
+      const blackChange = (recipe.blacks * intensity / 100) * 0.11;
+      const lift = shadowMask * shadowLift * 0.08;
+      r += shadowChange * shadowMask + highlightChange * highlightMask + whiteChange * whiteMask + blackChange * blackMask + lift;
+      g += shadowChange * shadowMask + highlightChange * highlightMask + whiteChange * whiteMask + blackChange * blackMask + lift;
+      b += shadowChange * shadowMask + highlightChange * highlightMask + whiteChange * whiteMask + blackChange * blackMask + lift;
+
+      r = (r - 0.5) * contrastScale + 0.5;
+      g = (g - 0.5) * contrastScale + 0.5;
+      b = (b - 0.5) * contrastScale + 0.5;
+      r = toneCurve(r, recipe.curve);
+      g = toneCurve(g, recipe.curve);
+      b = toneCurve(b, recipe.curve);
+
+      const hsl = rgbToHsl(clamp01(r), clamp01(g), clamp01(b));
+      hsl.s = clamp01(hsl.s * saturationFactor + vibrance * (1 - hsl.s) * 0.72);
+      for (const channel of hslChannels) {
+        const weight = Math.exp(-((hueDistance(hsl.h, channel.center) ** 2) / (2 * (0.078 ** 2))));
+        hsl.h = wrap01(hsl.h + channel.hue * weight * intensity);
+        hsl.s = clamp01(hsl.s + channel.saturation * weight * intensity);
+        hsl.l = clamp01(hsl.l + channel.luminance * weight * intensity);
+      }
+      luminance = clamp01(hsl.l);
+      applyColorGrading(hsl, luminance, recipe.grading, intensity);
+      const skinAmount = monoAmount > 0 ? 0 : skinMask(originalHsl) * clamp01(recipe.skinProtection) * intensity * 0.55;
+      if (skinAmount > 0) {
+        hsl.h = blendHue(hsl.h, originalHsl.h, skinAmount);
+        hsl.s = lerp(hsl.s, originalHsl.s, skinAmount * 0.72);
+      }
+      [r, g, b] = hslToRgb(hsl.h, hsl.s, hsl.l);
+
+      if (monoAmount > 0) {
+        const gray = r * 0.2126 + g * 0.7152 + b * 0.0722;
+        r = lerp(r, gray, monoAmount);
+        g = lerp(g, gray, monoAmount);
+        b = lerp(b, gray, monoAmount);
+      }
+
+      const fadeContrast = 1 - fade * 0.38;
+      r = (r - 0.5) * fadeContrast + 0.5;
+      g = (g - 0.5) * fadeContrast + 0.5;
+      b = (b - 0.5) * fadeContrast + 0.5;
+      const fadedLuminance = clamp01(r * 0.2126 + g * 0.7152 + b * 0.0722);
+      const fadeLift = (1 - fadedLuminance) * fade * 0.08;
+      r += fadeLift;
+      g += fadeLift;
+      b += fadeLift;
+
+      if (vignetteAmount > 0) {
+        const distance = Math.sqrt((x - centerX) ** 2 + (y - centerY) ** 2) / maxDistance;
+        const edge = smoothstep(recipe.vignette.midpoint, recipe.vignette.midpoint + recipe.vignette.feather, distance);
+        const shade = 1 - edge * vignetteAmount;
+        r *= shade;
+        g *= shade;
+        b *= shade;
+      }
+
+      // The base pass intentionally omits grain. Bloom can then soften only
+      // bright pixels, while the deterministic grain is added afterwards.
+      pixels[index] = Math.round(clamp01(applyHighlightRollOff(r, rollOff)) * 255);
+      pixels[index + 1] = Math.round(clamp01(applyHighlightRollOff(g, rollOff)) * 255);
+      pixels[index + 2] = Math.round(clamp01(applyHighlightRollOff(b, rollOff)) * 255);
+      pixels[index + 3] = alpha;
+    }
+  }
+  context.putImageData(data, 0, 0);
+  applyBloom(canvas, recipe.bloom, intensity);
+
+  const finalData = context.getImageData(0, 0, width, height);
+  const finalPixels = finalData.data;
+  if (grainAmount > 0 || monoAmount === 1) {
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const index = (y * width + x) * 4;
+        const sourceX = Math.floor(x / Math.max(scale, 0.0001));
+        const sourceY = Math.floor(y / Math.max(scale, 0.0001));
+        if (grainAmount > 0 && finalPixels[index + 3] > 0) {
+          const coarseX = Math.floor(sourceX / grainSize);
+          const coarseY = Math.floor(sourceY / grainSize);
+          const coarse = hashNoise(coarseX, coarseY, sourceSeed);
+          const fine = hashNoise(sourceX, sourceY, sourceSeed + 97);
+          const noise = (coarse * clamp01(recipe.grain.roughness) + fine * (1 - clamp01(recipe.grain.roughness))) * grainAmount;
+          finalPixels[index] = Math.round(clamp(finalPixels[index] / 255 + noise, 0, 1) * 255);
+          finalPixels[index + 1] = Math.round(clamp(finalPixels[index + 1] / 255 + noise, 0, 1) * 255);
+          finalPixels[index + 2] = Math.round(clamp(finalPixels[index + 2] / 255 + noise, 0, 1) * 255);
+        }
+        if (monoAmount === 1) {
+          const gray = Math.round(clamp((finalPixels[index] * 0.2126 + finalPixels[index + 1] * 0.7152 + finalPixels[index + 2] * 0.0722) / 255, 0, 1) * 255);
+          finalPixels[index] = gray;
+          finalPixels[index + 1] = gray;
+          finalPixels[index + 2] = gray;
+        }
+      }
+    }
+  }
+  context.putImageData(finalData, 0, 0);
+}
+
+export async function loadImageFile(file: File) {
+  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  return { bitmap, width: bitmap.width, height: bitmap.height };
+}
+
+export function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality = 0.92) {
+  return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('EXPORT_FAILED'))), type, quality));
+}

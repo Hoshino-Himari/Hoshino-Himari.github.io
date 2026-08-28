@@ -1,12 +1,13 @@
 'use client';
 
-import { ChangeEvent, DragEvent, PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, DragEvent, PointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CATEGORIES, FILTERS, type FilterCategory, type FilterPreset } from './filters';
 import { canvasToBlob, DEFAULT_ADJUSTMENTS, loadImageFile, renderFiltered, type AdjustmentState } from './image-engine';
 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
 const ACCEPTED = ['image/jpeg', 'image/png', 'image/webp'];
+const PREVIEW_INTENSITY = 68;
 const SLIDERS: { key: keyof AdjustmentState; label: string; min: number; max: number }[] = [
   { key: 'intensity', label: '濾鏡強度', min: 0, max: 100 },
   { key: 'exposure', label: '曝光', min: -100, max: 100 },
@@ -25,6 +26,7 @@ export default function Home() {
   const [compare, setCompare] = useState(false);
   const [split, setSplit] = useState(18);
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [imageFrame, setImageFrame] = useState({ left: 0, width: 0, stageWidth: 0 });
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -53,6 +55,25 @@ export default function Home() {
 
   useEffect(() => { paint(); }, [paint]);
 
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const canvas = canvasRef.current;
+    if (!stage || !canvas) return;
+    const updateImageFrame = () => {
+      const stageRect = stage.getBoundingClientRect();
+      const canvasRect = canvas.getBoundingClientRect();
+      setImageFrame((previous) => {
+        const next = { left: canvasRect.left - stageRect.left, width: canvasRect.width, stageWidth: stageRect.width };
+        return previous.left === next.left && previous.width === next.width && previous.stageWidth === next.stageWidth ? previous : next;
+      });
+    };
+    updateImageFrame();
+    const observer = new ResizeObserver(updateImageFrame);
+    observer.observe(stage);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [image]);
+
   const pickFile = async (file?: File) => {
     if (!file) return;
     setNotice('');
@@ -69,17 +90,21 @@ export default function Home() {
       }
       if (image?.source instanceof ImageBitmap) image.source.close();
       setImage({ source: bitmap, width, height, name: file.name.replace(/\.[^.]+$/, ''), type: file.type, custom: true });
-      setAdjustments({ ...DEFAULT_ADJUSTMENTS, intensity: 72 });
+      const nextPreset = FILTERS.find((filter) => filter.id === adjustments.filterId) || FILTERS[1];
+      setAdjustments({ ...DEFAULT_ADJUSTMENTS, filterId: nextPreset.id, intensity: nextPreset.category === '黑白' ? 100 : PREVIEW_INTENSITY });
     } catch { setNotice('無法讀取這張照片，請確認檔案沒有損壞。'); }
     finally { setBusy(false); }
   };
 
-  const chooseFilter = (id: string) => setAdjustments((state) => ({ ...state, filterId: id, intensity: state.intensity === 0 ? 72 : state.intensity }));
+  const chooseFilter = (id: string) => setAdjustments((state) => {
+    const nextPreset = FILTERS.find((filter) => filter.id === id) || FILTERS[1];
+    return { ...state, filterId: id, intensity: state.intensity === 0 ? (nextPreset.category === '黑白' ? 100 : PREVIEW_INTENSITY) : state.intensity };
+  });
   const chooseCategory = (nextCategory: FilterCategory) => {
     const first = FILTERS.find((filter) => filter.category === nextCategory);
     if (!first) return;
     setCategory(nextCategory);
-    setAdjustments((state) => ({ ...state, filterId: first.id, intensity: state.intensity === 0 ? 72 : state.intensity }));
+    setAdjustments((state) => ({ ...state, filterId: first.id, intensity: state.intensity === 0 ? (first.category === '黑白' ? 100 : PREVIEW_INTENSITY) : state.intensity }));
   };
   const reset = () => setAdjustments(DEFAULT_ADJUSTMENTS);
   const exportImage = async () => {
@@ -97,8 +122,8 @@ export default function Home() {
   };
 
   const updateSplit = (event: PointerEvent<HTMLDivElement>) => {
-    if (!draggingSplit || !stageRef.current) return;
-    const rect = stageRef.current.getBoundingClientRect();
+    if (!draggingSplit || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
     setSplit(Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)));
   };
   const onInput = (event: ChangeEvent<HTMLInputElement>) => pickFile(event.target.files?.[0]);
@@ -117,7 +142,7 @@ export default function Home() {
       <section className="workspace">
         <div className="workspace-toolbar"><div className="file-name"><span className="status-dot" />{image?.custom ? image.name : 'GPT Image 2・亞洲偶像範例照'}</div><div className="workspace-actions"><button onPointerDown={() => setCompare(true)} onPointerUp={() => setCompare(false)} onPointerLeave={() => setCompare(false)}>按住看原圖</button><button onClick={reset}>重設</button></div></div>
         <div ref={stageRef} className={`canvas-stage ${!image ? 'empty' : ''}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop} onPointerMove={updateSplit} onPointerUp={() => setDraggingSplit(false)}>
-          {image ? <><canvas ref={canvasRef} className="preview-canvas" /><div className="original-layer" style={{ clipPath: compare ? 'inset(0)' : `inset(0 ${100 - split}% 0 0)` }}><canvas ref={originalRef} className="preview-canvas" /></div>{!compare && <button aria-label="拖曳比較原圖與濾鏡" className="split-handle" style={{ left: `${split}%` }} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); setDraggingSplit(true); }}><span>‹ ›</span></button>}<span className="image-label original">原圖</span><span className="image-label after">{selected.name}</span></> : <button className="dropzone" onClick={() => fileRef.current?.click()}>＋<strong>放入照片</strong><small>拖放或點擊上傳 JPEG、PNG、WebP</small></button>}
+          {image ? <><canvas ref={canvasRef} className="preview-canvas" /><div className="original-layer" style={{ clipPath: compare || !imageFrame.width ? 'inset(0)' : `inset(0 ${Math.max(0, imageFrame.stageWidth - (imageFrame.left + imageFrame.width * split / 100))}px 0 0)` }}><canvas ref={originalRef} className="preview-canvas" /></div>{!compare && <button aria-label="拖曳比較原圖與濾鏡" className="split-handle" style={{ left: imageFrame.width ? `${imageFrame.left + imageFrame.width * split / 100}px` : '50%' }} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); setDraggingSplit(true); }}><span>‹ ›</span></button>}<span className="image-label original">原圖</span><span className="image-label after">{selected.name}</span></> : <button className="dropzone" onClick={() => fileRef.current?.click()}>＋<strong>放入照片</strong><small>拖放或點擊上傳 JPEG、PNG、WebP</small></button>}
         </div>
         {notice && <p className="notice" role="status">{notice}</p>}
         <div className="filter-dock"><div className="dock-heading"><div><span className="eyebrow">{category}</span><strong>熱門風格</strong></div><small>{visibleFilters.length.toString().padStart(2, '0')} LOOKS</small></div><div className="filter-cards">{visibleFilters.map((filter) => <FilterCard key={filter.id} filter={filter} image={image} active={selected.id === filter.id} onClick={() => chooseFilter(filter.id)} />)}</div></div>
@@ -134,7 +159,7 @@ function FilterCard({ filter, image, active, onClick }: { filter: FilterPreset; 
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas || !image) return;
-    try { renderFiltered(image.source, image.width, image.height, canvas, filter, { ...DEFAULT_ADJUSTMENTS, filterId: filter.id, intensity: 78 }, 360); } catch { /* image may be decoding */ }
+    try { renderFiltered(image.source, image.width, image.height, canvas, filter, { ...DEFAULT_ADJUSTMENTS, filterId: filter.id, intensity: filter.category === '黑白' ? 100 : PREVIEW_INTENSITY }, 360); } catch { /* image may be decoding */ }
   }, [image, filter]);
   return <button className={`filter-card ${active ? 'active' : ''}`} onClick={onClick}><span className="filter-thumb">{image ? <canvas ref={ref} /> : <i style={{ background: filter.accent }} />}</span><strong>{filter.name}</strong><small>{filter.description}</small></button>;
 }
