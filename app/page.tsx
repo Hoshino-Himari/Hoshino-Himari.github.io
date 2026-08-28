@@ -23,7 +23,7 @@ export default function Home() {
   const [category, setCategory] = useState<FilterCategory>('人像');
   const [adjustments, setAdjustments] = useState<AdjustmentState>(DEFAULT_ADJUSTMENTS);
   const [compare, setCompare] = useState(false);
-  const [split, setSplit] = useState(50);
+  const [split, setSplit] = useState(18);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
