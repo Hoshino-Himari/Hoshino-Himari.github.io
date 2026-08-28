@@ -11,7 +11,7 @@ export type AdjustmentState = {
 };
 
 export const DEFAULT_ADJUSTMENTS: AdjustmentState = {
-  filterId: 'skin',
+  filterId: 'natural-clean',
   intensity: 0,
   exposure: 0,
   contrast: 0,
@@ -117,14 +117,18 @@ function applyGrade(hsl: Hsl, grade: ColorGrade, influence: number) {
 }
 
 function applyColorGrading(hsl: Hsl, luminance: number, grading: FilterRecipe['grading'], mix: number) {
-  const strength = clamp01((grading.blending / 100) * mix);
+  const strength = clamp01((grading.strength / 100) * mix);
   if (strength <= 0) return;
   const balance = clamp(grading.balance / 100, -1, 1);
-  const shadowMask = (1 - smoothstep(0.08, 0.62, luminance)) * (1 - balance * 0.22);
-  const highlightMask = smoothstep(0.38, 0.94, luminance) * (1 + balance * 0.22);
-  const midtoneMask = clamp01(1 - shadowMask - highlightMask * 0.78);
+  const blending = clamp01(grading.blending / 100);
+  const shadowEnd = lerp(0.54, 0.7, blending);
+  const highlightStart = lerp(0.46, 0.3, blending);
+  const shadowMask = (1 - smoothstep(0.06, shadowEnd, luminance)) * (1 - balance * 0.22);
+  const highlightMask = smoothstep(highlightStart, 0.94, luminance) * (1 + balance * 0.22);
+  const midtoneMask = smoothstep(0.1, 0.42 + blending * 0.1, luminance)
+    * (1 - smoothstep(0.58 - blending * 0.1, 0.96, luminance));
   applyGrade(hsl, grading.shadows, shadowMask * strength);
-  applyGrade(hsl, grading.midtones, midtoneMask * strength * 0.72);
+  applyGrade(hsl, grading.midtones, midtoneMask * strength);
   applyGrade(hsl, grading.highlights, highlightMask * strength);
 }
 
@@ -135,11 +139,16 @@ function skinMask(hsl: Hsl) {
   return hueWeight * saturationWeight * lightnessWeight;
 }
 
-function applyHighlightRollOff(value: number, amount: number) {
+function applyLuminanceHighlightRollOff(rgb: Rgb, amount: number): Rgb {
   const rollOff = clamp01(amount);
-  const excess = Math.max(0, value - 0.76);
-  if (excess <= 0) return value;
-  return 0.76 + excess / (1 + rollOff * 3.5);
+  if (rollOff <= 0) return rgb;
+  const luminance = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+  if (luminance <= 0.76) return rgb;
+  const compressed = 0.76 + (luminance - 0.76) / (1 + rollOff * 3.5);
+  const transition = smoothstep(0.58, 0.86, clamp01(luminance));
+  const targetLuminance = lerp(luminance, compressed, transition);
+  const ratio = targetLuminance / Math.max(luminance, 0.000001);
+  return [rgb[0] * ratio, rgb[1] * ratio, rgb[2] * ratio];
 }
 
 function applyBloom(canvas: HTMLCanvasElement, bloom: FilterRecipe['bloom'], mix: number) {
@@ -303,6 +312,10 @@ export function renderFiltered(
       g = toneCurve(g, effectiveCurve);
       b = toneCurve(b, effectiveCurve);
 
+      // Compress highlights as one luminance-preserving operation before the
+      // first destructive RGB clamp used by HSL conversion. This keeps bright
+      // hues from shifting when a preset roll-off is blended in.
+      [r, g, b] = applyLuminanceHighlightRollOff([r, g, b], rollOff);
       const hsl = rgbToHsl(clamp01(r), clamp01(g), clamp01(b));
       hsl.s = clamp01(hsl.s * saturationFactor + vibrance * (1 - hsl.s) * 0.72);
       const sourceHue = hsl.h;
@@ -355,9 +368,9 @@ export function renderFiltered(
 
       // The base pass intentionally omits grain. Bloom can then soften only
       // bright pixels, while the deterministic grain is added afterwards.
-      pixels[index] = Math.round(clamp01(applyHighlightRollOff(r, rollOff)) * 255);
-      pixels[index + 1] = Math.round(clamp01(applyHighlightRollOff(g, rollOff)) * 255);
-      pixels[index + 2] = Math.round(clamp01(applyHighlightRollOff(b, rollOff)) * 255);
+      pixels[index] = Math.round(clamp01(r) * 255);
+      pixels[index + 1] = Math.round(clamp01(g) * 255);
+      pixels[index + 2] = Math.round(clamp01(b) * 255);
       pixels[index + 3] = alpha;
     }
   }
