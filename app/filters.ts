@@ -46,6 +46,7 @@ export type FilterPreset = {
   id: string;
   name: string;
   category: FilterCategory;
+  defaultIntensity: number;
   description: string;
   accent: string;
   recipe: FilterRecipe;
@@ -127,7 +128,34 @@ const p = (
   description: string,
   accent: string,
   recipe: RecipeOverrides,
-): FilterPreset => ({ id, name, category, description, accent, recipe: mergeRecipe(recipe) });
+): FilterPreset => ({ id, name, category, defaultIntensity: DEFAULT_INTENSITIES[id] ?? 68, description, accent, recipe: mergeRecipe(recipe) });
+
+const DEFAULT_INTENSITIES: Record<string, number> = {
+  cream: 66,
+  skin: 68,
+  peach: 64,
+  clear: 62,
+  tokyo: 66,
+  kyoto: 64,
+  airblue: 62,
+  daily: 65,
+  negative: 66,
+  warmfilm: 64,
+  faded: 60,
+  snapshot: 62,
+  tealorange: 58,
+  midnight: 56,
+  goldroad: 60,
+  story: 54,
+  neon: 64,
+  street: 60,
+  hongkong: 62,
+  metro: 66,
+  softmono: 84,
+  documentary: 88,
+  deepblack: 78,
+  highkey: 82,
+};
 
 export const FILTERS: FilterPreset[] = [
   p('cream', '柔光奶油', '人像', '柔和高光與細緻膚色', '#ead8bd', {

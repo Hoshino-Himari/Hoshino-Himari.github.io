@@ -7,7 +7,6 @@ import { canvasToBlob, DEFAULT_ADJUSTMENTS, loadImageFile, renderFiltered, type 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
 const ACCEPTED = ['image/jpeg', 'image/png', 'image/webp'];
-const PREVIEW_INTENSITY = 68;
 const SLIDERS: { key: keyof AdjustmentState; label: string; min: number; max: number }[] = [
   { key: 'intensity', label: '濾鏡強度', min: 0, max: 100 },
   { key: 'exposure', label: '曝光', min: -100, max: 100 },
@@ -91,20 +90,20 @@ export default function Home() {
       if (image?.source instanceof ImageBitmap) image.source.close();
       setImage({ source: bitmap, width, height, name: file.name.replace(/\.[^.]+$/, ''), type: file.type, custom: true });
       const nextPreset = FILTERS.find((filter) => filter.id === adjustments.filterId) || FILTERS[1];
-      setAdjustments({ ...DEFAULT_ADJUSTMENTS, filterId: nextPreset.id, intensity: nextPreset.category === '黑白' ? 100 : PREVIEW_INTENSITY });
+      setAdjustments({ ...DEFAULT_ADJUSTMENTS, filterId: nextPreset.id, intensity: nextPreset.defaultIntensity });
     } catch { setNotice('無法讀取這張照片，請確認檔案沒有損壞。'); }
     finally { setBusy(false); }
   };
 
   const chooseFilter = (id: string) => setAdjustments((state) => {
     const nextPreset = FILTERS.find((filter) => filter.id === id) || FILTERS[1];
-    return { ...state, filterId: id, intensity: state.intensity === 0 ? (nextPreset.category === '黑白' ? 100 : PREVIEW_INTENSITY) : state.intensity };
+    return { ...state, filterId: id, intensity: nextPreset.defaultIntensity };
   });
   const chooseCategory = (nextCategory: FilterCategory) => {
     const first = FILTERS.find((filter) => filter.category === nextCategory);
     if (!first) return;
     setCategory(nextCategory);
-    setAdjustments((state) => ({ ...state, filterId: first.id, intensity: state.intensity === 0 ? (first.category === '黑白' ? 100 : PREVIEW_INTENSITY) : state.intensity }));
+    setAdjustments((state) => ({ ...state, filterId: first.id, intensity: first.defaultIntensity }));
   };
   const reset = () => setAdjustments(DEFAULT_ADJUSTMENTS);
   const exportImage = async () => {
@@ -159,7 +158,7 @@ function FilterCard({ filter, image, active, onClick }: { filter: FilterPreset; 
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas || !image) return;
-    try { renderFiltered(image.source, image.width, image.height, canvas, filter, { ...DEFAULT_ADJUSTMENTS, filterId: filter.id, intensity: filter.category === '黑白' ? 100 : PREVIEW_INTENSITY }, 360); } catch { /* image may be decoding */ }
+    try { renderFiltered(image.source, image.width, image.height, canvas, filter, { ...DEFAULT_ADJUSTMENTS, filterId: filter.id, intensity: filter.defaultIntensity }, 360); } catch { /* image may be decoding */ }
   }, [image, filter]);
   return <button className={`filter-card ${active ? 'active' : ''}`} onClick={onClick}><span className="filter-thumb">{image ? <canvas ref={ref} /> : <i style={{ background: filter.accent }} />}</span><strong>{filter.name}</strong><small>{filter.description}</small></button>;
 }

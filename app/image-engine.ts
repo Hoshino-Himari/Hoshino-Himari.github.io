@@ -242,7 +242,7 @@ export function renderFiltered(
   const saturationFactor = 1 + clamp((recipe.saturation * intensity + adjustments.saturation) / 100, -0.96, 1.4);
   const vibrance = clamp((recipe.vibrance * intensity) / 100, -1, 1);
   const fade = clamp((recipe.fade * intensity + adjustments.fade) / 100, 0, 1);
-  const monoAmount = recipe.monochrome === 100 && intensity > 0 ? 1 : clamp((recipe.monochrome * intensity) / 100, 0, 1);
+  const monoAmount = clamp((recipe.monochrome / 100) * intensity, 0, 1);
   const sourceSeed = stringSeed(preset.id) + (recipe.grain.seed | 0);
   const centerX = width / 2;
   const centerY = height / 2;
@@ -250,8 +250,13 @@ export function renderFiltered(
   const vignetteAmount = clamp((recipe.vignette.amount * intensity) / 100, 0, 0.42);
   const grainAmount = clamp((recipe.grain.amount * intensity) / 100, 0, 0.5) * 0.12;
   const grainSize = Math.max(1, recipe.grain.size);
-  const rollOff = clamp01(recipe.highlightRollOff);
+  const rollOff = clamp01(recipe.highlightRollOff * intensity);
   const shadowLift = clamp01(recipe.shadowLift) * intensity;
+  const effectiveCurve: FilterRecipe['curve'] = {
+    amount: recipe.curve.amount * intensity,
+    toe: recipe.curve.toe * intensity,
+    shoulder: recipe.curve.shoulder * intensity,
+  };
   const hslChannels = (Object.entries(recipe.hsl) as [HslColor, FilterRecipe['hsl'][HslColor]][])
     .filter(([, channel]) => channel.hue !== 0 || channel.saturation !== 0 || channel.luminance !== 0)
     .map(([color, channel]) => ({
@@ -294,18 +299,25 @@ export function renderFiltered(
       r = (r - 0.5) * contrastScale + 0.5;
       g = (g - 0.5) * contrastScale + 0.5;
       b = (b - 0.5) * contrastScale + 0.5;
-      r = toneCurve(r, recipe.curve);
-      g = toneCurve(g, recipe.curve);
-      b = toneCurve(b, recipe.curve);
+      r = toneCurve(r, effectiveCurve);
+      g = toneCurve(g, effectiveCurve);
+      b = toneCurve(b, effectiveCurve);
 
       const hsl = rgbToHsl(clamp01(r), clamp01(g), clamp01(b));
       hsl.s = clamp01(hsl.s * saturationFactor + vibrance * (1 - hsl.s) * 0.72);
+      const sourceHue = hsl.h;
+      let hueDelta = 0;
+      let saturationDelta = 0;
+      let luminanceDelta = 0;
       for (const channel of hslChannels) {
-        const weight = Math.exp(-((hueDistance(hsl.h, channel.center) ** 2) / (2 * (0.078 ** 2))));
-        hsl.h = wrap01(hsl.h + channel.hue * weight * intensity);
-        hsl.s = clamp01(hsl.s + channel.saturation * weight * intensity);
-        hsl.l = clamp01(hsl.l + channel.luminance * weight * intensity);
+        const weight = Math.exp(-((hueDistance(sourceHue, channel.center) ** 2) / (2 * (0.078 ** 2))));
+        hueDelta += channel.hue * weight * intensity;
+        saturationDelta += channel.saturation * weight * intensity;
+        luminanceDelta += channel.luminance * weight * intensity;
       }
+      hsl.h = wrap01(sourceHue + hueDelta);
+      hsl.s = clamp01(hsl.s + saturationDelta);
+      hsl.l = clamp01(hsl.l + luminanceDelta);
       luminance = clamp01(hsl.l);
       applyColorGrading(hsl, luminance, recipe.grading, intensity);
       const skinAmount = monoAmount > 0 ? 0 : skinMask(originalHsl) * clamp01(recipe.skinProtection) * intensity * 0.55;
