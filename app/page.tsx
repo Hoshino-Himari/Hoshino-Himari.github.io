@@ -20,8 +20,10 @@ import {
   BUILTIN_PRESETS,
   CATEGORY_LIST,
   CATEGORY_SAMPLES,
+  getCachedPresetLut,
   getPresetLut,
   getSampleCategoryForPreset,
+  loadPresetLut,
   type LutPreset,
   type PresetCategory,
   type SampleCategory,
@@ -126,9 +128,9 @@ export default function Home() {
   const [adjustments, setAdjustments] = useState<ShaderAdjustments>({
     ...DEFAULT_SHADER_ADJUSTMENTS,
     lutIntensity: BUILTIN_PRESETS[0].defaultIntensity,
-    grain: BUILTIN_PRESETS[0].recipe?.defaultGrain ?? 0,
-    halation: BUILTIN_PRESETS[0].recipe?.defaultHalation ?? 0,
-    vignette: BUILTIN_PRESETS[0].recipe?.defaultVignette ?? 0,
+    grain: BUILTIN_PRESETS[0].defaultGrain ?? BUILTIN_PRESETS[0].recipe?.defaultGrain ?? 0,
+    halation: BUILTIN_PRESETS[0].defaultHalation ?? BUILTIN_PRESETS[0].recipe?.defaultHalation ?? 0,
+    vignette: BUILTIN_PRESETS[0].defaultVignette ?? BUILTIN_PRESETS[0].recipe?.defaultVignette ?? 0,
   });
 
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('color');
@@ -152,6 +154,7 @@ export default function Home() {
   const [busyText, setBusyText] = useState('');
   const [gpuActive, setGpuActive] = useState(true);
   const [sampleCacheVersion, setSampleCacheVersion] = useState(0);
+  const [lutCacheVersion, setLutCacheVersion] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cubeInputRef = useRef<HTMLInputElement>(null);
@@ -339,6 +342,31 @@ export default function Home() {
     };
   }, []);
 
+  // Lazily fetch the selected preset's real .cube LUT if not yet cached
+  useEffect(() => {
+    if (getCachedPresetLut(selectedPreset) || !selectedPreset.lutUrl) return;
+    let cancelled = false;
+    void loadPresetLut(selectedPreset).then(() => {
+      if (!cancelled) setLutCacheVersion((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPreset]);
+
+  // Lazily fetch visible preset LUTs for real-time GPU thumbnail previews
+  useEffect(() => {
+    const missing = visiblePresets.filter((p) => !getCachedPresetLut(p) && p.lutUrl);
+    if (missing.length === 0) return;
+    let cancelled = false;
+    void Promise.all(missing.map((p) => loadPresetLut(p))).then(() => {
+      if (!cancelled) setLutCacheVersion((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [visiblePresets]);
+
   // Render active photo via WebGL GPU (60fps) + optional live frame & histogram
   useEffect(() => {
     if (!activePhoto || !displayCanvasRef.current || !glRendererRef.current || !glCanvasRef.current) return;
@@ -349,13 +377,15 @@ export default function Home() {
       const displayCanvas = displayCanvasRef.current;
       if (!renderer || !glCanvas || !displayCanvas) return;
 
-      const lut = getPresetLut(selectedPreset);
+      const cachedLut = getCachedPresetLut(selectedPreset);
+      const lut = cachedLut ?? getPresetLut(selectedPreset);
+      const lutKey = `${selectedPreset.id}:${cachedLut ? 'ready' : 'loading'}`;
       renderer.render(
         activePhoto.preview,
         activePhoto.preview.width,
         activePhoto.preview.height,
         lut,
-        selectedPreset.id,
+        lutKey,
         adjustments,
       );
 
@@ -404,7 +434,7 @@ export default function Home() {
     });
 
     return () => window.cancelAnimationFrame(raf);
-  }, [activePhoto, selectedPreset, adjustments, frameStyle, dateStamp, dateText, captionText]);
+  }, [activePhoto, selectedPreset, adjustments, frameStyle, dateStamp, dateText, captionText, lutCacheVersion]);
 
   // Render live GPU thumbnails for visible presets in < 5ms
   useEffect(() => {
@@ -419,13 +449,15 @@ export default function Home() {
         const thumbSrc = activePhoto.isSample
           ? (sampleCacheRef.current.get(sampleCat)?.thumb ?? activePhoto.thumb)
           : activePhoto.thumb;
-        const lut = getPresetLut(preset);
-        renderer.render(thumbSrc, thumbSrc.width, thumbSrc.height, lut, preset.id, {
+        const cachedLut = getCachedPresetLut(preset);
+        const lut = cachedLut ?? getPresetLut(preset);
+        const lutKey = `${preset.id}:${cachedLut ? 'ready' : 'loading'}`;
+        renderer.render(thumbSrc, thumbSrc.width, thumbSrc.height, lut, lutKey, {
           ...DEFAULT_SHADER_ADJUSTMENTS,
           lutIntensity: preset.defaultIntensity,
           grain: 0,
-          halation: (preset.recipe?.defaultHalation ?? 0) * 0.5,
-          vignette: (preset.recipe?.defaultVignette ?? 0) * 0.6,
+          halation: (preset.defaultHalation ?? preset.recipe?.defaultHalation ?? 0) * 0.5,
+          vignette: (preset.defaultVignette ?? preset.recipe?.defaultVignette ?? 0) * 0.6,
         });
         target.width = thumbSrc.width;
         target.height = thumbSrc.height;
@@ -434,7 +466,7 @@ export default function Home() {
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activePhoto, visiblePresets, sampleCacheVersion]);
+  }, [activePhoto, visiblePresets, sampleCacheVersion, lutCacheVersion]);
 
   // Select a LUT preset (and switch to matching category sample when in sample mode)
   const handleSelectPreset = useCallback(
@@ -443,9 +475,9 @@ export default function Home() {
       setAdjustments((prev) => ({
         ...prev,
         lutIntensity: preset.defaultIntensity,
-        grain: preset.recipe?.defaultGrain ?? 0,
-        halation: preset.recipe?.defaultHalation ?? 0,
-        vignette: preset.recipe?.defaultVignette ?? 0,
+        grain: preset.defaultGrain ?? preset.recipe?.defaultGrain ?? 0,
+        halation: preset.defaultHalation ?? preset.recipe?.defaultHalation ?? 0,
+        vignette: preset.defaultVignette ?? preset.recipe?.defaultVignette ?? 0,
       }));
 
       if (activePhoto?.isSample) {
@@ -466,9 +498,9 @@ export default function Home() {
     setAdjustments({
       ...DEFAULT_SHADER_ADJUSTMENTS,
       lutIntensity: selectedPreset.defaultIntensity,
-      grain: selectedPreset.recipe?.defaultGrain ?? 0,
-      halation: selectedPreset.recipe?.defaultHalation ?? 0,
-      vignette: selectedPreset.recipe?.defaultVignette ?? 0,
+      grain: selectedPreset.defaultGrain ?? selectedPreset.recipe?.defaultGrain ?? 0,
+      halation: selectedPreset.defaultHalation ?? selectedPreset.recipe?.defaultHalation ?? 0,
+      vignette: selectedPreset.defaultVignette ?? selectedPreset.recipe?.defaultVignette ?? 0,
     });
     showToast('已重設所有微調數值');
   }, [selectedPreset, showToast]);
@@ -580,10 +612,14 @@ export default function Home() {
   };
 
   // Render a single photo at full original resolution
-  const renderFullResolution = (photo: PhotoItem, renderer: WebGLLutRenderer, exportCanvas: HTMLCanvasElement) => {
-    const lut = getPresetLut(selectedPreset);
+  const renderFullResolution = (
+    photo: PhotoItem,
+    renderer: WebGLLutRenderer,
+    exportCanvas: HTMLCanvasElement,
+    lut: ReturnType<typeof getPresetLut>,
+  ) => {
     renderer.invalidateSource();
-    renderer.render(photo.original, photo.width, photo.height, lut, selectedPreset.id, adjustments);
+    renderer.render(photo.original, photo.width, photo.height, lut, `${selectedPreset.id}:export`, adjustments);
     if (frameStyle !== 'none' || dateStamp) {
       return composeFramedCanvas(exportCanvas, {
         frame: frameStyle,
@@ -602,9 +638,10 @@ export default function Home() {
     if (!activePhoto) return;
     setBusyText('正在輸出高畫質成品…');
     try {
+      const lut = await loadPresetLut(selectedPreset);
       const exportCanvas = document.createElement('canvas');
       const renderer = new WebGLLutRenderer(exportCanvas);
-      const finalCanvas = renderFullResolution(activePhoto, renderer, exportCanvas);
+      const finalCanvas = renderFullResolution(activePhoto, renderer, exportCanvas, lut);
       const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -636,12 +673,13 @@ export default function Home() {
     const ext = getFileExt();
 
     try {
+      const lut = await loadPresetLut(selectedPreset);
       for (let i = 0; i < list.length; i += 1) {
         const photo = list[i];
         setBusyText(`批次處理中 (${i + 1}/${list.length})…`);
         // Yield a frame so UI progress updates smoothly
         await new Promise((r) => setTimeout(r, 16));
-        const finalCanvas = renderFullResolution(photo, renderer, exportCanvas);
+        const finalCanvas = renderFullResolution(photo, renderer, exportCanvas, lut);
         const blob = await canvasToBlob(finalCanvas, exportFormat, 0.94);
         const buf = new Uint8Array(await blob.arrayBuffer());
         entries.push({
@@ -666,8 +704,8 @@ export default function Home() {
   };
 
   // Export current look as a standard 33x33x33 .cube 3D LUT file
-  const handleExportCube = () => {
-    const lut = getPresetLut(selectedPreset);
+  const handleExportCube = async () => {
+    const lut = await loadPresetLut(selectedPreset);
     const cubeStr = exportCubeLutString(lut, adjustments, `Filterroom_${selectedPreset.nameEn}`, 33);
     const blob = new Blob([cubeStr], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -1300,7 +1338,15 @@ export default function Home() {
               <i className="privacy-dot" />
               100% 本機處理，照片絕不上傳
             </span>
-            <span>無浮水印</span>
+            <a
+              href="https://github.com/YahiaAngelo/Film-Luts"
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: 'inherit', textDecoration: 'underline', textUnderlineOffset: '2px' }}
+              title="G'MIC / Pat David Film Emulation LUTs (MIT License)"
+            >
+              LUTs: Film-Luts (MIT)
+            </a>
           </div>
         </aside>
       </div>
