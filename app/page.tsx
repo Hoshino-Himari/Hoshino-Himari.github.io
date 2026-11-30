@@ -11,6 +11,21 @@ import {
   useState,
 } from 'react';
 import {
+  ASPECT_PRESETS,
+  computeCenteredAspectRect,
+  createDefaultCropState,
+  DEFAULT_CROP_STATE,
+  getCroppedDimensions,
+  getOrientedDimensions,
+  isCropDefault,
+  renderGeometryCanvas,
+  resizeCropRect,
+  type AspectPresetId,
+  type CropHandle,
+  type CropRect,
+  type CropState,
+} from './crop-utils';
+import {
   DEFAULT_SHADER_ADJUSTMENTS,
   exportCubeLutString,
   parseCubeLut,
@@ -46,7 +61,7 @@ const PREVIEW_MAX_EDGE = 1600;
 const THUMB_MAX_EDGE = 200;
 
 type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
-type InspectorTab = 'color' | 'film' | 'export';
+type InspectorTab = 'color' | 'crop' | 'film' | 'export';
 
 type PhotoItem = {
   id: string;
@@ -60,6 +75,7 @@ type PhotoItem = {
   isSample?: boolean;
   sampleCategory?: SampleCategory;
   selected?: boolean;
+  crop: CropState;
 };
 
 type SliderSpec = {
@@ -144,6 +160,8 @@ export default function Home() {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [panning, setPanning] = useState(false);
+  const [cropDrag, setCropDrag] = useState<CropHandle | null>(null);
+  const [straightening, setStraightening] = useState(false);
 
   const [frameStyle, setFrameStyle] = useState<FrameStyle>('none');
   const [dateStamp, setDateStamp] = useState(false);
@@ -165,8 +183,16 @@ export default function Home() {
   const stageRef = useRef<HTMLDivElement>(null);
   const stageWrapperRef = useRef<HTMLDivElement>(null);
   const panStartRef = useRef({ clientX: 0, clientY: 0, panX: 0, panY: 0 });
+  const cropDragStartRef = useRef<{
+    clientX: number;
+    clientY: number;
+    rect: CropRect;
+    boxW: number;
+    boxH: number;
+  } | null>(null);
 
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const geomCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const glRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
@@ -241,6 +267,7 @@ export default function Home() {
           thumbUrl: thumb.toDataURL('image/jpeg', 0.8),
           isSample: true,
           sampleCategory: sampleCat,
+          crop: createDefaultCropState(),
         };
         sampleCacheRef.current.set(sampleCat, item);
         sampleLoadingRef.current.delete(sampleCat);
@@ -369,7 +396,10 @@ export default function Home() {
     };
   }, [visiblePresets]);
 
-  // Render active photo via WebGL GPU (60fps) + optional live frame & histogram
+  const isCropMode = inspectorTab === 'crop';
+  const activeCrop = activePhoto?.crop ?? DEFAULT_CROP_STATE;
+
+  // Render active photo via WebGL GPU (60fps) + non-destructive crop/straighten + optional frame & histogram
   useEffect(() => {
     if (!activePhoto || !displayCanvasRef.current || !glRendererRef.current || !glCanvasRef.current) return;
 
@@ -379,13 +409,30 @@ export default function Home() {
       const displayCanvas = displayCanvasRef.current;
       if (!renderer || !glCanvas || !displayCanvas) return;
 
+      const needsGeom = !isCropDefault(activeCrop);
+      let sourceCanvas: HTMLCanvasElement = activePhoto.preview;
+      if (needsGeom) {
+        if (!geomCanvasRef.current) {
+          geomCanvasRef.current = document.createElement('canvas');
+        }
+        sourceCanvas = renderGeometryCanvas(
+          activePhoto.preview,
+          activePhoto.preview.width,
+          activePhoto.preview.height,
+          activeCrop,
+          !isCropMode,
+          geomCanvasRef.current,
+        );
+        renderer.invalidateSource();
+      }
+
       const cachedLut = getCachedPresetLut(selectedPreset);
       const lut = cachedLut ?? getPresetLut(selectedPreset);
       const lutKey = `${selectedPreset.id}:${cachedLut ? 'ready' : 'loading'}`;
       renderer.render(
-        activePhoto.preview,
-        activePhoto.preview.width,
-        activePhoto.preview.height,
+        sourceCanvas,
+        sourceCanvas.width,
+        sourceCanvas.height,
         lut,
         lutKey,
         adjustments,
@@ -394,9 +441,9 @@ export default function Home() {
       // Update live histogram from graded image
       setHistogram(computeHistogram(glCanvas, 48));
 
-      // Compose frame & date stamp if enabled
+      // Compose frame & date stamp if enabled (paused during interactive crop mode)
       const finalPreview =
-        frameStyle !== 'none' || dateStamp
+        !isCropMode && (frameStyle !== 'none' || dateStamp)
           ? composeFramedCanvas(glCanvas, {
               frame: frameStyle,
               dateStamp,
@@ -417,14 +464,14 @@ export default function Home() {
       const origCanvas = originalCanvasRef.current;
       if (origCanvas) {
         const origFramed =
-          frameStyle !== 'none'
-            ? composeFramedCanvas(activePhoto.preview, {
+          !isCropMode && frameStyle !== 'none'
+            ? composeFramedCanvas(sourceCanvas, {
                 frame: frameStyle,
                 dateStamp: false,
                 caption: 'ORIGINAL',
                 dateText,
               })
-            : activePhoto.preview;
+            : sourceCanvas;
         origCanvas.width = origFramed.width;
         origCanvas.height = origFramed.height;
         const oCtx = origCanvas.getContext('2d');
@@ -436,7 +483,7 @@ export default function Home() {
     });
 
     return () => window.cancelAnimationFrame(raf);
-  }, [activePhoto, selectedPreset, adjustments, frameStyle, dateStamp, dateText, captionText, lutCacheVersion]);
+  }, [activePhoto, activeCrop, isCropMode, selectedPreset, adjustments, frameStyle, dateStamp, dateText, captionText, lutCacheVersion]);
 
   // Render live GPU thumbnails for visible presets in < 5ms
   useEffect(() => {
@@ -580,6 +627,7 @@ export default function Home() {
           thumb,
           thumbUrl: thumb.toDataURL('image/jpeg', 0.78),
           selected: true,
+          crop: createDefaultCropState(),
         });
       } catch {
         showToast(`無法讀取 ${file.name}`);
@@ -633,15 +681,136 @@ export default function Home() {
     setPhotos((prev) => prev.map((p) => ({ ...p, selected: p.id === activePhoto.id })));
   };
 
-  // Render a single photo at full original resolution
+  // Non-destructive crop & geometry handlers (stored independently per photo)
+  const updateActiveCrop = useCallback(
+    (updater: (prev: CropState, photo: PhotoItem) => CropState) => {
+      if (!activePhoto) return;
+      const targetId = activePhoto.id;
+      setPhotos((prev) =>
+        prev.map((p) => {
+          if (p.id !== targetId) return p;
+          const nextCrop = updater(p.crop, p);
+          const updated = { ...p, crop: nextCrop };
+          if (updated.isSample && updated.sampleCategory) {
+            sampleCacheRef.current.set(updated.sampleCategory, updated);
+          }
+          return updated;
+        }),
+      );
+    },
+    [activePhoto],
+  );
+
+  const handleSelectAspect = (presetId: AspectPresetId) => {
+    const preset = ASPECT_PRESETS.find((a) => a.id === presetId);
+    if (!preset) return;
+    updateActiveCrop((prev, photo) => {
+      const { width: ow, height: oh } = getOrientedDimensions(photo.width, photo.height, prev.rotate90);
+      if (presetId === 'free') {
+        return { ...prev, aspectId: 'free', aspectRatio: null };
+      }
+      const ratio = presetId === 'original' ? ow / Math.max(1, oh) : (preset.ratio ?? ow / Math.max(1, oh));
+      return {
+        ...prev,
+        aspectId: presetId,
+        aspectRatio: ratio,
+        rect: computeCenteredAspectRect(ow, oh, ratio),
+      };
+    });
+  };
+
+  const handleSwapAspect = () => {
+    updateActiveCrop((prev, photo) => {
+      const { width: ow, height: oh } = getOrientedDimensions(photo.width, photo.height, prev.rotate90);
+      const currentRatio =
+        prev.aspectRatio ?? ((prev.rect.w * ow) / Math.max(1, prev.rect.h * oh));
+      const swapped = 1 / Math.max(0.05, currentRatio);
+      return {
+        ...prev,
+        aspectRatio: swapped,
+        rect: computeCenteredAspectRect(ow, oh, swapped),
+      };
+    });
+  };
+
+  const handleRotate90 = (delta: 90 | -90) => {
+    updateActiveCrop((prev, photo) => {
+      const nextRot = (((prev.rotate90 + delta) % 360) + 360) % 360 as 0 | 90 | 180 | 270;
+      const { width: ow, height: oh } = getOrientedDimensions(photo.width, photo.height, nextRot);
+      const nextRect = prev.aspectRatio
+        ? computeCenteredAspectRect(ow, oh, prev.aspectRatio)
+        : { x: 0, y: 0, w: 1, h: 1 };
+      return {
+        ...prev,
+        rotate90: nextRot,
+        rect: nextRect,
+      };
+    });
+  };
+
+  const handleFlip = (axis: 'h' | 'v') => {
+    updateActiveCrop((prev) => ({
+      ...prev,
+      flipH: axis === 'h' ? !prev.flipH : prev.flipH,
+      flipV: axis === 'v' ? !prev.flipV : prev.flipV,
+    }));
+  };
+
+  const handleStraightenChange = (angle: number) => {
+    const rounded = Math.round(Math.max(-45, Math.min(45, angle)) * 10) / 10;
+    updateActiveCrop((prev) => ({ ...prev, straighten: rounded }));
+  };
+
+  const handleResetCrop = () => {
+    updateActiveCrop(() => createDefaultCropState());
+    showToast('已重設目前照片的裁切與構圖');
+  };
+
+  const handleApplyAspectToAll = () => {
+    if (!activePhoto) return;
+    const { aspectId, aspectRatio } = activePhoto.crop;
+    setPhotos((prev) =>
+      prev.map((p) => {
+        const { width: ow, height: oh } = getOrientedDimensions(p.width, p.height, p.crop.rotate90);
+        if (aspectId === 'free' && !aspectRatio) {
+          return { ...p, crop: { ...p.crop, aspectId: 'free', aspectRatio: null, rect: { x: 0, y: 0, w: 1, h: 1 } } };
+        }
+        const ratio =
+          aspectId === 'original'
+            ? ow / Math.max(1, oh)
+            : (aspectRatio ?? ow / Math.max(1, oh));
+        return {
+          ...p,
+          crop: {
+            ...p.crop,
+            aspectId,
+            aspectRatio: ratio,
+            rect: computeCenteredAspectRect(ow, oh, ratio),
+          },
+        };
+      }),
+    );
+    showToast(`已將目前比例置中套用到全部 ${photos.length} 張照片`);
+  };
+
+  // Render a single photo at full original resolution (with its non-destructive crop & geometry)
   const renderFullResolution = (
     photo: PhotoItem,
     renderer: WebGLLutRenderer,
     exportCanvas: HTMLCanvasElement,
     lut: ReturnType<typeof getPresetLut>,
   ) => {
+    let source: CanvasImageSource = photo.original;
+    let outW = photo.width;
+    let outH = photo.height;
+    if (!isCropDefault(photo.crop)) {
+      const geom = renderGeometryCanvas(photo.original, photo.width, photo.height, photo.crop, true);
+      source = geom;
+      outW = geom.width;
+      outH = geom.height;
+    }
     renderer.invalidateSource();
-    renderer.render(photo.original, photo.width, photo.height, lut, `${selectedPreset.id}:export`, adjustments);
+    renderer.render(source, outW, outH, lut, `${selectedPreset.id}:export`, adjustments);
     if (frameStyle !== 'none' || dateStamp) {
       return composeFramedCanvas(exportCanvas, {
         frame: frameStyle,
@@ -744,10 +913,25 @@ export default function Home() {
     showToast('已匯出標準 33×33×33 .cube 3D LUT 檔');
   };
 
-  // Split divider & zoom-pan pointer handlers
+  const handleCropPointerDown = (e: PointerEvent<HTMLElement>, handle: CropHandle) => {
+    if (!activePhoto || !stageWrapperRef.current) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = stageWrapperRef.current.getBoundingClientRect();
+    cropDragStartRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      rect: { ...activeCrop.rect },
+      boxW: Math.max(1, rect.width),
+      boxH: Math.max(1, rect.height),
+    };
+    setCropDrag(handle);
+  };
+
+  // Split divider, crop box, & zoom-pan pointer handlers
   const handleStagePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (zoom <= 1 || e.button !== 0 || draggingSplit) return;
-    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider')) return;
+    if (isCropMode || zoom <= 1 || e.button !== 0 || draggingSplit) return;
+    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .crop-overlay')) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     panStartRef.current = {
       clientX: e.clientX,
@@ -759,6 +943,27 @@ export default function Home() {
   };
 
   const handleStagePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (cropDrag && cropDragStartRef.current && activePhoto) {
+      const start = cropDragStartRef.current;
+      const dx = (e.clientX - start.clientX) / start.boxW;
+      const dy = (e.clientY - start.clientY) / start.boxH;
+      const { width: ow, height: oh } = getOrientedDimensions(
+        activePhoto.width,
+        activePhoto.height,
+        activeCrop.rotate90,
+      );
+      const nextRect = resizeCropRect(
+        start.rect,
+        cropDrag,
+        dx,
+        dy,
+        ow,
+        oh,
+        activeCrop.aspectRatio,
+      );
+      updateActiveCrop((prev) => ({ ...prev, rect: nextRect }));
+      return;
+    }
     if (draggingSplit && stageWrapperRef.current) {
       const rect = stageWrapperRef.current.getBoundingClientRect();
       const pct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
@@ -776,11 +981,16 @@ export default function Home() {
   };
 
   const handleStagePointerUp = () => {
+    if (cropDrag) {
+      setCropDrag(null);
+      cropDragStartRef.current = null;
+    }
     if (draggingSplit) setDraggingSplit(false);
     if (panning) setPanning(false);
   };
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (isCropMode) return;
     if ((e.target as HTMLElement).closest('.stage-controls, .split-divider')) return;
     if (zoom > 1.05 || zoom < 0.95) {
       resetZoom();
@@ -909,7 +1119,7 @@ export default function Home() {
           {/* Canvas Stage */}
           <div
             ref={stageRef}
-            className={`canvas-stage ${isDragOver ? 'drag-over' : ''} ${zoom > 1 ? (panning ? 'is-panning' : 'can-pan') : ''}`}
+            className={`canvas-stage ${isDragOver ? 'drag-over' : ''} ${!isCropMode && zoom > 1 ? (panning ? 'is-panning' : 'can-pan') : ''}`}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragOver(true);
@@ -925,22 +1135,27 @@ export default function Home() {
             {activePhoto && (
               <>
                 <span className="stage-badge top-left">
-                  {peekOriginal
-                    ? 'BEFORE · 原圖'
-                    : splitMode
-                      ? 'Before ◄ ► After'
-                      : activePhoto.isSample
-                        ? `${activePhoto.name}（可拖放自己的照片）`
-                        : activePhoto.name}
+                  {isCropMode
+                    ? '裁切構圖模式（拖曳邊角縮放，切回其他分頁立即套用）'
+                    : peekOriginal
+                      ? 'BEFORE · 原圖'
+                      : splitMode
+                        ? 'Before ◄ ► After'
+                        : activePhoto.isSample
+                          ? `${activePhoto.name}（可拖放自己的照片）`
+                          : activePhoto.name}
                 </span>
                 <span className="stage-badge top-right">
                   {selectedPreset.name} · {adjustments.lutIntensity}%
                 </span>
                 <span className="stage-badge bottom-left">
-                  {activePhoto.width} × {activePhoto.height} px
+                  {(() => {
+                    const dims = getCroppedDimensions(activePhoto.width, activePhoto.height, activeCrop);
+                    return `${dims.width} × ${dims.height} px`;
+                  })()}
                 </span>
 
-                {splitMode && !peekOriginal && (
+                {!isCropMode && splitMode && !peekOriginal && (
                   <>
                     <span className="split-side-tag before">BEFORE 原圖</span>
                     <span className="split-side-tag after">AFTER 濾鏡</span>
@@ -951,27 +1166,31 @@ export default function Home() {
                   ref={stageWrapperRef}
                   className="canvas-wrapper"
                   style={{
-                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                    transition: panning || draggingSplit ? 'none' : 'transform 0.14s ease-out',
+                    transform: isCropMode
+                      ? 'none'
+                      : `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                    transition: panning || draggingSplit || isCropMode ? 'none' : 'transform 0.14s ease-out',
                   }}
                 >
                   <canvas ref={displayCanvasRef} className="stage-canvas" />
 
                   {/* Original layer for split-compare or peek-original */}
-                  <div
-                    className="original-overlay"
-                    style={{
-                      clipPath: peekOriginal
-                        ? 'inset(0 0 0 0)'
-                        : splitMode
-                          ? `inset(0 ${(100 - splitPos).toFixed(2)}% 0 0)`
-                          : 'inset(0 100% 0 0)',
-                    }}
-                  >
-                    <canvas ref={originalCanvasRef} />
-                  </div>
+                  {!isCropMode && (
+                    <div
+                      className="original-overlay"
+                      style={{
+                        clipPath: peekOriginal
+                          ? 'inset(0 0 0 0)'
+                          : splitMode
+                            ? `inset(0 ${(100 - splitPos).toFixed(2)}% 0 0)`
+                            : 'inset(0 100% 0 0)',
+                      }}
+                    >
+                      <canvas ref={originalCanvasRef} />
+                    </div>
+                  )}
 
-                  {splitMode && !peekOriginal && (
+                  {!isCropMode && splitMode && !peekOriginal && (
                     <button
                       type="button"
                       className="split-divider"
@@ -985,6 +1204,34 @@ export default function Home() {
                     >
                       <span className="split-knob">‹ ›</span>
                     </button>
+                  )}
+
+                  {/* Interactive Crop Box Overlay (shown in Crop tab) */}
+                  {isCropMode && (
+                    <div className="crop-overlay">
+                      <div
+                        className="crop-box"
+                        style={{
+                          left: `${(activeCrop.rect.x * 100).toFixed(3)}%`,
+                          top: `${(activeCrop.rect.y * 100).toFixed(3)}%`,
+                          width: `${(activeCrop.rect.w * 100).toFixed(3)}%`,
+                          height: `${(activeCrop.rect.h * 100).toFixed(3)}%`,
+                        }}
+                        onPointerDown={(e) => handleCropPointerDown(e, 'move')}
+                      >
+                        <div className={`crop-grid thirds ${cropDrag !== null && !straightening ? 'visible' : ''}`} />
+                        <div className={`crop-grid straighten ${straightening ? 'visible' : ''}`} />
+                        {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map((h) => (
+                          <button
+                            key={h}
+                            type="button"
+                            className={`crop-handle ${h}`}
+                            aria-label={`調整裁切框 ${h}`}
+                            onPointerDown={(e) => handleCropPointerDown(e, h)}
+                          />
+                        ))}
+                      </div>
+                    </div>
                   )}
                 </div>
 
@@ -1228,6 +1475,15 @@ export default function Home() {
             <button
               type="button"
               role="tab"
+              aria-selected={inspectorTab === 'crop'}
+              className={`insp-tab ${inspectorTab === 'crop' ? 'active' : ''}`}
+              onClick={() => setInspectorTab('crop')}
+            >
+              裁切構圖
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={inspectorTab === 'film'}
               className={`insp-tab ${inspectorTab === 'film' ? 'active' : ''}`}
               onClick={() => setInspectorTab('film')}
@@ -1283,6 +1539,143 @@ export default function Home() {
                   })}
                 </div>
                 <p className="slider-tip">小技巧：雙擊任一拉桿名稱可快速歸零</p>
+              </>
+            )}
+
+            {inspectorTab === 'crop' && (
+              <>
+                <p className="section-desc">
+                  非破壞性<strong>裁切、水平拉直與翻轉</strong>：每張照片獨立記憶構圖，水平旋轉自動縮放無黑邊，切回其他分頁立即套用。
+                </p>
+
+                {activePhoto && (
+                  <div className="crop-meta-pill">
+                    <span>裁切輸出尺寸</span>
+                    <strong>
+                      {(() => {
+                        const dims = getCroppedDimensions(activePhoto.width, activePhoto.height, activeCrop);
+                        return `${dims.width} × ${dims.height} px`;
+                      })()}
+                    </strong>
+                  </div>
+                )}
+
+                <div className="control-block">
+                  <span className="control-label">裁切比例</span>
+                  <div className="aspect-grid">
+                    {ASPECT_PRESETS.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className={`aspect-btn ${activeCrop.aspectId === a.id ? 'active' : ''}`}
+                        onClick={() => handleSelectAspect(a.id)}
+                        disabled={!activePhoto}
+                      >
+                        {a.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="transform-btn"
+                    style={{ width: '100%' }}
+                    onClick={handleSwapAspect}
+                    disabled={!activePhoto}
+                    title="互換裁切框的長寬比例（例如 4:5 ↔ 5:4、3:2 ↔ 2:3）"
+                  >
+                    ⇄ 橫直互換
+                  </button>
+                </div>
+
+                <div className="control-block">
+                  <label
+                    className="slider-row"
+                    onDoubleClick={() => handleStraightenChange(0)}
+                    title="雙擊快速歸零為 0.0°"
+                  >
+                    <div className="slider-row-head">
+                      <span>水平拉直 Straighten</span>
+                      <output className={`slider-val ${Math.abs(activeCrop.straighten) >= 0.05 ? 'changed' : ''}`}>
+                        {activeCrop.straighten > 0
+                          ? `+${activeCrop.straighten.toFixed(1)}°`
+                          : `${activeCrop.straighten.toFixed(1)}°`}
+                      </output>
+                    </div>
+                    <input
+                      type="range"
+                      className="slider-input"
+                      min={-45}
+                      max={45}
+                      step={0.1}
+                      value={activeCrop.straighten}
+                      disabled={!activePhoto}
+                      onPointerDown={() => setStraightening(true)}
+                      onPointerUp={() => setStraightening(false)}
+                      onPointerCancel={() => setStraightening(false)}
+                      onBlur={() => setStraightening(false)}
+                      onChange={(e) => handleStraightenChange(Number(e.target.value))}
+                    />
+                  </label>
+                </div>
+
+                <div className="control-block">
+                  <span className="control-label">旋轉與翻轉</span>
+                  <div className="transform-grid">
+                    <button
+                      type="button"
+                      className="transform-btn"
+                      onClick={() => handleRotate90(-90)}
+                      disabled={!activePhoto}
+                    >
+                      ↺ 左轉 90°
+                    </button>
+                    <button
+                      type="button"
+                      className="transform-btn"
+                      onClick={() => handleRotate90(90)}
+                      disabled={!activePhoto}
+                    >
+                      ↻ 右轉 90°
+                    </button>
+                    <button
+                      type="button"
+                      className={`transform-btn ${activeCrop.flipH ? 'active' : ''}`}
+                      onClick={() => handleFlip('h')}
+                      disabled={!activePhoto}
+                    >
+                      ⇆ 水平翻轉
+                    </button>
+                    <button
+                      type="button"
+                      className={`transform-btn ${activeCrop.flipV ? 'active' : ''}`}
+                      onClick={() => handleFlip('v')}
+                      disabled={!activePhoto}
+                    >
+                      ⇅ 垂直翻轉
+                    </button>
+                  </div>
+                </div>
+
+                <div className="export-actions">
+                  {isBatchMode && (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-full"
+                      onClick={handleApplyAspectToAll}
+                      disabled={!activePhoto}
+                    >
+                      將目前比例套用到全部照片（{photos.length} 張）
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary btn-full"
+                    onClick={handleResetCrop}
+                    disabled={!activePhoto || isCropDefault(activeCrop)}
+                  >
+                    ↺ 重設構圖
+                  </button>
+                </div>
               </>
             )}
 
