@@ -1,5 +1,6 @@
 import {
   applyAdjustmentsToRgb,
+  LIGHT_LEAK_STYLES,
   packLutTo2DStrip,
   type Lut3D,
   type ShaderAdjustments,
@@ -53,6 +54,10 @@ uniform float uFade;
 uniform float uGrain;
 uniform float uHalation;
 uniform float uVignette;
+uniform float uLeakStyle;
+uniform float uLeakIntensity;
+uniform vec2 uLeakFlip;
+uniform float uLeakSeed;
 
 float getLuma(vec3 c) {
   return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -179,7 +184,80 @@ void main() {
     col = 1.0 - (1.0 - col) * (1.0 - clamp(halationTint * uHalation * 0.65, 0.0, 0.55));
   }
 
-  // 9. Organic Film Grain (strongest in midtones)
+  // 9. Procedural Film Light Leaks (Screen blend, zero external assets)
+  if (uLeakStyle > 0.5 && uLeakIntensity > 0.001) {
+    vec2 luv = vec2(
+      mix(vUv.x, 1.0 - vUv.x, uLeakFlip.x),
+      mix(vUv.y, 1.0 - vUv.y, uLeakFlip.y)
+    );
+    float sft = (uLeakSeed - 0.5) * 0.14;
+    // Smooth low-frequency organic value noise
+    vec2 np = luv * vec2(3.2, 2.4) + vec2(uLeakSeed * 7.3, uLeakSeed * 4.1);
+    vec2 ni = floor(np);
+    vec2 nf = fract(np);
+    vec2 nu = nf * nf * (3.0 - 2.0 * nf);
+    float n1 = mix(
+      mix(hash12(ni), hash12(ni + vec2(1.0, 0.0)), nu.x),
+      mix(hash12(ni + vec2(0.0, 1.0)), hash12(ni + vec2(1.0, 1.0)), nu.x),
+      nu.y
+    );
+    vec2 np2 = luv * vec2(6.5, 5.2) + vec2(uLeakSeed * 13.1, 2.7);
+    vec2 ni2 = floor(np2);
+    vec2 nf2 = fract(np2);
+    vec2 nu2 = nf2 * nf2 * (3.0 - 2.0 * nf2);
+    float n2 = mix(
+      mix(hash12(ni2), hash12(ni2 + vec2(1.0, 0.0)), nu2.x),
+      mix(hash12(ni2 + vec2(0.0, 1.0)), hash12(ni2 + vec2(1.0, 1.0)), nu2.x),
+      nu2.y
+    );
+    float organic = 0.72 + 0.36 * (n1 * 0.68 + n2 * 0.32);
+
+    vec3 leak = vec3(0.0);
+    if (uLeakStyle < 1.5) {
+      // 1. 側邊橘紅條 (Classic 35mm film-back vertical orange-red stripe)
+      float xDist = abs(luv.x - (0.08 + sft * 0.4));
+      float core = exp(-pow(xDist / 0.075, 2.0));
+      float halo = exp(-pow(max(0.0, luv.x - 0.02) / 0.26, 2.0));
+      float vMod = 0.68 + 0.32 * exp(-pow((luv.y - (0.48 + sft)) / 0.46, 2.0));
+      leak = (vec3(1.0, 0.26, 0.06) * halo * 0.78 + vec3(1.0, 0.62, 0.16) * core * 0.65) * vMod * organic;
+    } else if (uLeakStyle < 2.5) {
+      // 2. 雙側燃燒紅 (Lomography dual-edge red-orange burn)
+      float leftEdge = exp(-pow(luv.x / 0.22, 2.0)) * (0.65 + 0.35 * exp(-pow((luv.y - (0.36 + sft)) / 0.45, 2.0)));
+      float rightEdge = exp(-pow((1.0 - luv.x) / 0.24, 2.0)) * (0.65 + 0.35 * exp(-pow((luv.y - (0.64 - sft)) / 0.45, 2.0)));
+      leak = (vec3(1.0, 0.18, 0.06) * leftEdge * 0.92 + vec3(1.0, 0.42, 0.10) * rightEdge * 0.85) * organic;
+    } else if (uLeakStyle < 3.5) {
+      // 3. 斜角暖陽 (Warm diagonal amber sunbeam from corner)
+      vec2 d = (luv - vec2(-0.04 + sft * 0.3, -0.04)) * vec2(0.85, 1.15);
+      float diag = exp(-pow(length(d) / 0.62, 2.0));
+      float ray = exp(-pow(abs((luv.x * 0.72 - luv.y * 0.58) + sft * 0.3) / 0.28, 2.0)) * smoothstep(1.0, 0.05, luv.x + luv.y * 0.6);
+      leak = (vec3(1.0, 0.76, 0.32) * diag * 0.76 + vec3(1.0, 0.44, 0.14) * ray * 0.48) * organic;
+    } else if (uLeakStyle < 4.5) {
+      // 4. 片頭燒灼 (Intense cinema film-leader burn)
+      float edge = exp(-pow(max(0.0, luv.x + luv.y * 0.22 - (0.06 + sft * 0.35)) / 0.28, 2.0));
+      float hot = exp(-pow(max(0.0, luv.x + luv.y * 0.18 - 0.02) / 0.11, 2.0));
+      float crimson = exp(-pow(max(0.0, luv.x - 0.05) / 0.48, 2.0)) * 0.55;
+      leak = (vec3(0.82, 0.09, 0.04) * crimson + vec3(1.0, 0.28, 0.05) * edge * 0.88 + vec3(1.0, 0.86, 0.42) * hot * 0.68) * organic;
+    } else if (uLeakStyle < 5.5) {
+      // 5. 夢幻青粉 (Dreamy vintage magenta-rose & cool cyan veil)
+      float pink = exp(-pow(length((luv - vec2(0.14 + sft * 0.5, 0.18)) * vec2(1.0, 0.85)) / 0.52, 2.0));
+      float cyan = exp(-pow(length((luv - vec2(0.88 - sft * 0.4, 0.78)) * vec2(0.95, 1.0)) / 0.56, 2.0));
+      leak = (vec3(1.0, 0.36, 0.66) * pink * 0.78 + vec3(0.22, 0.82, 0.96) * cyan * 0.68) * organic;
+    } else {
+      // 6. 老相機光斑 (Irregular warm vintage camera orbs & soft flares)
+      float orb1 = exp(-pow(length((luv - vec2(0.22 + sft, 0.74 - sft * 0.5)) * vec2(1.15, 0.95)) / 0.26, 2.0));
+      float orb2 = exp(-pow(length((luv - vec2(0.46 - sft * 0.6, 0.52 + sft * 0.5)) * vec2(1.0, 1.25)) / 0.19, 2.0));
+      float orb3 = exp(-pow(length((luv - vec2(0.76 + sft * 0.4, 0.24)) * vec2(0.9, 1.1)) / 0.30, 2.0));
+      leak = (vec3(1.0, 0.72, 0.24) * orb1 * 0.82 + vec3(1.0, 0.46, 0.16) * orb2 * 0.56 + vec3(1.0, 0.84, 0.46) * orb3 * 0.52) * organic;
+    }
+
+    // Subtle hue warmth variation driven by seed
+    vec3 seedTint = mix(vec3(1.06, 0.97, 0.92), vec3(0.96, 1.02, 1.08), uLeakSeed);
+    leak = clamp(leak * seedTint * uLeakIntensity * 0.92, 0.0, 0.92);
+    // Screen blend mode (preserves darks cleanly without muddying the image)
+    col = 1.0 - (1.0 - col) * (1.0 - leak);
+  }
+
+  // 10. Organic Film Grain (strongest in midtones)
   if (uGrain > 0.001) {
     float lum = getLuma(col);
     float midWeight = 0.35 + 0.65 * (4.0 * lum * (1.0 - lum));
@@ -187,7 +265,7 @@ void main() {
     col = clamp(col + vec3(n * uGrain * 0.095 * midWeight), 0.0, 1.0);
   }
 
-  // 10. Optical Vignette
+  // 11. Optical Vignette
   if (uVignette > 0.001) {
     vec2 d = (vUv - 0.5) * vec2(1.0, 1.0);
     float dist = length(d) * 1.4142;
@@ -285,6 +363,7 @@ export class WebGLLutRenderer {
       'uImage', 'uLut', 'uLutSize', 'uTexelSize',
       'uLutIntensity', 'uSkinProtect', 'uExposure', 'uContrast', 'uHighlights', 'uShadows',
       'uTemperature', 'uTint', 'uSaturation', 'uFade', 'uGrain', 'uHalation', 'uVignette',
+      'uLeakStyle', 'uLeakIntensity', 'uLeakFlip', 'uLeakSeed',
     ];
     for (const name of names) {
       this.uniforms[name] = gl.getUniformLocation(prog, name);
@@ -371,6 +450,11 @@ export class WebGLLutRenderer {
     gl.uniform1f(this.uniforms.uGrain, adj.grain / 100);
     gl.uniform1f(this.uniforms.uHalation, adj.halation / 100);
     gl.uniform1f(this.uniforms.uVignette, adj.vignette / 100);
+    const leakMeta = LIGHT_LEAK_STYLES.find((s) => s.id === adj.lightLeakStyle);
+    gl.uniform1f(this.uniforms.uLeakStyle, leakMeta ? leakMeta.index : 0);
+    gl.uniform1f(this.uniforms.uLeakIntensity, (adj.lightLeakIntensity ?? 0) / 100);
+    gl.uniform2f(this.uniforms.uLeakFlip, adj.lightLeakFlipH ? 1 : 0, adj.lightLeakFlipV ? 1 : 0);
+    gl.uniform1f(this.uniforms.uLeakSeed, adj.lightLeakSeed ?? 0.35);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -379,6 +463,79 @@ export class WebGLLutRenderer {
 // ---------------------------------------------------------------------------
 // 2D CPU Fallback (if WebGL is disabled in browser)
 // ---------------------------------------------------------------------------
+
+function clampLeak(v: number) {
+  return v < 0 ? 0 : v > 0.92 ? 0.92 : v;
+}
+
+function computeLightLeakCpu(
+  u: number,
+  v: number,
+  styleIdx: number,
+  intensity: number,
+  flipH: boolean,
+  flipV: boolean,
+  seed: number,
+): [number, number, number] {
+  const lx = flipH ? 1 - u : u;
+  const ly = flipV ? 1 - v : v;
+  const sft = (seed - 0.5) * 0.14;
+  const organic = 0.85 + 0.15 * Math.sin(lx * 9.2 + seed * 6.28) * Math.cos(ly * 7.4 + seed * 4.1);
+  let lr = 0;
+  let lg = 0;
+  let lb = 0;
+
+  if (styleIdx === 1) {
+    const core = Math.exp(-(((lx - (0.08 + sft * 0.4)) / 0.075) ** 2));
+    const halo = Math.exp(-((Math.max(0, lx - 0.02) / 0.26) ** 2));
+    const vMod = 0.68 + 0.32 * Math.exp(-(((ly - (0.48 + sft)) / 0.46) ** 2));
+    lr = (1.0 * halo * 0.78 + 1.0 * core * 0.65) * vMod * organic;
+    lg = (0.26 * halo * 0.78 + 0.62 * core * 0.65) * vMod * organic;
+    lb = (0.06 * halo * 0.78 + 0.16 * core * 0.65) * vMod * organic;
+  } else if (styleIdx === 2) {
+    const lE = Math.exp(-((lx / 0.22) ** 2)) * (0.65 + 0.35 * Math.exp(-(((ly - (0.36 + sft)) / 0.45) ** 2)));
+    const rE = Math.exp(-(((1 - lx) / 0.24) ** 2)) * (0.65 + 0.35 * Math.exp(-(((ly - (0.64 - sft)) / 0.45) ** 2)));
+    lr = (1.0 * lE * 0.92 + 1.0 * rE * 0.85) * organic;
+    lg = (0.18 * lE * 0.92 + 0.42 * rE * 0.85) * organic;
+    lb = (0.06 * lE * 0.92 + 0.10 * rE * 0.85) * organic;
+  } else if (styleIdx === 3) {
+    const dx = (lx - (-0.04 + sft * 0.3)) * 0.85;
+    const dy = (ly + 0.04) * 1.15;
+    const diag = Math.exp(-((Math.hypot(dx, dy) / 0.62) ** 2));
+    const ray =
+      Math.exp(-(((lx * 0.72 - ly * 0.58 + sft * 0.3) / 0.28) ** 2)) *
+      Math.max(0, Math.min(1, (1 - (lx + ly * 0.6)) / 0.95));
+    lr = (1.0 * diag * 0.76 + 1.0 * ray * 0.48) * organic;
+    lg = (0.76 * diag * 0.76 + 0.44 * ray * 0.48) * organic;
+    lb = (0.32 * diag * 0.76 + 0.14 * ray * 0.48) * organic;
+  } else if (styleIdx === 4) {
+    const edge = Math.exp(-((Math.max(0, lx + ly * 0.22 - (0.06 + sft * 0.35)) / 0.28) ** 2));
+    const hot = Math.exp(-((Math.max(0, lx + ly * 0.18 - 0.02) / 0.11) ** 2));
+    const crimson = Math.exp(-((Math.max(0, lx - 0.05) / 0.48) ** 2)) * 0.55;
+    lr = (0.82 * crimson + 1.0 * edge * 0.88 + 1.0 * hot * 0.68) * organic;
+    lg = (0.09 * crimson + 0.28 * edge * 0.88 + 0.86 * hot * 0.68) * organic;
+    lb = (0.04 * crimson + 0.05 * edge * 0.88 + 0.42 * hot * 0.68) * organic;
+  } else if (styleIdx === 5) {
+    const pink = Math.exp(-((Math.hypot(lx - (0.14 + sft * 0.5), (ly - 0.18) * 0.85) / 0.52) ** 2));
+    const cyan = Math.exp(-((Math.hypot((lx - (0.88 - sft * 0.4)) * 0.95, ly - 0.78) / 0.56) ** 2));
+    lr = (1.0 * pink * 0.78 + 0.22 * cyan * 0.68) * organic;
+    lg = (0.36 * pink * 0.78 + 0.82 * cyan * 0.68) * organic;
+    lb = (0.66 * pink * 0.78 + 0.96 * cyan * 0.68) * organic;
+  } else if (styleIdx === 6) {
+    const o1 = Math.exp(-((Math.hypot((lx - (0.22 + sft)) * 1.15, (ly - (0.74 - sft * 0.5)) * 0.95) / 0.26) ** 2));
+    const o2 = Math.exp(-((Math.hypot(lx - (0.46 - sft * 0.6), (ly - (0.52 + sft * 0.5)) * 1.25) / 0.19) ** 2));
+    const o3 = Math.exp(-((Math.hypot((lx - (0.76 + sft * 0.4)) * 0.9, (ly - 0.24) * 1.1) / 0.30) ** 2));
+    lr = (1.0 * o1 * 0.82 + 1.0 * o2 * 0.56 + 1.0 * o3 * 0.52) * organic;
+    lg = (0.72 * o1 * 0.82 + 0.46 * o2 * 0.56 + 0.84 * o3 * 0.52) * organic;
+    lb = (0.24 * o1 * 0.82 + 0.16 * o2 * 0.56 + 0.46 * o3 * 0.52) * organic;
+  }
+
+  const tr = 1.06 + (0.96 - 1.06) * seed;
+  const tg = 0.97 + (1.02 - 0.97) * seed;
+  const tb = 0.92 + (1.08 - 0.92) * seed;
+  const k = intensity * 0.92;
+  return [clampLeak(lr * tr * k), clampLeak(lg * tg * k), clampLeak(lb * tb * k)];
+}
 
 function renderFallback2D(
   canvas: HTMLCanvasElement,
@@ -395,11 +552,29 @@ function renderFallback2D(
   ctx.drawImage(source, 0, 0, width, height);
   const imgData = ctx.getImageData(0, 0, width, height);
   const px = imgData.data;
-  for (let i = 0; i < px.length; i += 4) {
-    const [r, g, b] = applyAdjustmentsToRgb(px[i] / 255, px[i + 1] / 255, px[i + 2] / 255, lut, adj);
-    px[i] = Math.round(r * 255);
-    px[i + 1] = Math.round(g * 255);
-    px[i + 2] = Math.round(b * 255);
+  const leakMeta = LIGHT_LEAK_STYLES.find((s) => s.id === adj.lightLeakStyle);
+  const leakIdx = leakMeta ? leakMeta.index : 0;
+  const leakInt = (adj.lightLeakIntensity ?? 0) / 100;
+  const hasLeak = leakIdx > 0 && leakInt > 0.001;
+  const flipH = !!adj.lightLeakFlipH;
+  const flipV = !!adj.lightLeakFlipV;
+  const seed = adj.lightLeakSeed ?? 0.35;
+
+  for (let y = 0; y < height; y += 1) {
+    const v = y / Math.max(1, height - 1);
+    for (let x = 0; x < width; x += 1) {
+      const i = (y * width + x) * 4;
+      let [r, g, b] = applyAdjustmentsToRgb(px[i] / 255, px[i + 1] / 255, px[i + 2] / 255, lut, adj);
+      if (hasLeak) {
+        const [lr, lg, lb] = computeLightLeakCpu(x / Math.max(1, width - 1), v, leakIdx, leakInt, flipH, flipV, seed);
+        r = 1 - (1 - r) * (1 - lr);
+        g = 1 - (1 - g) * (1 - lg);
+        b = 1 - (1 - b) * (1 - lb);
+      }
+      px[i] = Math.round(r * 255);
+      px[i + 1] = Math.round(g * 255);
+      px[i + 2] = Math.round(b * 255);
+    }
   }
   ctx.putImageData(imgData, 0, 0);
 }

@@ -28,7 +28,9 @@ import {
 import {
   DEFAULT_SHADER_ADJUSTMENTS,
   exportCubeLutString,
+  LIGHT_LEAK_STYLES,
   parseCubeLut,
+  type LightLeakStyle,
   type ShaderAdjustments,
 } from './lut-engine';
 import {
@@ -83,8 +85,12 @@ type PhotoItem = {
   crop: CropState;
 };
 
+type NumericAdjustmentKey = {
+  [K in keyof ShaderAdjustments]: ShaderAdjustments[K] extends number ? K : never;
+}[keyof ShaderAdjustments];
+
 type SliderSpec = {
-  key: keyof ShaderAdjustments;
+  key: NumericAdjustmentKey;
   label: string;
   min: number;
   max: number;
@@ -559,8 +565,30 @@ export default function Home() {
     showToast('已重設所有微調數值');
   }, [selectedPreset, showToast]);
 
-  const handleSliderChange = (key: keyof ShaderAdjustments, value: number) => {
+  const handleSliderChange = (key: NumericAdjustmentKey, value: number) => {
     setAdjustments((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleSelectLightLeak = (style: LightLeakStyle) => {
+    setAdjustments((prev) => ({
+      ...prev,
+      lightLeakStyle: style,
+      lightLeakIntensity: style === 'none' ? 0 : prev.lightLeakIntensity > 0 ? prev.lightLeakIntensity : 55,
+    }));
+  };
+
+  const handleRandomLightLeak = () => {
+    const candidates = LIGHT_LEAK_STYLES.filter((s) => s.id !== 'none');
+    const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    setAdjustments((prev) => ({
+      ...prev,
+      lightLeakStyle: picked.id,
+      lightLeakIntensity: prev.lightLeakIntensity > 0 ? prev.lightLeakIntensity : 55,
+      lightLeakFlipH: Math.random() < 0.5,
+      lightLeakFlipV: Math.random() < 0.5,
+      lightLeakSeed: Math.round(Math.random() * 1000) / 1000,
+    }));
+    showToast(`隨機漏光：${picked.label}`);
   };
 
   // Handle uploading 1 or multiple photos + .cube files (memory-safe for large DSLR batches)
@@ -1769,6 +1797,82 @@ export default function Home() {
                       </label>
                     );
                   })}
+                </div>
+
+                <div className="leak-section">
+                  <span className="control-label">底片漏光 Light Leaks</span>
+                  <div className="leak-grid">
+                    {LIGHT_LEAK_STYLES.map((style) => (
+                      <button
+                        key={style.id}
+                        type="button"
+                        className={`leak-card ${adjustments.lightLeakStyle === style.id ? 'active' : ''}`}
+                        onClick={() => handleSelectLightLeak(style.id)}
+                      >
+                        <span
+                          className="leak-swatch"
+                          style={{ background: style.previewGradient }}
+                          aria-hidden="true"
+                        />
+                        <span>{style.label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <label
+                    className="slider-row"
+                    onDoubleClick={() => handleSliderChange('lightLeakIntensity', 0)}
+                    title="雙擊快速歸零"
+                  >
+                    <div className="slider-row-head">
+                      <span>漏光強度 Intensity</span>
+                      <output className={`slider-val ${adjustments.lightLeakIntensity > 0 ? 'changed' : ''}`}>
+                        {adjustments.lightLeakIntensity}%
+                      </output>
+                    </div>
+                    <input
+                      type="range"
+                      className="slider-input"
+                      min={0}
+                      max={100}
+                      value={adjustments.lightLeakIntensity}
+                      disabled={adjustments.lightLeakStyle === 'none'}
+                      onChange={(e) => handleSliderChange('lightLeakIntensity', Number(e.target.value))}
+                    />
+                  </label>
+
+                  <div className="leak-actions-row">
+                    <button
+                      type="button"
+                      className={`transform-btn ${adjustments.lightLeakFlipH ? 'active' : ''}`}
+                      disabled={adjustments.lightLeakStyle === 'none'}
+                      onClick={() =>
+                        setAdjustments((prev) => ({ ...prev, lightLeakFlipH: !prev.lightLeakFlipH }))
+                      }
+                      title="水平翻轉漏光位置以避開人物臉部"
+                    >
+                      ⇆ 左右翻轉
+                    </button>
+                    <button
+                      type="button"
+                      className={`transform-btn ${adjustments.lightLeakFlipV ? 'active' : ''}`}
+                      disabled={adjustments.lightLeakStyle === 'none'}
+                      onClick={() =>
+                        setAdjustments((prev) => ({ ...prev, lightLeakFlipV: !prev.lightLeakFlipV }))
+                      }
+                      title="垂直翻轉漏光位置"
+                    >
+                      ⇅ 上下翻轉
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn-secondary btn-full"
+                    onClick={handleRandomLightLeak}
+                  >
+                    🎲 隨機漏光
+                  </button>
                 </div>
               </>
             )}
