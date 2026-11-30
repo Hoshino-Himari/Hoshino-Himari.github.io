@@ -57,7 +57,6 @@ import { buildZipBlob, type ZipEntry } from './zip-utils';
 
 const MAX_FILE_BYTES = 35 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
-const MAX_BATCH_PHOTOS = 50;
 const PREVIEW_MAX_EDGE = 1600;
 const THUMB_MAX_EDGE = 200;
 
@@ -613,23 +612,13 @@ export default function Home() {
       return;
     }
 
-    const existingUserCount = photos.filter((p) => !p.isSample).length;
-    const remainingSlots = Math.max(0, MAX_BATCH_PHOTOS - existingUserCount);
-    if (remainingSlots === 0) {
-      showToast(`已達單次上限 ${MAX_BATCH_PHOTOS} 張，請先移除部分照片再上傳`, 6000);
-      return;
-    }
-
-    const filesToProcess = imageFiles.slice(0, remainingSlots);
-    const limitSkippedCount = imageFiles.length - filesToProcess.length;
-
     const loaded: PhotoItem[] = [];
     let tooLargeCount = 0;
     let decodeErrorCount = 0;
 
-    for (let i = 0; i < filesToProcess.length; i += 1) {
-      const file = filesToProcess[i];
-      setBusyText(`正在載入照片 (${i + 1}/${filesToProcess.length})…`);
+    for (let i = 0; i < imageFiles.length; i += 1) {
+      const file = imageFiles[i];
+      setBusyText(`正在載入照片 (${i + 1}/${imageFiles.length})…`);
       // Yield to browser so progress indicator stays responsive on large batches
       await new Promise((r) => setTimeout(r, 0));
 
@@ -668,7 +657,6 @@ export default function Home() {
     setBusyText('');
 
     const reasons: string[] = [];
-    if (limitSkippedCount > 0) reasons.push(`超過上限 ${MAX_BATCH_PHOTOS} 張略過 ${limitSkippedCount} 張`);
     if (tooLargeCount > 0) reasons.push(`${tooLargeCount} 張超過 35 MB`);
     if (unsupportedCount > 0) reasons.push(`${unsupportedCount} 個格式不支援`);
     if (decodeErrorCount > 0) reasons.push(`${decodeErrorCount} 張解碼失敗或記憶體不足`);
@@ -1004,8 +992,8 @@ export default function Home() {
 
   // Split divider, crop box, & zoom-pan pointer handlers
   const handleStagePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (isCropMode || zoom <= 1 || e.button !== 0 || draggingSplit) return;
-    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .crop-overlay')) return;
+    if (zoom <= 1 || e.button !== 0 || draggingSplit || cropDrag) return;
+    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .crop-box, .crop-handle')) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     panStartRef.current = {
       clientX: e.clientX,
@@ -1193,7 +1181,7 @@ export default function Home() {
           {/* Canvas Stage */}
           <div
             ref={stageRef}
-            className={`canvas-stage ${isDragOver ? 'drag-over' : ''} ${!isCropMode && zoom > 1 ? (panning ? 'is-panning' : 'can-pan') : ''}`}
+            className={`canvas-stage ${isDragOver ? 'drag-over' : ''} ${zoom > 1 ? (panning ? 'is-panning' : 'can-pan') : ''}`}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragOver(true);
@@ -1240,10 +1228,8 @@ export default function Home() {
                   ref={stageWrapperRef}
                   className="canvas-wrapper"
                   style={{
-                    transform: isCropMode
-                      ? 'none'
-                      : `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                    transition: panning || draggingSplit || isCropMode ? 'none' : 'transform 0.14s ease-out',
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                    transition: panning || draggingSplit || cropDrag ? 'none' : 'transform 0.14s ease-out',
                   }}
                 >
                   <canvas ref={displayCanvasRef} className="stage-canvas" />
