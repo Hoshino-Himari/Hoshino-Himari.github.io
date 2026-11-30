@@ -59,6 +59,7 @@ type PhotoItem = {
   thumbUrl: string;
   isSample?: boolean;
   sampleCategory?: SampleCategory;
+  selected?: boolean;
 };
 
 type SliderSpec = {
@@ -577,6 +578,7 @@ export default function Home() {
           preview,
           thumb,
           thumbUrl: thumb.toDataURL('image/jpeg', 0.78),
+          selected: true,
         });
       } catch {
         showToast(`無法讀取 ${file.name}`);
@@ -611,6 +613,25 @@ export default function Home() {
     });
   };
 
+  const handleTogglePhotoSelect = (id: string) => {
+    setPhotos((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, selected: p.selected === false } : p)),
+    );
+  };
+
+  const handleSelectAllPhotos = () => {
+    setPhotos((prev) => prev.map((p) => ({ ...p, selected: true })));
+  };
+
+  const handleDeselectAllPhotos = () => {
+    setPhotos((prev) => prev.map((p) => ({ ...p, selected: false })));
+  };
+
+  const handleSelectOnlyActive = () => {
+    if (!activePhoto) return;
+    setPhotos((prev) => prev.map((p) => ({ ...p, selected: p.id === activePhoto.id })));
+  };
+
   // Render a single photo at full original resolution
   const renderFullResolution = (
     photo: PhotoItem,
@@ -633,23 +654,24 @@ export default function Home() {
 
   const getFileExt = () => (exportFormat === 'image/png' ? 'png' : exportFormat === 'image/webp' ? 'webp' : 'jpg');
 
-  // Export active photo
-  const handleExportSingle = async () => {
-    if (!activePhoto) return;
+  // Export a single photo (defaults to currently viewed photo)
+  const handleExportSingle = async (targetPhoto?: PhotoItem) => {
+    const target = targetPhoto ?? activePhoto;
+    if (!target) return;
     setBusyText('正在輸出高畫質成品…');
     try {
       const lut = await loadPresetLut(selectedPreset);
       const exportCanvas = document.createElement('canvas');
       const renderer = new WebGLLutRenderer(exportCanvas);
-      const finalCanvas = renderFullResolution(activePhoto, renderer, exportCanvas, lut);
+      const finalCanvas = renderFullResolution(target, renderer, exportCanvas, lut);
       const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${activePhoto.name}_${selectedPreset.id}.${getFileExt()}`;
+      a.download = `${target.name}_${selectedPreset.id}.${getFileExt()}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
-      showToast('高畫質成品已下載');
+      showToast(`已下載 ${target.name}`);
     } catch {
       showToast('匯出失敗，請再試一次');
     } finally {
@@ -657,13 +679,17 @@ export default function Home() {
     }
   };
 
-  // Batch export all uploaded photos as a single ZIP
+  // Batch export checked photos as a single ZIP (or direct single file if only 1 checked)
   const handleExportBatchZip = async () => {
-    const targets = photos.filter((p) => !p.isSample);
-    const list = targets.length > 0 ? targets : photos;
-    if (list.length === 0) return;
+    const nonSample = photos.filter((p) => !p.isSample);
+    const pool = nonSample.length > 0 ? nonSample : photos;
+    const list = pool.filter((p) => p.selected !== false);
+    if (list.length === 0) {
+      showToast('請先勾選至少一張要下載的照片');
+      return;
+    }
     if (list.length === 1) {
-      await handleExportSingle();
+      await handleExportSingle(list[0]);
       return;
     }
 
@@ -779,6 +805,8 @@ export default function Home() {
   };
 
   const isBatchMode = photos.length > 1;
+  const selectedCount = photos.filter((p) => !p.isSample && p.selected !== false).length;
+  const allSelected = photos.length > 0 && photos.every((p) => p.selected !== false);
 
   return (
     <div className="studio-shell">
@@ -838,16 +866,37 @@ export default function Home() {
           >
             ↑ 上傳照片
           </button>
+          {isBatchMode && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => void handleExportSingle()}
+              disabled={!activePhoto || !!busyText}
+              title="僅下載目前檢視的這一張照片"
+            >
+              下載此張 ↓
+            </button>
+          )}
           <button
             type="button"
             className="btn-primary"
-            onClick={isBatchMode ? handleExportBatchZip : handleExportSingle}
+            onClick={() =>
+              isBatchMode
+                ? selectedCount > 0
+                  ? void handleExportBatchZip()
+                  : void handleExportSingle()
+                : void handleExportSingle()
+            }
             disabled={!activePhoto || !!busyText}
           >
             {busyText
               ? busyText
               : isBatchMode
-                ? `批次下載 ZIP (${photos.length})`
+                ? selectedCount > 1
+                  ? `下載已選 ZIP (${selectedCount})`
+                  : selectedCount === 1
+                    ? '下載已選 (1) ↓'
+                    : '下載此張 ↓'
                 : '下載成品 ↓'}
           </button>
         </div>
@@ -1014,30 +1063,74 @@ export default function Home() {
           {isBatchMode && (
             <div className="batch-strip" aria-label="批次修圖膠捲列">
               <div className="batch-meta">
-                <strong>批次模式 · {photos.length} 張</strong>
-                <span>套用同一組 LUT 與參數</span>
-              </div>
-              {photos.map((photo) => (
-                <div key={photo.id} className="batch-thumb-wrap">
+                <strong>
+                  已選 {selectedCount} / {photos.length} 張
+                </strong>
+                <div className="batch-meta-actions">
                   <button
                     type="button"
-                    className={`batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''}`}
-                    onClick={() => setActivePhotoId(photo.id)}
-                    title={photo.name}
+                    className="batch-mini-btn"
+                    onClick={handleSelectAllPhotos}
+                    disabled={allSelected}
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={photo.thumbUrl} alt={photo.name} />
+                    全選
                   </button>
                   <button
                     type="button"
-                    className="batch-remove"
-                    aria-label={`移除 ${photo.name}`}
-                    onClick={() => handleRemovePhoto(photo.id)}
+                    className="batch-mini-btn"
+                    onClick={handleDeselectAllPhotos}
+                    disabled={selectedCount === 0}
                   >
-                    ×
+                    全不選
+                  </button>
+                  <button
+                    type="button"
+                    className="batch-mini-btn"
+                    onClick={handleSelectOnlyActive}
+                    disabled={!activePhoto}
+                    title="只勾選目前檢視的這張照片"
+                  >
+                    只選此張
                   </button>
                 </div>
-              ))}
+              </div>
+              {photos.map((photo) => {
+                const isChecked = photo.selected !== false;
+                return (
+                  <div key={photo.id} className="batch-thumb-wrap">
+                    <button
+                      type="button"
+                      className={`batch-check ${isChecked ? 'checked' : ''}`}
+                      role="checkbox"
+                      aria-checked={isChecked}
+                      aria-label={`${isChecked ? '取消勾選' : '勾選'} ${photo.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTogglePhotoSelect(photo.id);
+                      }}
+                    >
+                      ✓
+                    </button>
+                    <button
+                      type="button"
+                      className={`batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
+                      onClick={() => setActivePhotoId(photo.id)}
+                      title={photo.name}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={photo.thumbUrl} alt={photo.name} />
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-remove"
+                      aria-label={`移除 ${photo.name}`}
+                      onClick={() => handleRemovePhoto(photo.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
               <button
                 type="button"
                 className="batch-add-btn"
@@ -1305,19 +1398,33 @@ export default function Home() {
                   <button
                     type="button"
                     className="btn-primary btn-full"
-                    onClick={isBatchMode ? handleExportBatchZip : handleExportSingle}
-                    disabled={!activePhoto || !!busyText}
+                    onClick={() => (isBatchMode ? void handleExportBatchZip() : void handleExportSingle())}
+                    disabled={!activePhoto || !!busyText || (isBatchMode && selectedCount === 0)}
                   >
                     {busyText
                       ? busyText
                       : isBatchMode
-                        ? `批次打包下載 ZIP（${photos.length} 張）`
+                        ? selectedCount > 1
+                          ? `批次打包下載已選 ZIP（${selectedCount} 張）`
+                          : selectedCount === 1
+                            ? '下載已勾選成品（1 張）↓'
+                            : '請先勾選要下載的照片'
                         : '下載高畫質成品 ↓'}
                   </button>
+                  {isBatchMode && (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-full"
+                      onClick={() => void handleExportSingle()}
+                      disabled={!activePhoto || !!busyText}
+                    >
+                      僅下載目前這張（{activePhoto?.name}）↓
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-secondary btn-full"
-                    onClick={handleExportCube}
+                    onClick={() => void handleExportCube()}
                   >
                     匯出目前調色為 .cube 3D LUT
                   </button>
