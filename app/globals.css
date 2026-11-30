@@ -250,6 +250,7 @@ input:focus-visible {
   position: relative;
   flex: 1;
   min-height: 260px;
+  container-type: size;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -266,20 +267,17 @@ input:focus-visible {
 
 .canvas-wrapper {
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  max-width: 100%;
-  max-height: 100%;
+  display: inline-block;
+  line-height: 0;
+  flex-shrink: 0;
 }
 
 .stage-canvas {
   display: block;
-  max-width: 100%;
-  max-height: calc(100vh - 290px);
+  max-width: calc(100cqw - 48px);
+  max-height: calc(100cqh - 40px);
   width: auto;
   height: auto;
-  object-fit: contain;
   border-radius: 3px;
   box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
 }
@@ -1213,12 +1211,14 @@ input:focus-visible {
   }
 
   .canvas-stage {
-    min-height: 46vh;
+    height: 50vh;
+    min-height: 300px;
     padding: 14px 12px;
   }
 
   .stage-canvas {
-    max-height: 48vh;
+    max-width: calc(100cqw - 24px);
+    max-height: calc(100cqh - 28px);
   }
 
   .lut-dock {
