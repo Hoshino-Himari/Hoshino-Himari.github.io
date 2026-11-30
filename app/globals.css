@@ -861,21 +861,23 @@ input:focus-visible {
 
 .inspector-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 4px;
-  padding: 10px 14px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
 .insp-tab {
   height: 34px;
+  padding: 0 4px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   transition: all 0.15s ease;
 }
 
@@ -1237,3 +1239,212 @@ input:focus-visible {
     overflow: visible;
   }
 }
+
+/* ==================== Interactive Crop & Geometry Overlay ==================== */
+
+.crop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  overflow: hidden;
+  border-radius: 3px;
+  touch-action: none;
+}
+
+.crop-box {
+  position: absolute;
+  box-shadow: 0 0 0 9999px rgba(8, 9, 12, 0.64);
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  cursor: move;
+  touch-action: none;
+}
+
+.crop-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.crop-grid.visible {
+  opacity: 1;
+}
+
+.crop-grid.thirds {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.42) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.42) 1px, transparent 1px);
+  background-size: 33.3333% 33.3333%;
+  background-position: -0.5px -0.5px;
+}
+
+.crop-grid.straighten {
+  background-image:
+    linear-gradient(to right, rgba(245, 166, 35, 0.38) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(245, 166, 35, 0.38) 1px, transparent 1px);
+  background-size: 11.1111% 11.1111%;
+  background-position: -0.5px -0.5px;
+}
+
+.crop-handle {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  z-index: 3;
+  touch-action: none;
+}
+
+.crop-handle::after {
+  content: '';
+  position: absolute;
+  display: block;
+  pointer-events: none;
+}
+
+/* Corner L-brackets */
+.crop-handle.nw { top: 0; left: 0; cursor: nwse-resize; }
+.crop-handle.nw::after {
+  top: 12px; left: 12px; width: 16px; height: 16px;
+  border-top: 3px solid #fff; border-left: 3px solid #fff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.7));
+}
+
+.crop-handle.ne { top: 0; left: 100%; cursor: nesw-resize; }
+.crop-handle.ne::after {
+  top: 12px; right: 12px; width: 16px; height: 16px;
+  border-top: 3px solid #fff; border-right: 3px solid #fff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.7));
+}
+
+.crop-handle.se { top: 100%; left: 100%; cursor: nwse-resize; }
+.crop-handle.se::after {
+  bottom: 12px; right: 12px; width: 16px; height: 16px;
+  border-bottom: 3px solid #fff; border-right: 3px solid #fff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.7));
+}
+
+.crop-handle.sw { top: 100%; left: 0; cursor: nesw-resize; }
+.crop-handle.sw::after {
+  bottom: 12px; left: 12px; width: 16px; height: 16px;
+  border-bottom: 3px solid #fff; border-left: 3px solid #fff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.7));
+}
+
+/* Edge bars */
+.crop-handle.n { top: 0; left: 50%; cursor: ns-resize; }
+.crop-handle.n::after {
+  top: 12px; left: 5px; width: 18px; height: 3px;
+  border-radius: 2px; background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+.crop-handle.s { top: 100%; left: 50%; cursor: ns-resize; }
+.crop-handle.s::after {
+  bottom: 12px; left: 5px; width: 18px; height: 3px;
+  border-radius: 2px; background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+.crop-handle.w { top: 50%; left: 0; cursor: ew-resize; }
+.crop-handle.w::after {
+  left: 12px; top: 5px; width: 3px; height: 18px;
+  border-radius: 2px; background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+.crop-handle.e { top: 50%; left: 100%; cursor: ew-resize; }
+.crop-handle.e::after {
+  right: 12px; top: 5px; width: 3px; height: 18px;
+  border-radius: 2px; background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+/* ==================== Crop Inspector Controls ==================== */
+
+.aspect-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.aspect-btn {
+  height: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.aspect-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.aspect-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.transform-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.transform-btn {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.transform-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.transform-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.transform-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.crop-meta-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
