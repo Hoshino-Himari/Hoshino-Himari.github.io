@@ -66,8 +66,9 @@ import { buildZipBlob, type ZipEntry } from './zip-utils';
 const MAX_FILE_BYTES = 35 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
 const MAX_HISTORY = 30;
-const PREVIEW_MAX_EDGE = 1600;
-const THUMB_MAX_EDGE = 200;
+const PREVIEW_MAX_EDGE = 2880;
+const BATCH_LIGHT_PREVIEW_EDGE = 1280;
+const THUMB_MAX_EDGE = 220;
 
 const SUPPORTED_IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 
@@ -180,11 +181,42 @@ function makeScaledCanvas(source: CanvasImageSource, w: number, h: number, maxEd
   const scale = Math.min(1, maxEdge / Math.max(w, h));
   const cw = Math.max(1, Math.round(w * scale));
   const ch = Math.max(1, Math.round(h * scale));
+
+  // Two-stage step-down downsampling when shrinking below 50% avoids single-pass softness/aliasing
+  if (scale < 0.5) {
+    const midW = Math.min(w, Math.max(cw * 2, Math.round(Math.sqrt(w * cw))));
+    const midH = Math.min(h, Math.max(ch * 2, Math.round(Math.sqrt(h * ch))));
+    const midCanvas = document.createElement('canvas');
+    midCanvas.width = midW;
+    midCanvas.height = midH;
+    const midCtx = midCanvas.getContext('2d');
+    if (midCtx) {
+      midCtx.imageSmoothingEnabled = true;
+      midCtx.imageSmoothingQuality = 'high';
+      midCtx.drawImage(source, 0, 0, midW, midH);
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(midCanvas, 0, 0, cw, ch);
+    }
+    return canvas;
+  }
+
   const canvas = document.createElement('canvas');
   canvas.width = cw;
   canvas.height = ch;
   const ctx = canvas.getContext('2d');
-  if (ctx) ctx.drawImage(source, 0, 0, cw, ch);
+  if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, cw, ch);
+  }
   return canvas;
 }
 
@@ -249,6 +281,8 @@ export default function Home() {
   const [toast, setToast] = useState('');
   const [busyText, setBusyText] = useState('');
   const [gpuActive, setGpuActive] = useState(true);
+  const [previewMaxEdge, setPreviewMaxEdge] = useState(PREVIEW_MAX_EDGE);
+  const [highResVersion, setHighResVersion] = useState(0);
   const [sampleCacheVersion, setSampleCacheVersion] = useState(0);
   const [lutCacheVersion, setLutCacheVersion] = useState(0);
 
@@ -274,6 +308,7 @@ export default function Home() {
   const thumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const sampleCacheRef = useRef<Map<SampleCategory, PhotoItem>>(new Map());
   const sampleLoadingRef = useRef<Map<SampleCategory, Promise<PhotoItem | null>>>(new Map());
+  const activeHighResRef = useRef<{ photoId: string; canvas: HTMLCanvasElement } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const nextIdRef = useRef(1);
 
@@ -338,6 +373,10 @@ export default function Home() {
     const raf = window.requestAnimationFrame(() => {
       setGpuActive(mainRenderer.isWebGLReady());
       setCanPickDirectory(typeof (window as WindowWithDirPicker).showDirectoryPicker === 'function');
+      const maxTex = mainRenderer.getMaxTextureSize();
+      const dpr = window.devicePixelRatio || 1;
+      const targetEdge = Math.min(dpr >= 1.5 ? 3200 : PREVIEW_MAX_EDGE, maxTex);
+      setPreviewMaxEdge(Math.max(1600, targetEdge));
     });
 
     return () => {
@@ -657,6 +696,46 @@ export default function Home() {
     };
   }, [visiblePresets]);
 
+  // Upgrade ONLY the currently active photo to a high-DPI preview (2880-3200px) on-demand,
+  // keeping background batch photos lightweight for memory safety.
+  useEffect(() => {
+    if (!activePhoto || !activePhoto.file) return;
+    if (activeHighResRef.current?.photoId === activePhoto.id) return;
+
+    const currentMax = Math.max(activePhoto.preview.width, activePhoto.preview.height);
+    const nativeMax = Math.max(activePhoto.width, activePhoto.height);
+    const targetMax = Math.min(previewMaxEdge, nativeMax);
+    if (currentMax >= targetMax - 8) {
+      activeHighResRef.current = { photoId: activePhoto.id, canvas: activePhoto.preview };
+      return;
+    }
+
+    let cancelled = false;
+    const photoId = activePhoto.id;
+    const file = activePhoto.file;
+
+    void loadImageFile(file)
+      .then(({ bitmap, width, height }) => {
+        if (cancelled) {
+          bitmap.close();
+          return;
+        }
+        const hiCanvas = makeScaledCanvas(bitmap, width, height, previewMaxEdge);
+        bitmap.close();
+        if (cancelled) return;
+        activeHighResRef.current = { photoId, canvas: hiCanvas };
+        glRendererRef.current?.invalidateSource();
+        setHighResVersion((v) => v + 1);
+      })
+      .catch(() => {
+        // Keep lightweight preview if decode fails
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activePhoto, previewMaxEdge]);
+
   // Render active photo via WebGL GPU (60fps) + non-destructive crop/straighten + optional frame & histogram
   useEffect(() => {
     if (!activePhoto || !displayCanvasRef.current || !glRendererRef.current || !glCanvasRef.current) return;
@@ -667,16 +746,21 @@ export default function Home() {
       const displayCanvas = displayCanvasRef.current;
       if (!renderer || !glCanvas || !displayCanvas) return;
 
+      const activePreview =
+        activeHighResRef.current?.photoId === activePhoto.id
+          ? activeHighResRef.current.canvas
+          : activePhoto.preview;
+
       const needsGeom = !isCropDefault(activeCrop);
-      let sourceCanvas: HTMLCanvasElement = activePhoto.preview;
+      let sourceCanvas: HTMLCanvasElement = activePreview;
       if (needsGeom) {
         if (!geomCanvasRef.current) {
           geomCanvasRef.current = document.createElement('canvas');
         }
         sourceCanvas = renderGeometryCanvas(
-          activePhoto.preview,
-          activePhoto.preview.width,
-          activePhoto.preview.height,
+          activePreview,
+          activePreview.width,
+          activePreview.height,
           activeCrop,
           !isCropMode,
           geomCanvasRef.current,
@@ -718,6 +802,8 @@ export default function Home() {
       displayCanvas.height = finalPreview.height;
       const dCtx = displayCanvas.getContext('2d');
       if (dCtx) {
+        dCtx.imageSmoothingEnabled = true;
+        dCtx.imageSmoothingQuality = 'high';
         dCtx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
         dCtx.drawImage(finalPreview, 0, 0);
       }
@@ -739,6 +825,8 @@ export default function Home() {
         origCanvas.height = origFramed.height;
         const oCtx = origCanvas.getContext('2d');
         if (oCtx) {
+          oCtx.imageSmoothingEnabled = true;
+          oCtx.imageSmoothingQuality = 'high';
           oCtx.clearRect(0, 0, origCanvas.width, origCanvas.height);
           oCtx.drawImage(origFramed, 0, 0);
         }
@@ -756,6 +844,7 @@ export default function Home() {
     dateStamp,
     captionText,
     lutCacheVersion,
+    highResVersion,
     getEffectiveDateText,
     getEffectiveExifText,
   ]);
@@ -950,7 +1039,8 @@ export default function Home() {
         const effW = Math.round(width * effScale);
         const effH = Math.round(height * effScale);
 
-        const preview = makeScaledCanvas(bitmap, width, height, PREVIEW_MAX_EDGE);
+        const previewEdge = imageFiles.length === 1 || loaded.length === 0 ? previewMaxEdge : BATCH_LIGHT_PREVIEW_EDGE;
+        const preview = makeScaledCanvas(bitmap, width, height, previewEdge);
         const thumb = makeScaledCanvas(bitmap, width, height, THUMB_MAX_EDGE);
         // Immediately release full-resolution GPU/RAM bitmap; keep lightweight File handle for export
         bitmap.close();
@@ -963,7 +1053,7 @@ export default function Home() {
           height: effH,
           preview,
           thumb,
-          thumbUrl: thumb.toDataURL('image/jpeg', 0.78),
+          thumbUrl: thumb.toDataURL('image/jpeg', 0.85),
           selected: true,
           presetId: basePreset.id,
           adjustments: createDefaultAdjustmentsForPreset(basePreset),
@@ -1005,6 +1095,9 @@ export default function Home() {
 
   const handleRemovePhoto = (id: string) => {
     photoHistoryRef.current.delete(id);
+    if (activeHighResRef.current?.photoId === id) {
+      activeHighResRef.current = null;
+    }
     setPhotos((prev) => {
       const removedIdx = prev.findIndex((p) => p.id === id);
       const target = removedIdx >= 0 ? prev[removedIdx] : undefined;
@@ -1225,7 +1318,12 @@ export default function Home() {
           const resized = document.createElement('canvas');
           resized.width = Math.round(loadedImg.width * scale);
           resized.height = Math.round(loadedImg.height * scale);
-          resized.getContext('2d')?.drawImage(decodedBitmap, 0, 0, resized.width, resized.height);
+          const rCtx = resized.getContext('2d');
+          if (rCtx) {
+            rCtx.imageSmoothingEnabled = true;
+            rCtx.imageSmoothingQuality = 'high';
+            rCtx.drawImage(decodedBitmap, 0, 0, resized.width, resized.height);
+          }
           decodedBitmap.close();
           decodedBitmap = null;
           source = resized;

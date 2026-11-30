@@ -366,6 +366,12 @@ export class WebGLLutRenderer {
     return this.gl !== null && this.program !== null;
   }
 
+  public getMaxTextureSize(): number {
+    if (!this.gl) return 2880;
+    const maxTex = Number(this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE));
+    return Number.isFinite(maxTex) && maxTex > 0 ? maxTex : 2880;
+  }
+
   public getCanvas(): HTMLCanvasElement {
     return this.canvas;
   }
@@ -798,6 +804,8 @@ export function composeFramedCanvas(
   out.height = h + padTop + padBottom;
   const ctx = out.getContext('2d');
   if (!ctx) return gradedCanvas;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   if (options.frame !== 'none') {
     ctx.fillStyle = bg;
