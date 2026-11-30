@@ -55,10 +55,12 @@ import {
 } from './webgl-renderer';
 import { buildZipBlob, type ZipEntry } from './zip-utils';
 
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_FILE_BYTES = 35 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
 const PREVIEW_MAX_EDGE = 1600;
 const THUMB_MAX_EDGE = 200;
+
+const SUPPORTED_IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 
 type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
 type InspectorTab = 'color' | 'crop' | 'film' | 'export';
@@ -66,7 +68,10 @@ type InspectorTab = 'color' | 'crop' | 'film' | 'export';
 type PhotoItem = {
   id: string;
   name: string;
-  original: CanvasImageSource;
+  /** Lightweight File handle for on-demand full-res export (avoids holding dozens of 24MP bitmaps in RAM) */
+  file?: File;
+  /** Used for built-in sample images (HTMLImageElement) */
+  original?: CanvasImageSource;
   width: number;
   height: number;
   preview: HTMLCanvasElement;
@@ -217,10 +222,10 @@ export default function Home() {
     [photos, activePhotoId],
   );
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, durationMs = 3600) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(''), 3200);
+    toastTimerRef.current = window.setTimeout(() => setToast(''), durationMs);
   }, []);
 
   // Initialize shared WebGL renderers once on mount
@@ -558,13 +563,17 @@ export default function Home() {
     setAdjustments((prev) => ({ ...prev, [key]: value }));
   };
 
-  // Handle uploading 1 or multiple photos + .cube files
+  // Handle uploading 1 or multiple photos + .cube files (memory-safe for large DSLR batches)
   const handleFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
     const cubeFiles = files.filter((f) => f.name.toLowerCase().endsWith('.cube'));
-    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    const nonCubeFiles = files.filter((f) => !f.name.toLowerCase().endsWith('.cube'));
+    const imageFiles = nonCubeFiles.filter(
+      (f) => f.type.startsWith('image/') || SUPPORTED_IMG_EXT.test(f.name),
+    );
+    const unsupportedCount = nonCubeFiles.length - imageFiles.length;
 
     // Import .cube LUTs
     for (const cubeFile of cubeFiles) {
@@ -589,40 +598,52 @@ export default function Home() {
         setAdjustments((prev) => ({ ...prev, lutIntensity: 100, grain: 0, halation: 0, vignette: 0 }));
         showToast(`已匯入 3D LUT：${lut.title}`);
       } catch {
-        showToast(`無法解析 ${cubeFile.name}，請確認為標準 .cube 格式`);
+        showToast(`無法解析 ${cubeFile.name}，請確認為標準 .cube 格式`, 5000);
       }
     }
 
-    if (imageFiles.length === 0) return;
+    if (imageFiles.length === 0) {
+      if (unsupportedCount > 0) {
+        showToast(
+          `無法匯入 ${unsupportedCount} 個不支援的檔案（請使用 JPG / PNG / WebP，不支援 RAW / HEIC）`,
+          6000,
+        );
+      }
+      return;
+    }
 
-    setBusyText(`正在載入 ${imageFiles.length} 張照片…`);
     const loaded: PhotoItem[] = [];
-    for (const file of imageFiles) {
+    let tooLargeCount = 0;
+    let decodeErrorCount = 0;
+
+    for (let i = 0; i < imageFiles.length; i += 1) {
+      const file = imageFiles[i];
+      setBusyText(`正在載入照片 (${i + 1}/${imageFiles.length})…`);
+      // Yield to browser so progress indicator stays responsive on large batches
+      await new Promise((r) => setTimeout(r, 0));
+
       if (file.size > MAX_FILE_BYTES) {
-        showToast(`${file.name} 超過 25 MB，已略過`);
+        tooLargeCount += 1;
         continue;
       }
+
       try {
-        let { bitmap, width, height } = await loadImageFile(file);
-        if (width * height > MAX_PIXELS) {
-          const scale = Math.sqrt(MAX_PIXELS / (width * height));
-          const resized = document.createElement('canvas');
-          resized.width = Math.round(width * scale);
-          resized.height = Math.round(height * scale);
-          resized.getContext('2d')?.drawImage(bitmap, 0, 0, resized.width, resized.height);
-          bitmap.close();
-          bitmap = await createImageBitmap(resized);
-          width = bitmap.width;
-          height = bitmap.height;
-        }
+        const { bitmap, width, height } = await loadImageFile(file);
+        const effScale = width * height > MAX_PIXELS ? Math.sqrt(MAX_PIXELS / (width * height)) : 1;
+        const effW = Math.round(width * effScale);
+        const effH = Math.round(height * effScale);
+
         const preview = makeScaledCanvas(bitmap, width, height, PREVIEW_MAX_EDGE);
         const thumb = makeScaledCanvas(bitmap, width, height, THUMB_MAX_EDGE);
+        // Immediately release full-resolution GPU/RAM bitmap; keep lightweight File handle for export
+        bitmap.close();
+
         loaded.push({
           id: `photo-${Date.now()}-${nextIdRef.current++}`,
           name: file.name.replace(/\.[^.]+$/, ''),
-          original: bitmap,
-          width,
-          height,
+          file,
+          width: effW,
+          height: effH,
           preview,
           thumb,
           thumbUrl: thumb.toDataURL('image/jpeg', 0.78),
@@ -630,10 +651,15 @@ export default function Home() {
           crop: createDefaultCropState(),
         });
       } catch {
-        showToast(`無法讀取 ${file.name}`);
+        decodeErrorCount += 1;
       }
     }
     setBusyText('');
+
+    const reasons: string[] = [];
+    if (tooLargeCount > 0) reasons.push(`${tooLargeCount} 張超過 35 MB`);
+    if (unsupportedCount > 0) reasons.push(`${unsupportedCount} 個格式不支援`);
+    if (decodeErrorCount > 0) reasons.push(`${decodeErrorCount} 張解碼失敗或記憶體不足`);
 
     if (loaded.length > 0) {
       setPhotos((prev) => {
@@ -642,11 +668,18 @@ export default function Home() {
         return [...nonSample, ...loaded];
       });
       setActivePhotoId(loaded[0].id);
-      if (loaded.length > 1) {
+      if (reasons.length > 0) {
+        showToast(`已載入 ${loaded.length} 張照片（${reasons.join('、')}）`, 6500);
+      } else if (loaded.length > 1) {
         showToast(`已載入 ${loaded.length} 張照片，已啟用批次修圖模式`);
       } else {
         showToast(`已載入 ${loaded[0].name}`);
       }
+    } else {
+      showToast(
+        `照片載入失敗（${reasons.join('、') || '未知錯誤'}），請確認為 JPG / PNG / WebP 且單張不超過 35 MB`,
+        6500,
+      );
     }
   };
 
@@ -793,33 +826,62 @@ export default function Home() {
     showToast(`已將目前比例置中套用到全部 ${photos.length} 張照片`);
   };
 
-  // Render a single photo at full original resolution (with its non-destructive crop & geometry)
-  const renderFullResolution = (
+  // Render a single photo at full original resolution (decoding File on-demand and freeing immediately)
+  const renderFullResolution = async (
     photo: PhotoItem,
     renderer: WebGLLutRenderer,
     exportCanvas: HTMLCanvasElement,
     lut: ReturnType<typeof getPresetLut>,
-  ) => {
-    let source: CanvasImageSource = photo.original;
-    let outW = photo.width;
-    let outH = photo.height;
-    if (!isCropDefault(photo.crop)) {
-      const geom = renderGeometryCanvas(photo.original, photo.width, photo.height, photo.crop, true);
-      source = geom;
-      outW = geom.width;
-      outH = geom.height;
+  ): Promise<HTMLCanvasElement> => {
+    let decodedBitmap: ImageBitmap | null = null;
+    try {
+      let source: CanvasImageSource = photo.original ?? photo.preview;
+      let srcW = photo.width;
+      let srcH = photo.height;
+
+      if (photo.file) {
+        const loadedImg = await loadImageFile(photo.file);
+        decodedBitmap = loadedImg.bitmap;
+        if (loadedImg.width * loadedImg.height > MAX_PIXELS) {
+          const scale = Math.sqrt(MAX_PIXELS / (loadedImg.width * loadedImg.height));
+          const resized = document.createElement('canvas');
+          resized.width = Math.round(loadedImg.width * scale);
+          resized.height = Math.round(loadedImg.height * scale);
+          resized.getContext('2d')?.drawImage(decodedBitmap, 0, 0, resized.width, resized.height);
+          decodedBitmap.close();
+          decodedBitmap = null;
+          source = resized;
+          srcW = resized.width;
+          srcH = resized.height;
+        } else {
+          source = decodedBitmap;
+          srcW = loadedImg.width;
+          srcH = loadedImg.height;
+        }
+      }
+
+      let outW = srcW;
+      let outH = srcH;
+      if (!isCropDefault(photo.crop)) {
+        const geom = renderGeometryCanvas(source, srcW, srcH, photo.crop, true);
+        source = geom;
+        outW = geom.width;
+        outH = geom.height;
+      }
+      renderer.invalidateSource();
+      renderer.render(source, outW, outH, lut, `${selectedPreset.id}:export`, adjustments);
+      if (frameStyle !== 'none' || dateStamp) {
+        return composeFramedCanvas(exportCanvas, {
+          frame: frameStyle,
+          dateStamp,
+          caption: captionText || selectedPreset.nameEn,
+          dateText,
+        });
+      }
+      return exportCanvas;
+    } finally {
+      if (decodedBitmap) decodedBitmap.close();
     }
-    renderer.invalidateSource();
-    renderer.render(source, outW, outH, lut, `${selectedPreset.id}:export`, adjustments);
-    if (frameStyle !== 'none' || dateStamp) {
-      return composeFramedCanvas(exportCanvas, {
-        frame: frameStyle,
-        dateStamp,
-        caption: captionText || selectedPreset.nameEn,
-        dateText,
-      });
-    }
-    return exportCanvas;
   };
 
   const getFileExt = () => (exportFormat === 'image/png' ? 'png' : exportFormat === 'image/webp' ? 'webp' : 'jpg');
@@ -833,7 +895,7 @@ export default function Home() {
       const lut = await loadPresetLut(selectedPreset);
       const exportCanvas = document.createElement('canvas');
       const renderer = new WebGLLutRenderer(exportCanvas);
-      const finalCanvas = renderFullResolution(target, renderer, exportCanvas, lut);
+      const finalCanvas = await renderFullResolution(target, renderer, exportCanvas, lut);
       const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -843,7 +905,7 @@ export default function Home() {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       showToast(`已下載 ${target.name}`);
     } catch {
-      showToast('匯出失敗，請再試一次');
+      showToast('匯出失敗，請再試一次', 5000);
     } finally {
       setBusyText('');
     }
@@ -875,7 +937,7 @@ export default function Home() {
         setBusyText(`批次處理中 (${i + 1}/${list.length})…`);
         // Yield a frame so UI progress updates smoothly
         await new Promise((r) => setTimeout(r, 16));
-        const finalCanvas = renderFullResolution(photo, renderer, exportCanvas, lut);
+        const finalCanvas = await renderFullResolution(photo, renderer, exportCanvas, lut);
         const blob = await canvasToBlob(finalCanvas, exportFormat, 0.94);
         const buf = new Uint8Array(await blob.arrayBuffer());
         entries.push({
@@ -893,7 +955,7 @@ export default function Home() {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       showToast(`已打包下載 ${list.length} 張修圖成品！`);
     } catch {
-      showToast('批次匯出失敗，請再試一次');
+      showToast('批次匯出失敗，請再試一次', 5000);
     } finally {
       setBusyText('');
     }
@@ -930,8 +992,8 @@ export default function Home() {
 
   // Split divider, crop box, & zoom-pan pointer handlers
   const handleStagePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (isCropMode || zoom <= 1 || e.button !== 0 || draggingSplit) return;
-    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .crop-overlay')) return;
+    if (zoom <= 1 || e.button !== 0 || draggingSplit || cropDrag) return;
+    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .crop-box, .crop-handle')) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     panStartRef.current = {
       clientX: e.clientX,
@@ -1119,7 +1181,7 @@ export default function Home() {
           {/* Canvas Stage */}
           <div
             ref={stageRef}
-            className={`canvas-stage ${isDragOver ? 'drag-over' : ''} ${!isCropMode && zoom > 1 ? (panning ? 'is-panning' : 'can-pan') : ''}`}
+            className={`canvas-stage ${isDragOver ? 'drag-over' : ''} ${zoom > 1 ? (panning ? 'is-panning' : 'can-pan') : ''}`}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragOver(true);
@@ -1166,10 +1228,8 @@ export default function Home() {
                   ref={stageWrapperRef}
                   className="canvas-wrapper"
                   style={{
-                    transform: isCropMode
-                      ? 'none'
-                      : `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                    transition: panning || draggingSplit || isCropMode ? 'none' : 'transform 0.14s ease-out',
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                    transition: panning || draggingSplit || cropDrag ? 'none' : 'transform 0.14s ease-out',
                   }}
                 >
                   <canvas ref={displayCanvasRef} className="stage-canvas" />
