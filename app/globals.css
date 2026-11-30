@@ -550,9 +550,38 @@ input:focus-visible {
   border-color: rgba(255, 255, 255, 0.24);
 }
 
+.batch-mini-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.batch-mini-btn.accent {
+  background: rgba(245, 165, 36, 0.14);
+  color: var(--accent);
+  border-color: rgba(245, 165, 36, 0.42);
+  font-weight: 500;
+}
+
+.batch-mini-btn.accent:hover:not(:disabled) {
+  background: rgba(245, 165, 36, 0.24);
+  border-color: var(--accent);
+  color: #ffd17d;
+}
+
 .batch-mini-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+.batch-empty-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 0 8px;
+  white-space: nowrap;
 }
 
 .batch-thumb-wrap {
@@ -577,7 +606,11 @@ input:focus-visible {
 }
 
 .batch-thumb.unselected {
-  opacity: 0.42;
+  opacity: 0.55;
+}
+
+.batch-thumb.unselected:hover {
+  opacity: 0.8;
 }
 
 .batch-thumb img {

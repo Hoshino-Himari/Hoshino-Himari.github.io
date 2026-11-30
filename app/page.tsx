@@ -89,12 +89,14 @@ type PhotoItem = {
   isSample?: boolean;
   sampleCategory?: SampleCategory;
   selected?: boolean;
+  presetId: string;
+  adjustments: ShaderAdjustments;
   crop: CropState;
   exif?: PhotoExif;
 };
 
 type EditSnapshot = {
-  selectedPresetId: string;
+  presetId: string;
   adjustments: ShaderAdjustments;
   photoId: string;
   crop: CropState;
@@ -199,19 +201,24 @@ function buildHistogramPath(values: number[], width: number, height: number): st
   return d;
 }
 
+function createDefaultAdjustmentsForPreset(preset: LutPreset): ShaderAdjustments {
+  return {
+    ...DEFAULT_SHADER_ADJUSTMENTS,
+    lutIntensity: preset.defaultIntensity,
+    grain: preset.defaultGrain ?? preset.recipe?.defaultGrain ?? 0,
+    halation: preset.defaultHalation ?? preset.recipe?.defaultHalation ?? 0,
+    vignette: preset.defaultVignette ?? preset.recipe?.defaultVignette ?? 0,
+  };
+}
+
+const INITIAL_DEFAULT_ADJUSTMENTS: ShaderAdjustments = createDefaultAdjustmentsForPreset(BUILTIN_PRESETS[0]);
+
 export default function Home() {
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [activePhotoId, setActivePhotoId] = useState<string>('');
+  const [filterSelectedOnly, setFilterSelectedOnly] = useState(false);
   const [customPresets, setCustomPresets] = useState<LutPreset[]>([]);
   const [category, setCategory] = useState<PresetCategory>('featured');
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(BUILTIN_PRESETS[0].id);
-  const [adjustments, setAdjustments] = useState<ShaderAdjustments>({
-    ...DEFAULT_SHADER_ADJUSTMENTS,
-    lutIntensity: BUILTIN_PRESETS[0].defaultIntensity,
-    grain: BUILTIN_PRESETS[0].defaultGrain ?? BUILTIN_PRESETS[0].recipe?.defaultGrain ?? 0,
-    halation: BUILTIN_PRESETS[0].defaultHalation ?? BUILTIN_PRESETS[0].recipe?.defaultHalation ?? 0,
-    vignette: BUILTIN_PRESETS[0].defaultVignette ?? BUILTIN_PRESETS[0].recipe?.defaultVignette ?? 0,
-  });
 
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('color');
   const [splitMode, setSplitMode] = useState(false);
@@ -270,12 +277,20 @@ export default function Home() {
   const toastTimerRef = useRef<number | null>(null);
   const nextIdRef = useRef(1);
 
-  const historyRef = useRef<EditSnapshot[]>([]);
-  const historyIndexRef = useRef(-1);
+  const photoHistoryRef = useRef<Map<string, { stack: EditSnapshot[]; index: number }>>(new Map());
   const historyDebounceRef = useRef<number | null>(null);
   const isRestoringHistoryRef = useRef(false);
 
   const allPresets = useMemo(() => [...BUILTIN_PRESETS, ...customPresets], [customPresets]);
+
+  const activePhoto = useMemo(
+    () => photos.find((p) => p.id === activePhotoId) ?? photos[0] ?? null,
+    [photos, activePhotoId],
+  );
+
+  const selectedPresetId = activePhoto?.presetId ?? BUILTIN_PRESETS[0].id;
+  const adjustments = activePhoto?.adjustments ?? INITIAL_DEFAULT_ADJUSTMENTS;
+
   const selectedPreset = useMemo(
     () => allPresets.find((p) => p.id === selectedPresetId) ?? BUILTIN_PRESETS[0],
     [allPresets, selectedPresetId],
@@ -286,9 +301,22 @@ export default function Home() {
     return BUILTIN_PRESETS.filter((p) => p.category === category);
   }, [category, customPresets]);
 
-  const activePhoto = useMemo(
-    () => photos.find((p) => p.id === activePhotoId) ?? photos[0] ?? null,
-    [photos, activePhotoId],
+  const updateActivePhoto = useCallback(
+    (updater: (photo: PhotoItem) => PhotoItem) => {
+      if (!activePhoto) return;
+      const targetId = activePhoto.id;
+      setPhotos((prev) =>
+        prev.map((p) => {
+          if (p.id !== targetId) return p;
+          const updated = updater(p);
+          if (updated.isSample && updated.sampleCategory) {
+            sampleCacheRef.current.set(updated.sampleCategory, updated);
+          }
+          return updated;
+        }),
+      );
+    },
+    [activePhoto],
   );
 
   const showToast = useCallback((msg: string, durationMs = 3600) => {
@@ -343,6 +371,8 @@ export default function Home() {
           thumbUrl: thumb.toDataURL('image/jpeg', 0.8),
           isSample: true,
           sampleCategory: sampleCat,
+          presetId: BUILTIN_PRESETS[0].id,
+          adjustments: { ...INITIAL_DEFAULT_ADJUSTMENTS },
           crop: createDefaultCropState(),
         };
         sampleCacheRef.current.set(sampleCat, item);
@@ -432,92 +462,126 @@ export default function Home() {
     [showExif, frameStyle],
   );
 
-  // Sync Undo/Redo history (debounced 280ms so continuous slider & crop drags merge into 1 step)
-  const syncHistoryNav = useCallback(() => {
+  // Sync Undo/Redo history independently per photo (debounced 280ms so continuous drags merge into 1 step)
+  const syncHistoryNavForPhoto = useCallback((photoId: string | null) => {
+    if (!photoId) {
+      setHistoryNav({ canUndo: false, canRedo: false });
+      return;
+    }
+    const entry = photoHistoryRef.current.get(photoId);
+    if (!entry) {
+      setHistoryNav({ canUndo: false, canRedo: false });
+      return;
+    }
     setHistoryNav({
-      canUndo: historyIndexRef.current > 0,
-      canRedo: historyIndexRef.current >= 0 && historyIndexRef.current < historyRef.current.length - 1,
+      canUndo: entry.index > 0,
+      canRedo: entry.index >= 0 && entry.index < entry.stack.length - 1,
     });
   }, []);
 
-  const applySnapshot = useCallback(
-    (snap: EditSnapshot) => {
-      isRestoringHistoryRef.current = true;
-      setSelectedPresetId(snap.selectedPresetId);
-      setAdjustments({ ...snap.adjustments });
-      setPhotos((prev) =>
-        prev.map((p) => {
-          if (p.id !== snap.photoId) return p;
-          const updated = { ...p, crop: { ...snap.crop, rect: { ...snap.crop.rect } } };
-          if (updated.isSample && updated.sampleCategory) {
-            sampleCacheRef.current.set(updated.sampleCategory, updated);
-          }
-          return updated;
-        }),
-      );
-      window.setTimeout(() => {
-        isRestoringHistoryRef.current = false;
-      }, 360);
-    },
-    [],
-  );
-
-  const handleUndo = useCallback(() => {
-    if (historyIndexRef.current <= 0) return;
-    if (historyDebounceRef.current) {
-      window.clearTimeout(historyDebounceRef.current);
-      historyDebounceRef.current = null;
-    }
-    historyIndexRef.current -= 1;
-    applySnapshot(historyRef.current[historyIndexRef.current]);
-    syncHistoryNav();
-    showToast('已還原上一步 (Undo)', 1800);
-  }, [applySnapshot, showToast, syncHistoryNav]);
-
-  const handleRedo = useCallback(() => {
-    if (historyIndexRef.current >= historyRef.current.length - 1) return;
-    if (historyDebounceRef.current) {
-      window.clearTimeout(historyDebounceRef.current);
-      historyDebounceRef.current = null;
-    }
-    historyIndexRef.current += 1;
-    applySnapshot(historyRef.current[historyIndexRef.current]);
-    syncHistoryNav();
-    showToast('已重做 (Redo)', 1800);
-  }, [applySnapshot, showToast, syncHistoryNav]);
-
-  useEffect(() => {
-    if (!activePhoto || isRestoringHistoryRef.current) return;
-    const snap: EditSnapshot = {
-      selectedPresetId,
-      adjustments: { ...adjustments },
-      photoId: activePhoto.id,
-      crop: { ...activeCrop, rect: { ...activeCrop.rect } },
-    };
-
-    const commit = () => {
-      const list = historyRef.current;
-      const idx = historyIndexRef.current;
-      const cur = idx >= 0 ? list[idx] : null;
-      if (cur && JSON.stringify(cur) === JSON.stringify(snap)) return;
-      const trimmed = list.slice(0, idx + 1);
+  const pushPhotoSnapshot = useCallback(
+    (snap: EditSnapshot, updateNavForId?: string) => {
+      const existing = photoHistoryRef.current.get(snap.photoId) ?? { stack: [], index: -1 };
+      const cur = existing.index >= 0 ? existing.stack[existing.index] : null;
+      if (cur && JSON.stringify(cur) === JSON.stringify(snap)) {
+        if (updateNavForId === snap.photoId) syncHistoryNavForPhoto(snap.photoId);
+        return;
+      }
+      const trimmed = existing.stack.slice(0, existing.index + 1);
       trimmed.push(snap);
       if (trimmed.length > MAX_HISTORY) {
         trimmed.shift();
       }
-      historyRef.current = trimmed;
-      historyIndexRef.current = trimmed.length - 1;
-      syncHistoryNav();
+      photoHistoryRef.current.set(snap.photoId, { stack: trimmed, index: trimmed.length - 1 });
+      if (updateNavForId === snap.photoId) syncHistoryNavForPhoto(snap.photoId);
+    },
+    [syncHistoryNavForPhoto],
+  );
+
+  const applySnapshot = useCallback((snap: EditSnapshot) => {
+    isRestoringHistoryRef.current = true;
+    setPhotos((prev) =>
+      prev.map((p) => {
+        if (p.id !== snap.photoId) return p;
+        const updated: PhotoItem = {
+          ...p,
+          presetId: snap.presetId,
+          adjustments: { ...snap.adjustments },
+          crop: { ...snap.crop, rect: { ...snap.crop.rect } },
+        };
+        if (updated.isSample && updated.sampleCategory) {
+          sampleCacheRef.current.set(updated.sampleCategory, updated);
+        }
+        return updated;
+      }),
+    );
+    window.setTimeout(() => {
+      isRestoringHistoryRef.current = false;
+    }, 360);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (!activePhoto) return;
+    const entry = photoHistoryRef.current.get(activePhoto.id);
+    if (!entry || entry.index <= 0) return;
+    if (historyDebounceRef.current) {
+      window.clearTimeout(historyDebounceRef.current);
+      historyDebounceRef.current = null;
+    }
+    entry.index -= 1;
+    applySnapshot(entry.stack[entry.index]);
+    syncHistoryNavForPhoto(activePhoto.id);
+    showToast('已還原上一步 (Undo)', 1800);
+  }, [activePhoto, applySnapshot, showToast, syncHistoryNavForPhoto]);
+
+  const handleRedo = useCallback(() => {
+    if (!activePhoto) return;
+    const entry = photoHistoryRef.current.get(activePhoto.id);
+    if (!entry || entry.index >= entry.stack.length - 1) return;
+    if (historyDebounceRef.current) {
+      window.clearTimeout(historyDebounceRef.current);
+      historyDebounceRef.current = null;
+    }
+    entry.index += 1;
+    applySnapshot(entry.stack[entry.index]);
+    syncHistoryNavForPhoto(activePhoto.id);
+    showToast('已重做 (Redo)', 1800);
+  }, [activePhoto, applySnapshot, showToast, syncHistoryNavForPhoto]);
+
+  // Update Undo/Redo button availability when switching between photos
+  useEffect(() => {
+    const id = activePhoto?.id ?? null;
+    const raf = window.requestAnimationFrame(() => syncHistoryNavForPhoto(id));
+    return () => window.cancelAnimationFrame(raf);
+  }, [activePhoto?.id, syncHistoryNavForPhoto]);
+
+  useEffect(() => {
+    if (!activePhoto || isRestoringHistoryRef.current) return;
+    const photoId = activePhoto.id;
+    const snap: EditSnapshot = {
+      presetId: selectedPresetId,
+      adjustments: { ...adjustments },
+      photoId,
+      crop: { ...activeCrop, rect: { ...activeCrop.rect } },
     };
 
-    if (historyRef.current.length === 0) {
-      commit();
-      return;
+    const existing = photoHistoryRef.current.get(photoId);
+    if (!existing || existing.stack.length === 0) {
+      const raf = window.requestAnimationFrame(() => pushPhotoSnapshot(snap, photoId));
+      return () => window.cancelAnimationFrame(raf);
     }
 
     if (historyDebounceRef.current) window.clearTimeout(historyDebounceRef.current);
-    historyDebounceRef.current = window.setTimeout(commit, 280);
-  }, [activePhoto, activeCrop, selectedPresetId, adjustments, syncHistoryNav]);
+    historyDebounceRef.current = window.setTimeout(() => {
+      pushPhotoSnapshot(snap, photoId);
+    }, 280);
+    return () => {
+      if (historyDebounceRef.current) {
+        window.clearTimeout(historyDebounceRef.current);
+        historyDebounceRef.current = null;
+      }
+    };
+  }, [activePhoto, activeCrop, selectedPresetId, adjustments, pushPhotoSnapshot]);
 
   // Keyboard shortcuts: Space to peek original, +/-/0 for zoom, Ctrl/Cmd+Z & Shift+Z/Y for Undo/Redo
   useEffect(() => {
@@ -728,16 +792,21 @@ export default function Home() {
     return () => window.cancelAnimationFrame(raf);
   }, [activePhoto, visiblePresets, sampleCacheVersion, lutCacheVersion]);
 
-  // Select a LUT preset (and switch to matching category sample when in sample mode)
+  // Select a LUT preset for the currently active photo only (switches matching category sample in sample mode)
   const handleSelectPreset = useCallback(
     (preset: LutPreset) => {
-      setSelectedPresetId(preset.id);
-      setAdjustments((prev) => ({
+      const applyPresetToAdj = (prev: ShaderAdjustments): ShaderAdjustments => ({
         ...prev,
         lutIntensity: preset.defaultIntensity,
         grain: preset.defaultGrain ?? preset.recipe?.defaultGrain ?? 0,
         halation: preset.defaultHalation ?? preset.recipe?.defaultHalation ?? 0,
         vignette: preset.defaultVignette ?? preset.recipe?.defaultVignette ?? 0,
+      });
+
+      updateActivePhoto((p) => ({
+        ...p,
+        presetId: preset.id,
+        adjustments: applyPresetToAdj(p.adjustments),
       }));
 
       if (activePhoto?.isSample) {
@@ -745,48 +814,61 @@ export default function Home() {
         if (activePhoto.sampleCategory !== targetSampleCat) {
           void loadSamplePhoto(targetSampleCat).then((sampleItem) => {
             if (!sampleItem) return;
-            setPhotos((prev) => (prev.length === 0 || prev.every((p) => p.isSample) ? [sampleItem] : prev));
-            setActivePhotoId((prev) => (prev && !prev.startsWith('sample-') ? prev : sampleItem.id));
+            const syncedSample: PhotoItem = {
+              ...sampleItem,
+              presetId: preset.id,
+              adjustments: applyPresetToAdj(activePhoto.adjustments),
+            };
+            sampleCacheRef.current.set(targetSampleCat, syncedSample);
+            setPhotos((prev) => (prev.length === 0 || prev.every((p) => p.isSample) ? [syncedSample] : prev));
+            setActivePhotoId((prev) => (prev && !prev.startsWith('sample-') ? prev : syncedSample.id));
           });
         }
       }
     },
-    [activePhoto, loadSamplePhoto],
+    [activePhoto, loadSamplePhoto, updateActivePhoto],
   );
 
   const handleResetAdjustments = useCallback(() => {
-    setAdjustments({
-      ...DEFAULT_SHADER_ADJUSTMENTS,
-      lutIntensity: selectedPreset.defaultIntensity,
-      grain: selectedPreset.defaultGrain ?? selectedPreset.recipe?.defaultGrain ?? 0,
-      halation: selectedPreset.defaultHalation ?? selectedPreset.recipe?.defaultHalation ?? 0,
-      vignette: selectedPreset.defaultVignette ?? selectedPreset.recipe?.defaultVignette ?? 0,
-    });
-    showToast('已重設所有微調數值');
-  }, [selectedPreset, showToast]);
+    updateActivePhoto((p) => ({
+      ...p,
+      adjustments: createDefaultAdjustmentsForPreset(selectedPreset),
+    }));
+    showToast('已重設目前照片的所有微調數值');
+  }, [selectedPreset, showToast, updateActivePhoto]);
 
   const handleSliderChange = (key: NumericAdjustmentKey, value: number) => {
-    setAdjustments((prev) => ({ ...prev, [key]: value }));
+    updateActivePhoto((p) => ({
+      ...p,
+      adjustments: { ...p.adjustments, [key]: value },
+    }));
   };
 
   const handleSelectLightLeak = (style: LightLeakStyle) => {
-    setAdjustments((prev) => ({
-      ...prev,
-      lightLeakStyle: style,
-      lightLeakIntensity: style === 'none' ? 0 : prev.lightLeakIntensity > 0 ? prev.lightLeakIntensity : 55,
+    updateActivePhoto((p) => ({
+      ...p,
+      adjustments: {
+        ...p.adjustments,
+        lightLeakStyle: style,
+        lightLeakIntensity:
+          style === 'none' ? 0 : p.adjustments.lightLeakIntensity > 0 ? p.adjustments.lightLeakIntensity : 55,
+      },
     }));
   };
 
   const handleRandomLightLeak = () => {
     const candidates = LIGHT_LEAK_STYLES.filter((s) => s.id !== 'none');
     const picked = candidates[Math.floor(Math.random() * candidates.length)];
-    setAdjustments((prev) => ({
-      ...prev,
-      lightLeakStyle: picked.id,
-      lightLeakIntensity: prev.lightLeakIntensity > 0 ? prev.lightLeakIntensity : 55,
-      lightLeakFlipH: Math.random() < 0.5,
-      lightLeakFlipV: Math.random() < 0.5,
-      lightLeakSeed: Math.round(Math.random() * 1000) / 1000,
+    updateActivePhoto((p) => ({
+      ...p,
+      adjustments: {
+        ...p.adjustments,
+        lightLeakStyle: picked.id,
+        lightLeakIntensity: p.adjustments.lightLeakIntensity > 0 ? p.adjustments.lightLeakIntensity : 55,
+        lightLeakFlipH: Math.random() < 0.5,
+        lightLeakFlipV: Math.random() < 0.5,
+        lightLeakSeed: Math.round(Math.random() * 1000) / 1000,
+      },
     }));
     showToast(`隨機漏光：${picked.label}`);
   };
@@ -803,7 +885,7 @@ export default function Home() {
     );
     const unsupportedCount = nonCubeFiles.length - imageFiles.length;
 
-    // Import .cube LUTs
+    // Import .cube LUTs (applies to active photo only)
     for (const cubeFile of cubeFiles) {
       try {
         const text = await cubeFile.text();
@@ -822,8 +904,11 @@ export default function Home() {
         };
         setCustomPresets((prev) => [newPreset, ...prev]);
         setCategory('custom');
-        setSelectedPresetId(id);
-        setAdjustments((prev) => ({ ...prev, lutIntensity: 100, grain: 0, halation: 0, vignette: 0 }));
+        updateActivePhoto((p) => ({
+          ...p,
+          presetId: id,
+          adjustments: { ...p.adjustments, lutIntensity: 100, grain: 0, halation: 0, vignette: 0 },
+        }));
         showToast(`已匯入 3D LUT：${lut.title}`);
       } catch {
         showToast(`無法解析 ${cubeFile.name}，請確認為標準 .cube 格式`, 5000);
@@ -843,6 +928,7 @@ export default function Home() {
     const loaded: PhotoItem[] = [];
     let tooLargeCount = 0;
     let decodeErrorCount = 0;
+    const basePreset = selectedPreset;
 
     for (let i = 0; i < imageFiles.length; i += 1) {
       const file = imageFiles[i];
@@ -879,6 +965,8 @@ export default function Home() {
           thumb,
           thumbUrl: thumb.toDataURL('image/jpeg', 0.78),
           selected: true,
+          presetId: basePreset.id,
+          adjustments: createDefaultAdjustmentsForPreset(basePreset),
           crop: createDefaultCropState(),
           exif,
         });
@@ -903,7 +991,7 @@ export default function Home() {
       if (reasons.length > 0) {
         showToast(`已載入 ${loaded.length} 張照片（${reasons.join('、')}）`, 6500);
       } else if (loaded.length > 1) {
-        showToast(`已載入 ${loaded.length} 張照片，已啟用批次修圖模式`);
+        showToast(`已載入 ${loaded.length} 張照片，每張皆可獨立調色與挑片`);
       } else {
         showToast(`已載入 ${loaded[0].name}`);
       }
@@ -916,6 +1004,7 @@ export default function Home() {
   };
 
   const handleRemovePhoto = (id: string) => {
+    photoHistoryRef.current.delete(id);
     setPhotos((prev) => {
       const target = prev.find((p) => p.id === id);
       if (target?.original instanceof ImageBitmap) target.original.close();
@@ -944,6 +1033,47 @@ export default function Home() {
   const handleSelectOnlyActive = () => {
     if (!activePhoto) return;
     setPhotos((prev) => prev.map((p) => ({ ...p, selected: p.id === activePhoto.id })));
+  };
+
+  // Explicit manual sync: copy active photo's LUT & adjustments to all checked photos (keeping each photo's own crop)
+  const handleSyncAdjustmentsToSelected = () => {
+    if (!activePhoto) return;
+    const targets = photos.filter((p) => !p.isSample && p.selected !== false);
+    if (targets.length === 0) {
+      showToast('請先勾選至少一張要同步調色的照片');
+      return;
+    }
+    const srcPresetId = activePhoto.presetId;
+    const srcAdj = { ...activePhoto.adjustments };
+
+    setPhotos((prev) =>
+      prev.map((p) => {
+        if (p.isSample || p.selected === false) return p;
+        // Record pre-sync and post-sync snapshots so each photo can still Undo
+        pushPhotoSnapshot({
+          photoId: p.id,
+          presetId: p.presetId,
+          adjustments: { ...p.adjustments },
+          crop: { ...p.crop, rect: { ...p.crop.rect } },
+        });
+        const nextAdj = { ...srcAdj };
+        pushPhotoSnapshot(
+          {
+            photoId: p.id,
+            presetId: srcPresetId,
+            adjustments: nextAdj,
+            crop: { ...p.crop, rect: { ...p.crop.rect } },
+          },
+          activePhoto.id,
+        );
+        return {
+          ...p,
+          presetId: srcPresetId,
+          adjustments: nextAdj,
+        };
+      }),
+    );
+    showToast(`已將這張的調色套用到已勾選的 ${targets.length} 張照片（各自裁切保留）`, 4000);
   };
 
   // Non-destructive crop & geometry handlers (stored independently per photo)
@@ -1058,15 +1188,19 @@ export default function Home() {
     showToast(`已將目前比例置中套用到全部 ${photos.length} 張照片`);
   };
 
-  // Render a single photo at full original resolution (decoding File on-demand and freeing immediately)
+  const resolvePhotoPreset = (photo: PhotoItem): LutPreset =>
+    allPresets.find((p) => p.id === photo.presetId) ?? BUILTIN_PRESETS[0];
+
+  // Render a single photo at full original resolution using its own independent preset, adjustments, crop, EXIF & date
   const renderFullResolution = async (
     photo: PhotoItem,
     renderer: WebGLLutRenderer,
     exportCanvas: HTMLCanvasElement,
-    lut: ReturnType<typeof getPresetLut>,
-  ): Promise<HTMLCanvasElement> => {
+  ): Promise<{ canvas: HTMLCanvasElement; preset: LutPreset }> => {
     let decodedBitmap: ImageBitmap | null = null;
     try {
+      const photoPreset = resolvePhotoPreset(photo);
+      const lut = await loadPresetLut(photoPreset);
       let source: CanvasImageSource = photo.original ?? photo.preview;
       let srcW = photo.width;
       let srcH = photo.height;
@@ -1101,17 +1235,18 @@ export default function Home() {
         outH = geom.height;
       }
       renderer.invalidateSource();
-      renderer.render(source, outW, outH, lut, `${selectedPreset.id}:export`, adjustments);
+      renderer.render(source, outW, outH, lut, `${photoPreset.id}:export`, photo.adjustments);
       if (frameStyle !== 'none' || dateStamp) {
-        return composeFramedCanvas(exportCanvas, {
+        const framed = composeFramedCanvas(exportCanvas, {
           frame: frameStyle,
           dateStamp,
-          caption: captionText || selectedPreset.nameEn,
+          caption: captionText || photoPreset.nameEn,
           dateText: getEffectiveDateText(photo),
           exifText: getEffectiveExifText(photo),
         });
+        return { canvas: framed, preset: photoPreset };
       }
-      return exportCanvas;
+      return { canvas: exportCanvas, preset: photoPreset };
     } finally {
       if (decodedBitmap) decodedBitmap.close();
     }
@@ -1131,15 +1266,18 @@ export default function Home() {
     if (!target) return;
     setBusyText('正在輸出高畫質成品…');
     try {
-      const lut = await loadPresetLut(selectedPreset);
       const exportCanvas = document.createElement('canvas');
       const renderer = new WebGLLutRenderer(exportCanvas);
-      const finalCanvas = await renderFullResolution(target, renderer, exportCanvas, lut);
+      const { canvas: finalCanvas, preset: photoPreset } = await renderFullResolution(
+        target,
+        renderer,
+        exportCanvas,
+      );
       const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${target.name}_${selectedPreset.id}.${getFileExt()}`;
+      a.download = `${target.name}_${photoPreset.id}.${getFileExt()}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       showToast(`已下載 ${target.name}`);
@@ -1150,7 +1288,7 @@ export default function Home() {
     }
   };
 
-  // Batch export checked photos as a single ZIP (or direct single file if only 1 checked)
+  // Batch export checked photos as a single ZIP (each with its own independent grading, crop, EXIF & date)
   const handleExportBatchZip = async () => {
     const list = getSelectedExportList();
     if (list.length === 0) {
@@ -1168,16 +1306,19 @@ export default function Home() {
     const ext = getFileExt();
 
     try {
-      const lut = await loadPresetLut(selectedPreset);
       for (let i = 0; i < list.length; i += 1) {
         const photo = list[i];
         setBusyText(`打包 ZIP 中 (${i + 1}/${list.length})…`);
         await new Promise((r) => setTimeout(r, 16));
-        const finalCanvas = await renderFullResolution(photo, renderer, exportCanvas, lut);
+        const { canvas: finalCanvas, preset: photoPreset } = await renderFullResolution(
+          photo,
+          renderer,
+          exportCanvas,
+        );
         const blob = await canvasToBlob(finalCanvas, exportFormat, 0.94);
         const buf = new Uint8Array(await blob.arrayBuffer());
         entries.push({
-          name: `${String(i + 1).padStart(2, '0')}_${photo.name}_${selectedPreset.id}.${ext}`,
+          name: `${String(i + 1).padStart(2, '0')}_${photo.name}_${photoPreset.id}.${ext}`,
           data: buf,
         });
       }
@@ -1186,7 +1327,7 @@ export default function Home() {
       const url = URL.createObjectURL(zipBlob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `filterroom_${selectedPreset.id}_${list.length}photos.zip`;
+      a.download = `filterroom_${list.length}photos.zip`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       showToast(`已打包下載 ${list.length} 張修圖成品！`);
@@ -1197,7 +1338,7 @@ export default function Home() {
     }
   };
 
-  // Batch sequential direct download (one by one, 300ms spacing, no ZIP needed)
+  // Batch sequential direct download (one by one, 300ms spacing, each with its own independent grading)
   const handleExportBatchDirect = async () => {
     const list = getSelectedExportList();
     if (list.length === 0) {
@@ -1215,16 +1356,19 @@ export default function Home() {
     const ext = getFileExt();
 
     try {
-      const lut = await loadPresetLut(selectedPreset);
       for (let i = 0; i < list.length; i += 1) {
         const photo = list[i];
         setBusyText(`逐張下載中 (${i + 1}/${list.length})…`);
-        const finalCanvas = await renderFullResolution(photo, renderer, exportCanvas, lut);
+        const { canvas: finalCanvas, preset: photoPreset } = await renderFullResolution(
+          photo,
+          renderer,
+          exportCanvas,
+        );
         const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${photo.name}_${selectedPreset.id}.${ext}`;
+        a.download = `${photo.name}_${photoPreset.id}.${ext}`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 5000);
         if (i < list.length - 1) {
@@ -1263,14 +1407,17 @@ export default function Home() {
     const ext = getFileExt();
 
     try {
-      const lut = await loadPresetLut(selectedPreset);
       for (let i = 0; i < list.length; i += 1) {
         const photo = list[i];
         setBusyText(`寫入資料夾 (${i + 1}/${list.length})…`);
         await new Promise((r) => setTimeout(r, 16));
-        const finalCanvas = await renderFullResolution(photo, renderer, exportCanvas, lut);
+        const { canvas: finalCanvas, preset: photoPreset } = await renderFullResolution(
+          photo,
+          renderer,
+          exportCanvas,
+        );
         const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
-        const filename = `${String(i + 1).padStart(2, '0')}_${photo.name}_${selectedPreset.id}.${ext}`;
+        const filename = `${String(i + 1).padStart(2, '0')}_${photo.name}_${photoPreset.id}.${ext}`;
         const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
         const writable = await fileHandle.createWritable();
         await writable.write(blob);
@@ -1713,7 +1860,7 @@ export default function Home() {
             <div className="batch-strip" aria-label="批次修圖膠捲列">
               <div className="batch-meta">
                 <strong>
-                  已選 {selectedCount} / {photos.length} 張
+                  已挑 {selectedCount} / {photos.length} 張
                 </strong>
                 <div className="batch-meta-actions">
                   <button
@@ -1741,45 +1888,89 @@ export default function Home() {
                   >
                     只選此張
                   </button>
+                  <button
+                    type="button"
+                    className={`batch-mini-btn ${filterSelectedOnly ? 'active' : ''}`}
+                    aria-pressed={filterSelectedOnly}
+                    onClick={() => {
+                      const next = !filterSelectedOnly;
+                      setFilterSelectedOnly(next);
+                      if (next && activePhoto && activePhoto.selected === false) {
+                        const firstChecked = photos.find((p) => p.selected !== false);
+                        if (firstChecked) setActivePhotoId(firstChecked.id);
+                      }
+                    }}
+                    title="只顯示已勾選的照片（未勾選照片仍保留不刪除）"
+                  >
+                    只看已勾選（{selectedCount}）
+                  </button>
+                  <button
+                    type="button"
+                    className="batch-mini-btn accent"
+                    onClick={handleSyncAdjustmentsToSelected}
+                    disabled={!activePhoto || selectedCount === 0}
+                    title="將目前這張照片的 LUT、光影、細節、HSL、底片質感與漏光複製到所有已勾選照片（保留各自裁切）"
+                  >
+                    套用這張調色到已勾選（{selectedCount} 張）
+                  </button>
                 </div>
               </div>
-              {photos.map((photo) => {
-                const isChecked = photo.selected !== false;
-                return (
-                  <div key={photo.id} className="batch-thumb-wrap">
-                    <button
-                      type="button"
-                      className={`batch-check ${isChecked ? 'checked' : ''}`}
-                      role="checkbox"
-                      aria-checked={isChecked}
-                      aria-label={`${isChecked ? '取消勾選' : '勾選'} ${photo.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleTogglePhotoSelect(photo.id);
-                      }}
-                    >
-                      ✓
-                    </button>
-                    <button
-                      type="button"
-                      className={`batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
-                      onClick={() => setActivePhotoId(photo.id)}
-                      title={photo.name}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={photo.thumbUrl} alt={photo.name} />
-                    </button>
-                    <button
-                      type="button"
-                      className="batch-remove"
-                      aria-label={`移除 ${photo.name}`}
-                      onClick={() => handleRemovePhoto(photo.id)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                );
-              })}
+              {(() => {
+                const stripPhotos = filterSelectedOnly
+                  ? photos.filter((p) => p.selected !== false)
+                  : photos;
+                if (stripPhotos.length === 0) {
+                  return (
+                    <div className="batch-empty-hint">
+                      <span>目前尚未勾選任何照片</span>
+                      <button
+                        type="button"
+                        className="batch-mini-btn"
+                        onClick={() => setFilterSelectedOnly(false)}
+                      >
+                        顯示全部（{photos.length}）
+                      </button>
+                    </div>
+                  );
+                }
+                return stripPhotos.map((photo) => {
+                  const isChecked = photo.selected !== false;
+                  return (
+                    <div key={photo.id} className="batch-thumb-wrap">
+                      <button
+                        type="button"
+                        className={`batch-check ${isChecked ? 'checked' : ''}`}
+                        role="checkbox"
+                        aria-checked={isChecked}
+                        aria-label={`${isChecked ? '取消勾選' : '勾選'} ${photo.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleTogglePhotoSelect(photo.id);
+                        }}
+                      >
+                        ✓
+                      </button>
+                      <button
+                        type="button"
+                        className={`batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
+                        onClick={() => setActivePhotoId(photo.id)}
+                        title={photo.name}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={photo.thumbUrl} alt={photo.name} />
+                      </button>
+                      <button
+                        type="button"
+                        className="batch-remove"
+                        aria-label={`移除 ${photo.name}`}
+                        onClick={() => handleRemovePhoto(photo.id)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                });
+              })()}
               <button
                 type="button"
                 className="batch-add-btn"
@@ -2288,7 +2479,10 @@ export default function Home() {
                       className={`transform-btn ${adjustments.lightLeakFlipH ? 'active' : ''}`}
                       disabled={adjustments.lightLeakStyle === 'none'}
                       onClick={() =>
-                        setAdjustments((prev) => ({ ...prev, lightLeakFlipH: !prev.lightLeakFlipH }))
+                        updateActivePhoto((p) => ({
+                          ...p,
+                          adjustments: { ...p.adjustments, lightLeakFlipH: !p.adjustments.lightLeakFlipH },
+                        }))
                       }
                       title="水平翻轉漏光位置以避開人物臉部"
                     >
@@ -2299,7 +2493,10 @@ export default function Home() {
                       className={`transform-btn ${adjustments.lightLeakFlipV ? 'active' : ''}`}
                       disabled={adjustments.lightLeakStyle === 'none'}
                       onClick={() =>
-                        setAdjustments((prev) => ({ ...prev, lightLeakFlipV: !prev.lightLeakFlipV }))
+                        updateActivePhoto((p) => ({
+                          ...p,
+                          adjustments: { ...p.adjustments, lightLeakFlipV: !p.adjustments.lightLeakFlipV },
+                        }))
                       }
                       title="垂直翻轉漏光位置"
                     >
