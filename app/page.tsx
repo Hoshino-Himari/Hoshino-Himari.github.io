@@ -19,9 +19,12 @@ import {
 import {
   BUILTIN_PRESETS,
   CATEGORY_LIST,
+  CATEGORY_SAMPLES,
   getPresetLut,
+  getSampleCategoryForPreset,
   type LutPreset,
   type PresetCategory,
+  type SampleCategory,
 } from './lut-presets';
 import {
   canvasToBlob,
@@ -53,6 +56,7 @@ type PhotoItem = {
   thumb: HTMLCanvasElement;
   thumbUrl: string;
   isSample?: boolean;
+  sampleCategory?: SampleCategory;
 };
 
 type SliderSpec = {
@@ -144,6 +148,7 @@ export default function Home() {
   const [toast, setToast] = useState('');
   const [busyText, setBusyText] = useState('');
   const [gpuActive, setGpuActive] = useState(true);
+  const [sampleCacheVersion, setSampleCacheVersion] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cubeInputRef = useRef<HTMLInputElement>(null);
@@ -155,6 +160,8 @@ export default function Home() {
   const glRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const sampleCacheRef = useRef<Map<SampleCategory, PhotoItem>>(new Map());
+  const sampleLoadingRef = useRef<Map<SampleCategory, Promise<PhotoItem | null>>>(new Map());
   const toastTimerRef = useRef<number | null>(null);
   const nextIdRef = useRef(1);
 
@@ -200,33 +207,67 @@ export default function Home() {
     };
   }, []);
 
-  // Load default sample image on startup
+  const loadSamplePhoto = useCallback((sampleCat: SampleCategory): Promise<PhotoItem | null> => {
+    const cached = sampleCacheRef.current.get(sampleCat);
+    if (cached) return Promise.resolve(cached);
+
+    const inflight = sampleLoadingRef.current.get(sampleCat);
+    if (inflight) return inflight;
+
+    const meta = CATEGORY_SAMPLES[sampleCat];
+    const promise = new Promise<PhotoItem | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const preview = makeScaledCanvas(img, img.naturalWidth, img.naturalHeight, PREVIEW_MAX_EDGE);
+        const thumb = makeScaledCanvas(img, img.naturalWidth, img.naturalHeight, THUMB_MAX_EDGE);
+        const item: PhotoItem = {
+          id: `sample-${sampleCat}`,
+          name: meta.label,
+          original: img,
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+          preview,
+          thumb,
+          thumbUrl: thumb.toDataURL('image/jpeg', 0.8),
+          isSample: true,
+          sampleCategory: sampleCat,
+        };
+        sampleCacheRef.current.set(sampleCat, item);
+        sampleLoadingRef.current.delete(sampleCat);
+        setSampleCacheVersion((v) => v + 1);
+        resolve(item);
+      };
+      img.onerror = () => {
+        sampleLoadingRef.current.delete(sampleCat);
+        resolve(null);
+      };
+      img.src = meta.src;
+    });
+
+    sampleLoadingRef.current.set(sampleCat, promise);
+    return promise;
+  }, []);
+
+  // Load initial category sample image on startup & preload remaining categories in background
   useEffect(() => {
     let cancelled = false;
-    const img = new Image();
-    img.onload = () => {
-      if (cancelled) return;
-      const preview = makeScaledCanvas(img, img.naturalWidth, img.naturalHeight, PREVIEW_MAX_EDGE);
-      const thumb = makeScaledCanvas(img, img.naturalWidth, img.naturalHeight, THUMB_MAX_EDGE);
-      const sampleItem: PhotoItem = {
-        id: 'sample-default',
-        name: 'filterroom-sample',
-        original: img,
-        width: img.naturalWidth,
-        height: img.naturalHeight,
-        preview,
-        thumb,
-        thumbUrl: thumb.toDataURL('image/jpeg', 0.8),
-        isSample: true,
-      };
-      setPhotos([sampleItem]);
-      setActivePhotoId(sampleItem.id);
-    };
-    img.src = '/sample-fitness.png';
+    const initialCat = getSampleCategoryForPreset(BUILTIN_PRESETS[0]);
+
+    loadSamplePhoto(initialCat).then((sampleItem) => {
+      if (cancelled || !sampleItem) return;
+      setPhotos((prev) => (prev.length === 0 || prev.every((p) => p.isSample) ? [sampleItem] : prev));
+      setActivePhotoId((prev) => (prev && !prev.startsWith('sample-') ? prev : sampleItem.id));
+
+      const otherCats = (Object.keys(CATEGORY_SAMPLES) as SampleCategory[]).filter((c) => c !== initialCat);
+      for (const cat of otherCats) {
+        void loadSamplePhoto(cat);
+      }
+    });
+
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadSamplePhoto]);
 
   // Keyboard shortcuts: Space to peek original, R to reset
   useEffect(() => {
@@ -320,12 +361,15 @@ export default function Home() {
   useEffect(() => {
     if (!activePhoto || !thumbRendererRef.current) return;
     const renderer = thumbRendererRef.current;
-    const thumbSrc = activePhoto.thumb;
 
     const raf = window.requestAnimationFrame(() => {
       for (const preset of visiblePresets) {
         const target = thumbCanvasMapRef.current.get(preset.id);
         if (!target) continue;
+        const sampleCat = getSampleCategoryForPreset(preset);
+        const thumbSrc = activePhoto.isSample
+          ? (sampleCacheRef.current.get(sampleCat)?.thumb ?? activePhoto.thumb)
+          : activePhoto.thumb;
         const lut = getPresetLut(preset);
         renderer.render(thumbSrc, thumbSrc.width, thumbSrc.height, lut, preset.id, {
           ...DEFAULT_SHADER_ADJUSTMENTS,
@@ -341,19 +385,33 @@ export default function Home() {
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activePhoto, visiblePresets]);
+  }, [activePhoto, visiblePresets, sampleCacheVersion]);
 
-  // Select a LUT preset
-  const handleSelectPreset = useCallback((preset: LutPreset) => {
-    setSelectedPresetId(preset.id);
-    setAdjustments((prev) => ({
-      ...prev,
-      lutIntensity: preset.defaultIntensity,
-      grain: preset.recipe?.defaultGrain ?? 0,
-      halation: preset.recipe?.defaultHalation ?? 0,
-      vignette: preset.recipe?.defaultVignette ?? 0,
-    }));
-  }, []);
+  // Select a LUT preset (and switch to matching category sample when in sample mode)
+  const handleSelectPreset = useCallback(
+    (preset: LutPreset) => {
+      setSelectedPresetId(preset.id);
+      setAdjustments((prev) => ({
+        ...prev,
+        lutIntensity: preset.defaultIntensity,
+        grain: preset.recipe?.defaultGrain ?? 0,
+        halation: preset.recipe?.defaultHalation ?? 0,
+        vignette: preset.recipe?.defaultVignette ?? 0,
+      }));
+
+      if (activePhoto?.isSample) {
+        const targetSampleCat = getSampleCategoryForPreset(preset);
+        if (activePhoto.sampleCategory !== targetSampleCat) {
+          void loadSamplePhoto(targetSampleCat).then((sampleItem) => {
+            if (!sampleItem) return;
+            setPhotos((prev) => (prev.length === 0 || prev.every((p) => p.isSample) ? [sampleItem] : prev));
+            setActivePhotoId((prev) => (prev && !prev.startsWith('sample-') ? prev : sampleItem.id));
+          });
+        }
+      }
+    },
+    [activePhoto, loadSamplePhoto],
+  );
 
   const handleResetAdjustments = useCallback(() => {
     setAdjustments({
@@ -689,7 +747,13 @@ export default function Home() {
             {activePhoto && (
               <>
                 <span className="stage-badge top-left">
-                  {peekOriginal ? '原圖 Original' : splitMode ? '原圖 ◄ ► 濾鏡' : activePhoto.isSample ? '範例照（可拖放自己的照片）' : activePhoto.name}
+                  {peekOriginal
+                    ? '原圖 Original'
+                    : splitMode
+                      ? '原圖 ◄ ► 濾鏡'
+                      : activePhoto.isSample
+                        ? `${activePhoto.name}（可拖放自己的照片）`
+                        : activePhoto.name}
                 </span>
                 <span className="stage-badge top-right">
                   {selectedPreset.name} · {adjustments.lutIntensity}%
