@@ -47,6 +47,71 @@ export type Lut3D = {
   data: Float32Array;
 };
 
+export type LightLeakStyle =
+  | 'none'
+  | 'side-orange'
+  | 'dual-burn'
+  | 'corner-sun'
+  | 'film-burn'
+  | 'dreamy-cyan-pink'
+  | 'vintage-flare';
+
+export const LIGHT_LEAK_STYLES: {
+  id: LightLeakStyle;
+  index: number;
+  label: string;
+  previewGradient: string;
+}[] = [
+  {
+    id: 'none',
+    index: 0,
+    label: '無',
+    previewGradient: 'linear-gradient(135deg, #1b1e24 0%, #13151a 100%)',
+  },
+  {
+    id: 'side-orange',
+    index: 1,
+    label: '側邊橘紅條',
+    previewGradient:
+      'linear-gradient(90deg, rgba(255,78,24,0.95) 0%, rgba(255,156,52,0.58) 38%, rgba(20,22,26,0.96) 82%)',
+  },
+  {
+    id: 'dual-burn',
+    index: 2,
+    label: '雙側燃燒紅',
+    previewGradient:
+      'linear-gradient(90deg, rgba(255,58,28,0.92) 0%, rgba(22,24,28,0.96) 50%, rgba(255,112,32,0.9) 100%)',
+  },
+  {
+    id: 'corner-sun',
+    index: 3,
+    label: '斜角暖陽',
+    previewGradient:
+      'radial-gradient(circle at 12% 14%, rgba(255,214,120,0.96) 0%, rgba(255,134,48,0.6) 44%, rgba(20,22,26,0.96) 86%)',
+  },
+  {
+    id: 'film-burn',
+    index: 4,
+    label: '片頭燒灼',
+    previewGradient:
+      'linear-gradient(110deg, rgba(255,232,140,0.96) 0%, rgba(255,68,18,0.92) 32%, rgba(168,18,12,0.55) 60%, rgba(18,20,24,0.96) 90%)',
+  },
+  {
+    id: 'dreamy-cyan-pink',
+    index: 5,
+    label: '夢幻青粉',
+    previewGradient:
+      'linear-gradient(125deg, rgba(255,112,178,0.9) 0%, rgba(22,24,30,0.92) 50%, rgba(72,222,255,0.84) 100%)',
+  },
+  {
+    id: 'vintage-flare',
+    index: 6,
+    label: '老相機光斑',
+    previewGradient:
+      'radial-gradient(circle at 26% 72%, rgba(255,196,92,0.94) 0%, rgba(255,126,52,0.45) 36%, rgba(20,22,26,0.96) 76%)',
+  },
+];
+
 export type ShaderAdjustments = {
   lutIntensity: number; // 0..100
   skinProtect: number;  // 0..100
@@ -61,6 +126,11 @@ export type ShaderAdjustments = {
   grain: number;        // 0..100
   halation: number;     // 0..100
   vignette: number;     // 0..100
+  lightLeakStyle: LightLeakStyle;
+  lightLeakIntensity: number; // 0..100
+  lightLeakFlipH: boolean;
+  lightLeakFlipV: boolean;
+  lightLeakSeed: number;      // 0..1
 };
 
 export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
@@ -77,6 +147,11 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   grain: 0,
   halation: 0,
   vignette: 0,
+  lightLeakStyle: 'none',
+  lightLeakIntensity: 0,
+  lightLeakFlipH: false,
+  lightLeakFlipV: false,
+  lightLeakSeed: 0.35,
 };
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
