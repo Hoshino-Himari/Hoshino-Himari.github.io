@@ -19,3 +19,4 @@
 
 ### 範例底圖
 - `public/samples/film.jpg`：京都八坂通清晨街景，取材自 Wikimedia Commons Featured Picture（CC BY-SA 4.0）。
+- `public/samples/portrait.jpg`：戶外自然光人像實拍，取材自 Wikimedia Commons / Unsplash（CC0）。
