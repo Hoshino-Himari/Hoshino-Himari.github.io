@@ -1006,11 +1006,23 @@ export default function Home() {
   const handleRemovePhoto = (id: string) => {
     photoHistoryRef.current.delete(id);
     setPhotos((prev) => {
-      const target = prev.find((p) => p.id === id);
+      const removedIdx = prev.findIndex((p) => p.id === id);
+      const target = removedIdx >= 0 ? prev[removedIdx] : undefined;
       if (target?.original instanceof ImageBitmap) target.original.close();
       const next = prev.filter((p) => p.id !== id);
       if (activePhotoId === id && next.length > 0) {
-        setActivePhotoId(next[0].id);
+        if (filterSelectedOnly) {
+          const prevVisible = prev.filter((p) => p.selected !== false);
+          const visIdx = prevVisible.findIndex((p) => p.id === id);
+          const nextVisible = next.filter((p) => p.selected !== false);
+          if (nextVisible.length > 0) {
+            const fallbackVisIdx = Math.max(0, Math.min(nextVisible.length - 1, visIdx - 1));
+            setActivePhotoId(nextVisible[fallbackVisIdx].id);
+            return next;
+          }
+        }
+        const fallbackIdx = Math.max(0, Math.min(next.length - 1, removedIdx - 1));
+        setActivePhotoId(next[fallbackIdx].id);
       }
       return next;
     });
