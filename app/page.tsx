@@ -72,6 +72,7 @@ type SliderSpec = {
 
 const COLOR_SLIDERS: SliderSpec[] = [
   { key: 'lutIntensity', label: 'LUT 強度', min: 0, max: 100, defaultVal: 90 },
+  { key: 'skinProtect', label: '膚色保護 Skin Protect', min: 0, max: 100, defaultVal: 0 },
   { key: 'exposure', label: '曝光 Exposure', min: -100, max: 100, defaultVal: 0 },
   { key: 'contrast', label: '對比 Contrast', min: -100, max: 100, defaultVal: 0 },
   { key: 'highlights', label: '高光 Highlights', min: -100, max: 100, defaultVal: 0 },

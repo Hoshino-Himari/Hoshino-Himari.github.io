@@ -49,6 +49,7 @@ export type Lut3D = {
 
 export type ShaderAdjustments = {
   lutIntensity: number; // 0..100
+  skinProtect: number;  // 0..100
   exposure: number;     // -100..100 -> -2..+2 EV
   contrast: number;     // -100..100
   highlights: number;   // -100..100
@@ -64,6 +65,7 @@ export type ShaderAdjustments = {
 
 export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   lutIntensity: 85,
+  skinProtect: 0,
   exposure: 0,
   contrast: 0,
   highlights: 0,
@@ -512,13 +514,44 @@ export function applyAdjustmentsToRgb(
   g = clamp01((g - 0.5) * contrast + 0.5);
   b = clamp01((b - 0.5) * contrast + 0.5);
 
-  // 3D LUT lookup & intensity mix
+  // 3D LUT lookup & intensity mix + Skin Protect
+  const preR = r;
+  const preG = g;
+  const preB = b;
   const mix = clamp01(adj.lutIntensity / 100);
   if (mix > 0) {
     const [lr, lg, lb] = sampleLut3D(lut, r, g, b);
     r = r + (lr - r) * mix;
     g = g + (lg - g) * mix;
     b = b + (lb - b) * mix;
+  }
+
+  const skinProtect = clamp01((adj.skinProtect ?? 0) / 100);
+  if (skinProtect > 0.001 && mix > 0) {
+    const [hDeg, s, v] = rgbToHsv(preR, preG, preB);
+    const h = hDeg / 360;
+    let dh = Math.abs(h - 0.05);
+    if (dh > 0.5) dh = 1 - dh;
+    const smooth = (edge0: number, edge1: number, x: number) => {
+      const t = clamp01((x - edge0) / (edge1 - edge0));
+      return t * t * (3 - 2 * t);
+    };
+    const hueMask = 1 - smooth(0.025, 0.085, dh);
+    const satMask = smooth(0.06, 0.16, s) * (1 - smooth(0.55, 0.76, s));
+    const valMask = smooth(0.14, 0.28, v) * (1 - smooth(0.94, 1.0, v));
+    const protect = hueMask * satMask * valMask * skinProtect * 0.85;
+    if (protect > 0.0001) {
+      const preLuma = 0.2126 * preR + 0.7152 * preG + 0.0722 * preB;
+      const lutLuma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const ratio = lutLuma / Math.max(0.05, preLuma);
+      const lumaBlend = 1 + (ratio - 1) * 0.3;
+      const natR = clamp01(preR * lumaBlend);
+      const natG = clamp01(preG * lumaBlend);
+      const natB = clamp01(preB * lumaBlend);
+      r = clamp01(r + (natR - r) * protect);
+      g = clamp01(g + (natG - g) * protect);
+      b = clamp01(b + (natB - b) * protect);
+    }
   }
 
   // Saturation

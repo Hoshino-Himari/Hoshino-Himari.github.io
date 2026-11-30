@@ -41,6 +41,7 @@ uniform float uLutSize;
 uniform vec2 uTexelSize;
 
 uniform float uLutIntensity;
+uniform float uSkinProtect;
 uniform float uExposure;
 uniform float uContrast;
 uniform float uHighlights;
@@ -55,6 +56,15 @@ uniform float uVignette;
 
 float getLuma(vec3 c) {
   return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 rgbToHsv(vec3 c) {
+  vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+  float d = q.x - min(q.w, q.y);
+  float e = 1.0e-10;
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
 }
 
 vec3 sampleLut(vec3 c) {
@@ -100,10 +110,28 @@ vec3 gradeColor(vec3 col) {
   // 4. Contrast
   col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
 
-  // 5. 3D LUT trilinear lookup
+  // 5. 3D LUT trilinear lookup + Smooth Skin Tone Protection
+  vec3 preLut = col;
   if (uLutIntensity > 0.0001) {
     vec3 lutCol = sampleLut(col);
     col = mix(col, lutCol, uLutIntensity);
+
+    if (uSkinProtect > 0.001) {
+      vec3 hsv = rgbToHsv(preLut);
+      float dh = abs(hsv.x - 0.05);
+      dh = min(dh, 1.0 - dh);
+      float hueMask = 1.0 - smoothstep(0.025, 0.085, dh);
+      float satMask = smoothstep(0.06, 0.16, hsv.y) * (1.0 - smoothstep(0.55, 0.76, hsv.y));
+      float valMask = smoothstep(0.14, 0.28, hsv.z) * (1.0 - smoothstep(0.94, 1.0, hsv.z));
+      float protect = hueMask * satMask * valMask * uSkinProtect * 0.85;
+      if (protect > 0.0001) {
+        float preLuma = getLuma(preLut);
+        float lutLuma = getLuma(col);
+        float ratio = lutLuma / max(0.05, preLuma);
+        vec3 naturalSkin = clamp(preLut * mix(1.0, ratio, 0.30), 0.0, 1.0);
+        col = clamp(mix(col, naturalSkin, protect), 0.0, 1.0);
+      }
+    }
   }
 
   // 6. Saturation
@@ -255,7 +283,7 @@ export class WebGLLutRenderer {
 
     const names = [
       'uImage', 'uLut', 'uLutSize', 'uTexelSize',
-      'uLutIntensity', 'uExposure', 'uContrast', 'uHighlights', 'uShadows',
+      'uLutIntensity', 'uSkinProtect', 'uExposure', 'uContrast', 'uHighlights', 'uShadows',
       'uTemperature', 'uTint', 'uSaturation', 'uFade', 'uGrain', 'uHalation', 'uVignette',
     ];
     for (const name of names) {
@@ -331,6 +359,7 @@ export class WebGLLutRenderer {
     gl.uniform1f(this.uniforms.uLutSize, this.currentLutSize);
     gl.uniform2f(this.uniforms.uTexelSize, 1 / Math.max(1, width), 1 / Math.max(1, height));
     gl.uniform1f(this.uniforms.uLutIntensity, adj.lutIntensity / 100);
+    gl.uniform1f(this.uniforms.uSkinProtect, (adj.skinProtect ?? 0) / 100);
     gl.uniform1f(this.uniforms.uExposure, (adj.exposure / 100) * 1.8);
     gl.uniform1f(this.uniforms.uContrast, 1 + (adj.contrast / 100) * 0.65);
     gl.uniform1f(this.uniforms.uHighlights, (adj.highlights / 100) * 0.22);
