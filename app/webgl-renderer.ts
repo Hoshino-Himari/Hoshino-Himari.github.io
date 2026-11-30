@@ -1,0 +1,556 @@
+import {
+  applyAdjustmentsToRgb,
+  packLutTo2DStrip,
+  type Lut3D,
+  type ShaderAdjustments,
+} from './lut-engine';
+
+export type FrameStyle = 'none' | 'gallery' | 'polaroid' | 'cinema';
+
+export type ExportFrameOptions = {
+  frame: FrameStyle;
+  dateStamp: boolean;
+  caption?: string;
+  dateText?: string;
+};
+
+export type HistogramData = {
+  r: number[];
+  g: number[];
+  b: number[];
+  luma: number[];
+};
+
+const VERTEX_SHADER = `
+attribute vec2 aPos;
+varying vec2 vUv;
+void main() {
+  vUv = vec2(aPos.x * 0.5 + 0.5, 1.0 - (aPos.y * 0.5 + 0.5));
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`;
+
+const FRAGMENT_SHADER = `
+precision highp float;
+
+varying vec2 vUv;
+
+uniform sampler2D uImage;
+uniform sampler2D uLut;
+uniform float uLutSize;
+uniform vec2 uTexelSize;
+
+uniform float uLutIntensity;
+uniform float uExposure;
+uniform float uContrast;
+uniform float uHighlights;
+uniform float uShadows;
+uniform float uTemperature;
+uniform float uTint;
+uniform float uSaturation;
+uniform float uFade;
+uniform float uGrain;
+uniform float uHalation;
+uniform float uVignette;
+
+float getLuma(vec3 c) {
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 sampleLut(vec3 c) {
+  float s = uLutSize;
+  float blue = clamp(c.b, 0.0, 1.0) * (s - 1.0);
+  float b0 = floor(blue);
+  float b1 = min(s - 1.0, b0 + 1.0);
+  float f = blue - b0;
+
+  float rCoord = 0.5 + clamp(c.r, 0.0, 1.0) * (s - 1.0);
+  float gCoord = 0.5 + clamp(c.g, 0.0, 1.0) * (s - 1.0);
+
+  vec2 uv0 = vec2((b0 * s + rCoord) / (s * s), gCoord / s);
+  vec2 uv1 = vec2((b1 * s + rCoord) / (s * s), gCoord / s);
+
+  return mix(texture2D(uLut, uv0).rgb, texture2D(uLut, uv1).rgb, f);
+}
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+vec3 gradeColor(vec3 col) {
+  // 1. Exposure
+  if (abs(uExposure) > 0.0001) {
+    col = clamp(col * pow(2.0, uExposure), 0.0, 1.0);
+  }
+
+  // 2. White balance (Temp & Tint)
+  col.r = clamp(col.r + uTemperature + uTint * 0.45, 0.0, 1.0);
+  col.g = clamp(col.g - uTint * 0.75, 0.0, 1.0);
+  col.b = clamp(col.b - uTemperature + uTint * 0.45, 0.0, 1.0);
+
+  // 3. Highlights & Shadows
+  float lum = getLuma(col);
+  float shMask = (1.0 - lum) * (1.0 - lum);
+  float hiMask = lum * lum;
+  float toneShift = uShadows * shMask + uHighlights * hiMask;
+  col = clamp(col + vec3(toneShift), 0.0, 1.0);
+
+  // 4. Contrast
+  col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
+
+  // 5. 3D LUT trilinear lookup
+  if (uLutIntensity > 0.0001) {
+    vec3 lutCol = sampleLut(col);
+    col = mix(col, lutCol, uLutIntensity);
+  }
+
+  // 6. Saturation
+  if (abs(uSaturation - 1.0) > 0.0001) {
+    float y = getLuma(col);
+    col = clamp(mix(vec3(y), col, uSaturation), 0.0, 1.0);
+  }
+
+  // 7. Matte Fade
+  if (uFade > 0.0001) {
+    col = clamp(vec3(uFade) + col * (1.0 - uFade * 0.65), 0.0, 1.0);
+  }
+
+  return col;
+}
+
+void main() {
+  vec4 tex = texture2D(uImage, vUv);
+  vec3 col = gradeColor(tex.rgb);
+
+  // 8. Film Halation / Soft Highlight Glow (8-tap radial bright gather)
+  if (uHalation > 0.001) {
+    vec3 glow = vec3(0.0);
+    float r1 = 3.5;
+    float r2 = 8.0;
+    vec2 offsets[8];
+    offsets[0] = vec2( r1,  0.0);
+    offsets[1] = vec2(-r1,  0.0);
+    offsets[2] = vec2( 0.0,  r1);
+    offsets[3] = vec2( 0.0, -r1);
+    offsets[4] = vec2( r2,  r2);
+    offsets[5] = vec2(-r2,  r2);
+    offsets[6] = vec2( r2, -r2);
+    offsets[7] = vec2(-r2, -r2);
+
+    for (int i = 0; i < 8; i++) {
+      vec3 s = texture2D(uImage, clamp(vUv + offsets[i] * uTexelSize, 0.0, 1.0)).rgb;
+      float sl = getLuma(s);
+      float mask = smoothstep(0.68, 0.96, sl);
+      glow += s * mask;
+    }
+    glow /= 8.0;
+    // Subtle warm film halation tint blended with highlight color
+    vec3 halationTint = mix(glow, glow * vec3(1.18, 0.86, 0.68), 0.45);
+    col = 1.0 - (1.0 - col) * (1.0 - clamp(halationTint * uHalation * 0.65, 0.0, 0.55));
+  }
+
+  // 9. Organic Film Grain (strongest in midtones)
+  if (uGrain > 0.001) {
+    float lum = getLuma(col);
+    float midWeight = 0.35 + 0.65 * (4.0 * lum * (1.0 - lum));
+    float n = (hash12(floor(vUv / max(uTexelSize, vec2(0.0001)) * 0.75)) - 0.5) * 2.0;
+    col = clamp(col + vec3(n * uGrain * 0.095 * midWeight), 0.0, 1.0);
+  }
+
+  // 10. Optical Vignette
+  if (uVignette > 0.001) {
+    vec2 d = (vUv - 0.5) * vec2(1.0, 1.0);
+    float dist = length(d) * 1.4142;
+    float vig = smoothstep(0.45, 1.18, dist);
+    col *= (1.0 - vig * uVignette * 0.62);
+  }
+
+  gl_FragColor = vec4(col, tex.a);
+}
+`;
+
+export class WebGLLutRenderer {
+  private canvas: HTMLCanvasElement;
+  private gl: WebGLRenderingContext | null = null;
+  private program: WebGLProgram | null = null;
+  private imgTex: WebGLTexture | null = null;
+  private lutTex: WebGLTexture | null = null;
+  private currentLutKey = '';
+  private currentLutSize = 17;
+  private currentSource: CanvasImageSource | null = null;
+  private uniforms: Record<string, WebGLUniformLocation | null> = {};
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.initGL();
+  }
+
+  public isWebGLReady(): boolean {
+    return this.gl !== null && this.program !== null;
+  }
+
+  public getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
+  private initGL() {
+    const gl = this.canvas.getContext('webgl', {
+      preserveDrawingBuffer: true,
+      premultipliedAlpha: false,
+      antialias: false,
+    });
+    if (!gl) return;
+
+    const compile = (type: number, src: string) => {
+      const sh = gl.createShader(type);
+      if (!sh) return null;
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    };
+
+    const vs = compile(gl.VERTEX_SHADER, VERTEX_SHADER);
+    const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
+    if (!vs || !fs) return;
+
+    const prog = gl.createProgram();
+    if (!prog) return;
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      return;
+    }
+
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const posLoc = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+    const makeTex = () => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      return t;
+    };
+
+    this.imgTex = makeTex();
+    this.lutTex = makeTex();
+    this.gl = gl;
+    this.program = prog;
+
+    const names = [
+      'uImage', 'uLut', 'uLutSize', 'uTexelSize',
+      'uLutIntensity', 'uExposure', 'uContrast', 'uHighlights', 'uShadows',
+      'uTemperature', 'uTint', 'uSaturation', 'uFade', 'uGrain', 'uHalation', 'uVignette',
+    ];
+    for (const name of names) {
+      this.uniforms[name] = gl.getUniformLocation(prog, name);
+    }
+    gl.uniform1i(this.uniforms.uImage, 0);
+    gl.uniform1i(this.uniforms.uLut, 1);
+  }
+
+  public setSource(source: CanvasImageSource, width: number, height: number) {
+    if (!this.gl || !this.imgTex) return;
+    if (this.canvas.width !== width) this.canvas.width = width;
+    if (this.canvas.height !== height) this.canvas.height = height;
+    if (this.currentSource === source) return;
+    this.currentSource = source;
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.imgTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source as TexImageSource);
+  }
+
+  public invalidateSource() {
+    this.currentSource = null;
+  }
+
+  public setLut(lut: Lut3D, cacheKey: string) {
+    if (!this.gl || !this.lutTex) return;
+    if (this.currentLutKey === cacheKey) return;
+    this.currentLutKey = cacheKey;
+    this.currentLutSize = lut.size;
+    const packed = packLutTo2DStrip(lut);
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      packed.width,
+      packed.height,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      packed.pixels,
+    );
+  }
+
+  public render(
+    source: CanvasImageSource,
+    width: number,
+    height: number,
+    lut: Lut3D,
+    lutKey: string,
+    adj: ShaderAdjustments,
+  ) {
+    if (!this.gl || !this.program) {
+      renderFallback2D(this.canvas, source, width, height, lut, adj);
+      return;
+    }
+
+    this.setSource(source, width, height);
+    this.setLut(lut, lutKey);
+
+    const gl = this.gl;
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(this.program);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.imgTex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
+
+    gl.uniform1f(this.uniforms.uLutSize, this.currentLutSize);
+    gl.uniform2f(this.uniforms.uTexelSize, 1 / Math.max(1, width), 1 / Math.max(1, height));
+    gl.uniform1f(this.uniforms.uLutIntensity, adj.lutIntensity / 100);
+    gl.uniform1f(this.uniforms.uExposure, (adj.exposure / 100) * 1.8);
+    gl.uniform1f(this.uniforms.uContrast, 1 + (adj.contrast / 100) * 0.65);
+    gl.uniform1f(this.uniforms.uHighlights, (adj.highlights / 100) * 0.22);
+    gl.uniform1f(this.uniforms.uShadows, (adj.shadows / 100) * 0.24);
+    gl.uniform1f(this.uniforms.uTemperature, (adj.temperature / 100) * 0.16);
+    gl.uniform1f(this.uniforms.uTint, (adj.tint / 100) * 0.12);
+    gl.uniform1f(this.uniforms.uSaturation, 1 + (adj.saturation / 100) * 0.9);
+    gl.uniform1f(this.uniforms.uFade, (adj.fade / 100) * 0.14);
+    gl.uniform1f(this.uniforms.uGrain, adj.grain / 100);
+    gl.uniform1f(this.uniforms.uHalation, adj.halation / 100);
+    gl.uniform1f(this.uniforms.uVignette, adj.vignette / 100);
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2D CPU Fallback (if WebGL is disabled in browser)
+// ---------------------------------------------------------------------------
+
+function renderFallback2D(
+  canvas: HTMLCanvasElement,
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+  lut: Lut3D,
+  adj: ShaderAdjustments,
+) {
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+  ctx.drawImage(source, 0, 0, width, height);
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const px = imgData.data;
+  for (let i = 0; i < px.length; i += 4) {
+    const [r, g, b] = applyAdjustmentsToRgb(px[i] / 255, px[i + 1] / 255, px[i + 2] / 255, lut, adj);
+    px[i] = Math.round(r * 255);
+    px[i + 1] = Math.round(g * 255);
+    px[i + 2] = Math.round(b * 255);
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Live Histogram computation (48 bins, downsampled for <1ms speed)
+// ---------------------------------------------------------------------------
+
+let histCanvas: HTMLCanvasElement | null = null;
+
+export function computeHistogram(sourceCanvas: HTMLCanvasElement, bins = 48): HistogramData {
+  if (!histCanvas) {
+    histCanvas = document.createElement('canvas');
+    histCanvas.width = 96;
+    histCanvas.height = 96;
+  }
+  const ctx = histCanvas.getContext('2d', { willReadFrequently: true });
+  const empty = {
+    r: new Array(bins).fill(0),
+    g: new Array(bins).fill(0),
+    b: new Array(bins).fill(0),
+    luma: new Array(bins).fill(0),
+  };
+  if (!ctx || sourceCanvas.width === 0 || sourceCanvas.height === 0) return empty;
+  ctx.drawImage(sourceCanvas, 0, 0, 96, 96);
+  const data = ctx.getImageData(0, 0, 96, 96).data;
+  const r = new Array<number>(bins).fill(0);
+  const g = new Array<number>(bins).fill(0);
+  const b = new Array<number>(bins).fill(0);
+  const luma = new Array<number>(bins).fill(0);
+  const scale = (bins - 1) / 255;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const rv = data[i];
+    const gv = data[i + 1];
+    const bv = data[i + 2];
+    const lv = 0.2126 * rv + 0.7152 * gv + 0.0722 * bv;
+    r[Math.round(rv * scale)] += 1;
+    g[Math.round(gv * scale)] += 1;
+    b[Math.round(bv * scale)] += 1;
+    luma[Math.round(lv * scale)] += 1;
+  }
+
+  let maxVal = 1;
+  for (let i = 1; i < bins - 1; i += 1) {
+    maxVal = Math.max(maxVal, r[i], g[i], b[i], luma[i]);
+  }
+  const norm = (arr: number[]) => arr.map((v) => Math.min(1, v / maxVal));
+  return { r: norm(r), g: norm(g), b: norm(b), luma: norm(luma) };
+}
+
+// ---------------------------------------------------------------------------
+// Film Frame & Classic Quartz Date Stamp Composer
+// ---------------------------------------------------------------------------
+
+export function formatQuartzDate(date = new Date()): string {
+  const yy = String(date.getFullYear()).slice(-2);
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `'${yy} ${mm} ${dd}`;
+}
+
+export function composeFramedCanvas(
+  gradedCanvas: HTMLCanvasElement,
+  options: ExportFrameOptions,
+): HTMLCanvasElement {
+  const w = gradedCanvas.width;
+  const h = gradedCanvas.height;
+  const shortEdge = Math.min(w, h);
+  const out = document.createElement('canvas');
+
+  let padTop = 0;
+  let padSide = 0;
+  let padBottom = 0;
+  let bg = '#ffffff';
+
+  if (options.frame === 'gallery') {
+    padTop = Math.round(shortEdge * 0.055);
+    padSide = padTop;
+    padBottom = Math.round(shortEdge * 0.085);
+    bg = '#f6f5f0';
+  } else if (options.frame === 'polaroid') {
+    padSide = Math.round(shortEdge * 0.058);
+    padTop = Math.round(shortEdge * 0.062);
+    padBottom = Math.round(shortEdge * 0.22);
+    bg = '#faf8f3';
+  } else if (options.frame === 'cinema') {
+    padSide = Math.round(shortEdge * 0.03);
+    padTop = Math.round(shortEdge * 0.085);
+    padBottom = Math.round(shortEdge * 0.085);
+    bg = '#0d0d0e';
+  }
+
+  out.width = w + padSide * 2;
+  out.height = h + padTop + padBottom;
+  const ctx = out.getContext('2d');
+  if (!ctx) return gradedCanvas;
+
+  if (options.frame !== 'none') {
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, out.width, out.height);
+  }
+
+  ctx.drawImage(gradedCanvas, padSide, padTop, w, h);
+
+  // Subtle inner hairline for light frames
+  if (options.frame === 'gallery' || options.frame === 'polaroid') {
+    ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+    ctx.lineWidth = Math.max(1, Math.round(shortEdge * 0.0015));
+    ctx.strokeRect(padSide, padTop, w, h);
+  }
+
+  // Classic quartz film camera orange-red glowing date stamp inside the photo
+  if (options.dateStamp) {
+    const dateStr = options.dateText || formatQuartzDate();
+    const fontSize = Math.max(14, Math.round(shortEdge * 0.036));
+    ctx.save();
+    ctx.font = `700 ${fontSize}px ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    const x = padSide + w - Math.round(shortEdge * 0.04);
+    const y = padTop + h - Math.round(shortEdge * 0.035);
+    ctx.shadowColor = 'rgba(255, 72, 16, 0.88)';
+    ctx.shadowBlur = Math.max(4, fontSize * 0.35);
+    ctx.fillStyle = '#ff6a28';
+    ctx.fillText(dateStr, x, y);
+    ctx.shadowBlur = Math.max(2, fontSize * 0.14);
+    ctx.fillStyle = '#ffb870';
+    ctx.fillText(dateStr, x, y);
+    ctx.restore();
+  }
+
+  // Frame typography captions
+  const caption = options.caption?.trim() || 'FILTERROOM';
+  if (options.frame === 'gallery') {
+    const fs = Math.max(11, Math.round(shortEdge * 0.022));
+    ctx.fillStyle = '#6f6c66';
+    ctx.font = `500 ${fs}px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(caption.toUpperCase(), padSide + w, padTop + h + padBottom * 0.54);
+  } else if (options.frame === 'polaroid') {
+    const fs = Math.max(14, Math.round(shortEdge * 0.034));
+    ctx.fillStyle = '#2d2b28';
+    ctx.font = `500 ${fs}px Georgia, "Playfair Display", serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(caption, padSide, padTop + h + padBottom * 0.48);
+
+    const subFs = Math.max(11, Math.round(shortEdge * 0.022));
+    ctx.fillStyle = '#8b867d';
+    ctx.font = `400 ${subFs}px ui-monospace, Menlo, monospace`;
+    ctx.textAlign = 'right';
+    ctx.fillText(options.dateText || formatQuartzDate(), padSide + w, padTop + h + padBottom * 0.48);
+  } else if (options.frame === 'cinema') {
+    const fs = Math.max(10, Math.round(shortEdge * 0.02));
+    ctx.fillStyle = '#d89b48';
+    ctx.font = `600 ${fs}px ui-monospace, Menlo, monospace`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`35MM  •  ${caption.toUpperCase()}`, padSide, padTop * 0.52);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#7c7b78';
+    ctx.fillText('24A  ▸', padSide + w, padTop + h + padBottom * 0.5);
+  }
+
+  return out;
+}
+
+export function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality = 0.94): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error('EXPORT_FAILED'))),
+      mimeType,
+      quality,
+    );
+  });
+}
+
+export async function loadImageFile(file: File): Promise<{ bitmap: ImageBitmap; width: number; height: number }> {
+  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  return { bitmap, width: bitmap.width, height: bitmap.height };
+}

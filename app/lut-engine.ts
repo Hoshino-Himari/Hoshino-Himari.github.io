@@ -1,0 +1,565 @@
+/**
+ * 3D LUT (.cube) engine:
+ * - Parses standard Adobe .cube files (17 / 33 / 65 size)
+ * - Bakes procedural film & cinematic recipes into real 3D LUTs
+ * - Exports any preset + custom adjustments as a standard 33x33x33 .cube file
+ */
+
+export type CurvePoint = [number, number];
+
+export type HslShiftSpec = {
+  center: number;    // Hue angle in degrees [0, 360)
+  width: number;     // Gaussian sigma in degrees
+  hue?: number;      // Hue delta in degrees
+  sat?: number;      // Saturation multiplier (1.0 = neutral)
+  val?: number;      // Luminance/value delta
+};
+
+export type LutRecipe = {
+  exposure?: number; // EV stops
+  masterCurve?: CurvePoint[];
+  rCurve?: CurvePoint[];
+  gCurve?: CurvePoint[];
+  bCurve?: CurvePoint[];
+  hsl?: HslShiftSpec[];
+  splitTone?: {
+    shadows?: [number, number, number];
+    midtones?: [number, number, number];
+    highlights?: [number, number, number];
+  };
+  vibrance?: number;
+  saturation?: number;
+  monochrome?: {
+    weights: [number, number, number]; // R, G, B channel mix
+    curve?: CurvePoint[];
+    tint?: [number, number, number];   // Subtle silver-gelatin paper tint multipliers
+  };
+  // Default organic film texture hints (applied in WebGL shader on top of LUT)
+  defaultGrain?: number;     // 0..100
+  defaultHalation?: number;  // 0..100
+  defaultVignette?: number;  // 0..100
+};
+
+export type Lut3D = {
+  size: number;
+  title: string;
+  /** Float32Array of length size*size*size*3 in standard .cube order (R fastest, then G, then B) */
+  data: Float32Array;
+};
+
+export type ShaderAdjustments = {
+  lutIntensity: number; // 0..100
+  exposure: number;     // -100..100 -> -2..+2 EV
+  contrast: number;     // -100..100
+  highlights: number;   // -100..100
+  shadows: number;      // -100..100
+  temperature: number;  // -100..100
+  tint: number;         // -100..100
+  saturation: number;   // -100..100
+  fade: number;         // 0..100
+  grain: number;        // 0..100
+  halation: number;     // 0..100
+  vignette: number;     // 0..100
+};
+
+export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
+  lutIntensity: 85,
+  exposure: 0,
+  contrast: 0,
+  highlights: 0,
+  shadows: 0,
+  temperature: 0,
+  tint: 0,
+  saturation: 0,
+  fade: 0,
+  grain: 0,
+  halation: 0,
+  vignette: 0,
+};
+
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+// ---------------------------------------------------------------------------
+// Monotone piecewise cubic Hermite curve (Fritsch-Carlson)
+// ---------------------------------------------------------------------------
+
+type BuiltCurve = {
+  xs: number[];
+  ys: number[];
+  hs: number[];
+  ms: number[];
+};
+
+function buildCurve(points: CurvePoint[]): BuiltCurve {
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const n = xs.length;
+  const hs: number[] = [];
+  const deltas: number[] = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    const h = Math.max(1e-6, xs[i + 1] - xs[i]);
+    hs.push(h);
+    deltas.push((ys[i + 1] - ys[i]) / h);
+  }
+  const ms = new Array<number>(n).fill(0);
+  ms[0] = deltas[0];
+  ms[n - 1] = deltas[n - 1];
+  for (let i = 1; i < n - 1; i += 1) {
+    if (deltas[i - 1] * deltas[i] <= 0) {
+      ms[i] = 0;
+    } else {
+      const w1 = 2 * hs[i] + hs[i - 1];
+      const w2 = hs[i] + 2 * hs[i - 1];
+      ms[i] = (w1 + w2) / (w1 / deltas[i - 1] + w2 / deltas[i]);
+    }
+  }
+  for (let i = 0; i < n - 1; i += 1) {
+    if (Math.abs(deltas[i]) < 1e-12) {
+      ms[i] = 0;
+      ms[i + 1] = 0;
+    } else {
+      const a = ms[i] / deltas[i];
+      const b = ms[i + 1] / deltas[i];
+      const tau = a * a + b * b;
+      if (tau > 9) {
+        const s = 3 / Math.sqrt(tau);
+        ms[i] = s * a * deltas[i];
+        ms[i + 1] = s * b * deltas[i];
+      }
+    }
+  }
+  return { xs, ys, hs, ms };
+}
+
+function evalCurve(curve: BuiltCurve, x: number): number {
+  const { xs, ys, hs, ms } = curve;
+  const n = xs.length;
+  const xc = x <= xs[0] ? xs[0] : x >= xs[n - 1] ? xs[n - 1] : x;
+  let i = 0;
+  while (i < n - 2 && xc > xs[i + 1]) i += 1;
+  const t = (xc - xs[i]) / hs[i];
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const h00 = 2 * t3 - 3 * t2 + 1;
+  const h10 = t3 - 2 * t2 + t;
+  const h01 = -2 * t3 + 3 * t2;
+  const h11 = t3 - t2;
+  return clamp01(h00 * ys[i] + h10 * hs[i] * ms[i] + h01 * ys[i + 1] + h11 * hs[i] * ms[i + 1]);
+}
+
+// ---------------------------------------------------------------------------
+// RGB <-> HSV helpers
+// ---------------------------------------------------------------------------
+
+function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
+  const maxc = Math.max(r, g, b);
+  const minc = Math.min(r, g, b);
+  const v = maxc;
+  const d = maxc - minc;
+  const s = maxc > 1e-7 ? d / maxc : 0;
+  let h = 0;
+  if (d > 1e-7) {
+    if (maxc === r) h = ((g - b) / d) % 6;
+    else if (maxc === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  return [h, s, v];
+}
+
+function hsvToRgb(hDeg: number, s: number, v: number): [number, number, number] {
+  const h = (((hDeg % 360) + 360) % 360) / 60;
+  const i = Math.floor(h) % 6;
+  const f = h - Math.floor(h);
+  const p = v * (1 - s);
+  const q = v * (1 - s * f);
+  const t = v * (1 - s * (1 - f));
+  switch (i) {
+    case 0: return [v, t, p];
+    case 1: return [q, v, p];
+    case 2: return [p, v, t];
+    case 3: return [p, q, v];
+    case 4: return [t, p, v];
+    default: return [v, p, q];
+  }
+}
+
+function hueWeight(hDeg: number, centerDeg: number, widthDeg: number): number {
+  let diff = ((hDeg - centerDeg + 180) % 360 + 360) % 360 - 180;
+  if (diff < -180) diff += 360;
+  const ratio = diff / widthDeg;
+  return Math.exp(-0.5 * ratio * ratio);
+}
+
+// ---------------------------------------------------------------------------
+// Bake a LutRecipe into a 3D LUT
+// ---------------------------------------------------------------------------
+
+export function bakeRecipeToLut3D(recipe: LutRecipe, title: string, size = 17): Lut3D {
+  const data = new Float32Array(size * size * size * 3);
+  const masterC = recipe.masterCurve ? buildCurve(recipe.masterCurve) : null;
+  const rC = recipe.rCurve ? buildCurve(recipe.rCurve) : null;
+  const gC = recipe.gCurve ? buildCurve(recipe.gCurve) : null;
+  const bC = recipe.bCurve ? buildCurve(recipe.bCurve) : null;
+  const monoC = recipe.monochrome?.curve ? buildCurve(recipe.monochrome.curve) : null;
+
+  const evScale = recipe.exposure ? 2 ** recipe.exposure : 1;
+  const hasEv = !!recipe.exposure && Math.abs(recipe.exposure) > 1e-5;
+  const hslList = recipe.hsl ?? [];
+  const split = recipe.splitTone;
+  const vib = recipe.vibrance ?? 0;
+  const sat = recipe.saturation ?? 0;
+  const mono = recipe.monochrome;
+
+  let offset = 0;
+  const inv = 1 / (size - 1);
+
+  for (let bi = 0; bi < size; bi += 1) {
+    const b0 = bi * inv;
+    for (let gi = 0; gi < size; gi += 1) {
+      const g0 = gi * inv;
+      for (let ri = 0; ri < size; ri += 1) {
+        let r = ri * inv;
+        let g = g0;
+        let b = b0;
+
+        if (mono) {
+          const [wr, wg, wb] = mono.weights;
+          let m = clamp01(r * wr + g * wg + b * wb);
+          if (hasEv) {
+            let lin = Math.pow(m, 2.2) * evScale;
+            if (lin > 0.85) lin = 0.85 + (1 - Math.exp(-(lin - 0.85) / 0.35)) * 0.15;
+            m = Math.pow(clamp01(lin), 1 / 2.2);
+          }
+          if (monoC) m = evalCurve(monoC, m);
+          const tint = mono.tint ?? [1, 1, 1];
+          r = clamp01(m * tint[0]);
+          g = clamp01(m * tint[1]);
+          b = clamp01(m * tint[2]);
+        } else {
+          // 1. Exposure with soft highlight shoulder
+          if (hasEv) {
+            let rl = Math.pow(r, 2.2) * evScale;
+            let gl = Math.pow(g, 2.2) * evScale;
+            let bl = Math.pow(b, 2.2) * evScale;
+            if (rl > 0.85) rl = 0.85 + (1 - Math.exp(-(rl - 0.85) / 0.35)) * 0.15;
+            if (gl > 0.85) gl = 0.85 + (1 - Math.exp(-(gl - 0.85) / 0.35)) * 0.15;
+            if (bl > 0.85) bl = 0.85 + (1 - Math.exp(-(bl - 0.85) / 0.35)) * 0.15;
+            r = Math.pow(clamp01(rl), 1 / 2.2);
+            g = Math.pow(clamp01(gl), 1 / 2.2);
+            b = Math.pow(clamp01(bl), 1 / 2.2);
+          }
+
+          // 2. Tone curves (master + RGB)
+          if (masterC) {
+            r = evalCurve(masterC, r);
+            g = evalCurve(masterC, g);
+            b = evalCurve(masterC, b);
+          }
+          if (rC) r = evalCurve(rC, r);
+          if (gC) g = evalCurve(gC, g);
+          if (bC) b = evalCurve(bC, b);
+
+          // 3. Selective HSL shifts
+          if (hslList.length > 0) {
+            let [h, s, v] = rgbToHsv(r, g, b);
+            const satGate = clamp01((s - 0.04) / 0.16);
+            if (satGate > 0) {
+              let dh = 0;
+              let ds = 1;
+              let dv = 0;
+              for (let k = 0; k < hslList.length; k += 1) {
+                const spec = hslList[k];
+                const w = hueWeight(h, spec.center, spec.width) * satGate;
+                if (spec.hue) dh += spec.hue * w;
+                if (spec.sat !== undefined) ds *= 1 + (spec.sat - 1) * w;
+                if (spec.val) dv += spec.val * w * v;
+              }
+              h = (h + dh + 360) % 360;
+              s = clamp01(s * ds);
+              v = clamp01(v + dv);
+              [r, g, b] = hsvToRgb(h, s, v);
+            }
+          }
+
+          // 4. 3-way luminance-weighted split toning
+          if (split) {
+            const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            const wSh = Math.pow(1 - Y, 2.2);
+            const wHi = Math.pow(Y, 1.8);
+            const wMid = 4 * Y * (1 - Y);
+            const sh = split.shadows ?? [0, 0, 0];
+            const md = split.midtones ?? [0, 0, 0];
+            const hi = split.highlights ?? [0, 0, 0];
+            r = clamp01(r + wSh * sh[0] + wMid * md[0] + wHi * hi[0]);
+            g = clamp01(g + wSh * sh[1] + wMid * md[1] + wHi * hi[1]);
+            b = clamp01(b + wSh * sh[2] + wMid * md[2] + wHi * hi[2]);
+          }
+
+          // 5. Vibrance & saturation
+          if (Math.abs(vib) > 1e-5 || Math.abs(sat) > 1e-5) {
+            const [h, s0, v] = rgbToHsv(r, g, b);
+            let s = s0;
+            if (Math.abs(vib) > 1e-5) s = s + vib * (1 - s) * Math.sqrt(clamp01(s));
+            if (Math.abs(sat) > 1e-5) s = s * (1 + sat);
+            [r, g, b] = hsvToRgb(h, clamp01(s), v);
+          }
+        }
+
+        data[offset] = r;
+        data[offset + 1] = g;
+        data[offset + 2] = b;
+        offset += 3;
+      }
+    }
+  }
+
+  return { size, title, data };
+}
+
+// ---------------------------------------------------------------------------
+// Identity 3D LUT & Trilinear Sampling (used for .cube export + CPU fallback)
+// ---------------------------------------------------------------------------
+
+export function createIdentityLut(size = 17): Lut3D {
+  const data = new Float32Array(size * size * size * 3);
+  const inv = 1 / (size - 1);
+  let idx = 0;
+  for (let b = 0; b < size; b += 1) {
+    for (let g = 0; g < size; g += 1) {
+      for (let r = 0; r < size; r += 1) {
+        data[idx++] = r * inv;
+        data[idx++] = g * inv;
+        data[idx++] = b * inv;
+      }
+    }
+  }
+  return { size, title: 'Identity', data };
+}
+
+export function sampleLut3D(lut: Lut3D, r: number, g: number, b: number): [number, number, number] {
+  const s = lut.size;
+  const maxIdx = s - 1;
+  const rx = clamp01(r) * maxIdx;
+  const gx = clamp01(g) * maxIdx;
+  const bx = clamp01(b) * maxIdx;
+
+  const r0 = Math.floor(rx);
+  const g0 = Math.floor(gx);
+  const b0 = Math.floor(bx);
+  const r1 = Math.min(maxIdx, r0 + 1);
+  const g1 = Math.min(maxIdx, g0 + 1);
+  const b1 = Math.min(maxIdx, b0 + 1);
+
+  const fr = rx - r0;
+  const fg = gx - g0;
+  const fb = bx - b0;
+
+  const d = lut.data;
+  const idx = (ri: number, gi: number, bi: number) => ((bi * s + gi) * s + ri) * 3;
+
+  const c000 = idx(r0, g0, b0);
+  const c100 = idx(r1, g0, b0);
+  const c010 = idx(r0, g1, b0);
+  const c110 = idx(r1, g1, b0);
+  const c001 = idx(r0, g0, b1);
+  const c101 = idx(r1, g0, b1);
+  const c011 = idx(r0, g1, b1);
+  const c111 = idx(r1, g1, b1);
+
+  const out: [number, number, number] = [0, 0, 0];
+  for (let ch = 0; ch < 3; ch += 1) {
+    const c00 = d[c000 + ch] * (1 - fr) + d[c100 + ch] * fr;
+    const c10 = d[c010 + ch] * (1 - fr) + d[c110 + ch] * fr;
+    const c01 = d[c001 + ch] * (1 - fr) + d[c101 + ch] * fr;
+    const c11 = d[c011 + ch] * (1 - fr) + d[c111 + ch] * fr;
+    const c0 = c00 * (1 - fg) + c10 * fg;
+    const c1 = c01 * (1 - fg) + c11 * fg;
+    out[ch] = c0 * (1 - fb) + c1 * fb;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Pack 3D LUT into a 2D RGBA Uint8Array strip (width = size*size, height = size)
+// for universal WebGL1 & WebGL2 hardware sampling (works on iOS Safari too!)
+// ---------------------------------------------------------------------------
+
+export function packLutTo2DStrip(lut: Lut3D): { width: number; height: number; pixels: Uint8Array } {
+  const s = lut.size;
+  const width = s * s;
+  const height = s;
+  const pixels = new Uint8Array(width * height * 4);
+  const d = lut.data;
+
+  // Layout: X = bi * size + ri, Y = gi
+  // Each B-slice is a size x size square laid out horizontally.
+  for (let bi = 0; bi < s; bi += 1) {
+    for (let gi = 0; gi < s; gi += 1) {
+      for (let ri = 0; ri < s; ri += 1) {
+        const srcIdx = ((bi * s + gi) * s + ri) * 3;
+        const dstX = bi * s + ri;
+        const dstY = gi;
+        const dstIdx = (dstY * width + dstX) * 4;
+        pixels[dstIdx] = Math.round(clamp01(d[srcIdx]) * 255);
+        pixels[dstIdx + 1] = Math.round(clamp01(d[srcIdx + 1]) * 255);
+        pixels[dstIdx + 2] = Math.round(clamp01(d[srcIdx + 2]) * 255);
+        pixels[dstIdx + 3] = 255;
+      }
+    }
+  }
+  return { width, height, pixels };
+}
+
+// ---------------------------------------------------------------------------
+// Parse & Export Adobe .cube files
+// ---------------------------------------------------------------------------
+
+export function parseCubeLut(content: string, fallbackTitle = 'Custom LUT'): Lut3D {
+  const lines = content.split(/\r?\n/);
+  let size = 0;
+  let title = fallbackTitle;
+  let domainMin: [number, number, number] = [0, 0, 0];
+  let domainMax: [number, number, number] = [1, 1, 1];
+  const values: number[] = [];
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('TITLE')) {
+      const m = line.match(/TITLE\s+"?([^"]+)"?/);
+      if (m?.[1]) title = m[1].trim();
+      continue;
+    }
+    if (line.startsWith('LUT_3D_SIZE')) {
+      size = parseInt(line.split(/\s+/)[1], 10);
+      continue;
+    }
+    if (line.startsWith('DOMAIN_MIN')) {
+      const p = line.split(/\s+/).slice(1).map(Number);
+      if (p.length === 3) domainMin = [p[0], p[1], p[2]];
+      continue;
+    }
+    if (line.startsWith('DOMAIN_MAX')) {
+      const p = line.split(/\s+/).slice(1).map(Number);
+      if (p.length === 3) domainMax = [p[0], p[1], p[2]];
+      continue;
+    }
+    if (/^[+-]?(\d+\.?\d*|\.\d+)/.test(line)) {
+      const parts = line.split(/\s+/);
+      if (parts.length >= 3) {
+        const r = (parseFloat(parts[0]) - domainMin[0]) / Math.max(1e-6, domainMax[0] - domainMin[0]);
+        const g = (parseFloat(parts[1]) - domainMin[1]) / Math.max(1e-6, domainMax[1] - domainMin[1]);
+        const b = (parseFloat(parts[2]) - domainMin[2]) / Math.max(1e-6, domainMax[2] - domainMin[2]);
+        values.push(clamp01(r), clamp01(g), clamp01(b));
+      }
+    }
+  }
+
+  if (size < 2 || size > 65 || values.length !== size * size * size * 3) {
+    throw new Error('INVALID_CUBE_FILE');
+  }
+
+  return { size, title, data: new Float32Array(values) };
+}
+
+/**
+ * Evaluate the exact same color adjustments as the WebGL shader on a single RGB triplet,
+ * so exported .cube LUTs include all user slider adjustments (Exposure, Contrast, Highlights,
+ * Shadows, Temp, Tint, Saturation, Fade, LUT Intensity).
+ */
+export function applyAdjustmentsToRgb(
+  r0: number,
+  g0: number,
+  b0: number,
+  lut: Lut3D,
+  adj: ShaderAdjustments,
+): [number, number, number] {
+  let r = r0;
+  let g = g0;
+  let b = b0;
+
+  // Exposure
+  const ev = (adj.exposure / 100) * 1.8;
+  if (Math.abs(ev) > 1e-4) {
+    const mult = 2 ** ev;
+    r = clamp01(r * mult);
+    g = clamp01(g * mult);
+    b = clamp01(b * mult);
+  }
+
+  // Temperature & Tint
+  const temp = (adj.temperature / 100) * 0.16;
+  const tint = (adj.tint / 100) * 0.12;
+  r = clamp01(r + temp + tint * 0.45);
+  g = clamp01(g - tint * 0.75);
+  b = clamp01(b - temp + tint * 0.45);
+
+  // Highlights & Shadows
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const shMask = (1 - lum) * (1 - lum);
+  const hiMask = lum * lum;
+  const shDelta = (adj.shadows / 100) * 0.24 * shMask;
+  const hiDelta = (adj.highlights / 100) * 0.22 * hiMask;
+  r = clamp01(r + shDelta + hiDelta);
+  g = clamp01(g + shDelta + hiDelta);
+  b = clamp01(b + shDelta + hiDelta);
+
+  // Contrast
+  const contrast = 1 + (adj.contrast / 100) * 0.65;
+  r = clamp01((r - 0.5) * contrast + 0.5);
+  g = clamp01((g - 0.5) * contrast + 0.5);
+  b = clamp01((b - 0.5) * contrast + 0.5);
+
+  // 3D LUT lookup & intensity mix
+  const mix = clamp01(adj.lutIntensity / 100);
+  if (mix > 0) {
+    const [lr, lg, lb] = sampleLut3D(lut, r, g, b);
+    r = r + (lr - r) * mix;
+    g = g + (lg - g) * mix;
+    b = b + (lb - b) * mix;
+  }
+
+  // Saturation
+  const sat = 1 + (adj.saturation / 100) * 0.9;
+  if (Math.abs(sat - 1) > 1e-4) {
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    r = clamp01(y + (r - y) * sat);
+    g = clamp01(y + (g - y) * sat);
+    b = clamp01(y + (b - y) * sat);
+  }
+
+  // Matte Fade
+  const fade = clamp01(adj.fade / 100) * 0.14;
+  if (fade > 0) {
+    r = clamp01(fade + r * (1 - fade * 0.65));
+    g = clamp01(fade + g * (1 - fade * 0.65));
+    b = clamp01(fade + b * (1 - fade * 0.65));
+  }
+
+  return [r, g, b];
+}
+
+export function exportCubeLutString(lut: Lut3D, adj: ShaderAdjustments, title: string, size = 33): string {
+  const lines: string[] = [
+    `TITLE "${title}"`,
+    'DOMAIN_MIN 0.0 0.0 0.0',
+    'DOMAIN_MAX 1.0 1.0 1.0',
+    `LUT_3D_SIZE ${size}`,
+    '',
+  ];
+  const inv = 1 / (size - 1);
+  for (let bi = 0; bi < size; bi += 1) {
+    const b0 = bi * inv;
+    for (let gi = 0; gi < size; gi += 1) {
+      const g0 = gi * inv;
+      for (let ri = 0; ri < size; ri += 1) {
+        const r0 = ri * inv;
+        const [r, g, b] = applyAdjustmentsToRgb(r0, g0, b0, lut, adj);
+        lines.push(`${r.toFixed(6)} ${g.toFixed(6)} ${b.toFixed(6)}`);
+      }
+    }
+  }
+  return lines.join('\n') + '\n';
+}
