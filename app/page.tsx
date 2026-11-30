@@ -1,400 +1,1102 @@
 'use client';
 
-import { ChangeEvent, DragEvent, PointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { FILTERS, FILTER_TAB_LABELS, FILTER_TABS, POPULAR_FILTERS, type FilterPreset, type FilterTab } from './filters';
-import { canvasToBlob, createImageResources, DEFAULT_ADJUSTMENTS, loadImageFile, renderFiltered, renderFilteredAsync, type AdjustmentState, type ImageResource } from './image-engine';
+import {
+  ChangeEvent,
+  DragEvent,
+  PointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  DEFAULT_SHADER_ADJUSTMENTS,
+  exportCubeLutString,
+  parseCubeLut,
+  type ShaderAdjustments,
+} from './lut-engine';
+import {
+  BUILTIN_PRESETS,
+  CATEGORY_LIST,
+  getPresetLut,
+  type LutPreset,
+  type PresetCategory,
+} from './lut-presets';
+import {
+  canvasToBlob,
+  composeFramedCanvas,
+  computeHistogram,
+  formatQuartzDate,
+  loadImageFile,
+  WebGLLutRenderer,
+  type FrameStyle,
+  type HistogramData,
+} from './webgl-renderer';
+import { buildZipBlob, type ZipEntry } from './zip-utils';
 
-const MAX_FILE = 20 * 1024 * 1024;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
-const ACCEPTED = ['image/jpeg', 'image/png', 'image/webp'];
-const PREVIEW_FINAL_EDGE = 800;
-const PREVIEW_INTERACTIVE_EDGE = 600;
-const PREVIEW_BLOOM_EDGE = 640;
-const INTERACTIVE_BLOOM_EDGE = 320;
-const FINAL_RENDER_DELAY = 120;
-const INTENSITY_SLIDER: SliderDefinition = { key: 'intensity', label: 'Intensity', min: 0, max: 100 };
-const ADVANCED_SLIDERS: SliderDefinition[] = [
-  { key: 'exposure', label: '曝光', min: -100, max: 100 },
-  { key: 'contrast', label: '對比', min: -100, max: 100 },
-  { key: 'saturation', label: '飽和度', min: -100, max: 100 },
-  { key: 'temperature', label: '色溫', min: -100, max: 100 },
-  { key: 'fade', label: '淡化', min: 0, max: 100 },
+const PREVIEW_MAX_EDGE = 1600;
+const THUMB_MAX_EDGE = 200;
+
+type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
+type InspectorTab = 'color' | 'film' | 'export';
+
+type PhotoItem = {
+  id: string;
+  name: string;
+  original: CanvasImageSource;
+  width: number;
+  height: number;
+  preview: HTMLCanvasElement;
+  thumb: HTMLCanvasElement;
+  thumbUrl: string;
+  isSample?: boolean;
+};
+
+type SliderSpec = {
+  key: keyof ShaderAdjustments;
+  label: string;
+  min: number;
+  max: number;
+  defaultVal: number;
+};
+
+const COLOR_SLIDERS: SliderSpec[] = [
+  { key: 'lutIntensity', label: 'LUT 強度', min: 0, max: 100, defaultVal: 90 },
+  { key: 'exposure', label: '曝光 Exposure', min: -100, max: 100, defaultVal: 0 },
+  { key: 'contrast', label: '對比 Contrast', min: -100, max: 100, defaultVal: 0 },
+  { key: 'highlights', label: '高光 Highlights', min: -100, max: 100, defaultVal: 0 },
+  { key: 'shadows', label: '陰影 Shadows', min: -100, max: 100, defaultVal: 0 },
+  { key: 'temperature', label: '色溫 Temp', min: -100, max: 100, defaultVal: 0 },
+  { key: 'tint', label: '色調 Tint', min: -100, max: 100, defaultVal: 0 },
+  { key: 'saturation', label: '飽和度 Saturation', min: -100, max: 100, defaultVal: 0 },
+  { key: 'fade', label: '霧面淡化 Fade', min: 0, max: 100, defaultVal: 0 },
 ];
 
-type SliderDefinition = { key: keyof AdjustmentState; label: string; min: number; max: number };
-type LoadedImage = { id: string; original: ImageResource; preview: ImageResource; thumbnail: ImageResource; name: string; type: string; custom: boolean };
-type PreviewRequest = { image: LoadedImage; preset: FilterPreset; adjustments: AdjustmentState; maxEdge: number; bloomMaxEdge: number };
-type ThumbnailJob = { key: string; image: LoadedImage; filter: FilterPreset; canvas: HTMLCanvasElement; generation: number };
+const FILM_SLIDERS: SliderSpec[] = [
+  { key: 'grain', label: '底片顆粒 Grain', min: 0, max: 100, defaultVal: 0 },
+  { key: 'halation', label: '柔焦光暈 Halation', min: 0, max: 100, defaultVal: 0 },
+  { key: 'vignette', label: '光學暗角 Vignette', min: 0, max: 100, defaultVal: 0 },
+];
 
-function copyThumbnail(source: HTMLCanvasElement, target: HTMLCanvasElement) {
-  target.width = source.width;
-  target.height = source.height;
-  const context = target.getContext('2d');
-  if (!context) return;
-  context.clearRect(0, 0, target.width, target.height);
-  context.drawImage(source, 0, 0);
+const FRAME_OPTIONS: { id: FrameStyle; title: string; sub: string }[] = [
+  { id: 'none', title: '無相框', sub: '滿版原圖匯出' },
+  { id: 'gallery', title: '攝影集白邊', sub: '優雅展覽留白' },
+  { id: 'polaroid', title: '拍立得相框', sub: '底部標題與日期' },
+  { id: 'cinema', title: '35mm 電影框', sub: '底片編號黑邊' },
+];
+
+function makeScaledCanvas(source: CanvasImageSource, w: number, h: number, maxEdge: number): HTMLCanvasElement {
+  const scale = Math.min(1, maxEdge / Math.max(w, h));
+  const cw = Math.max(1, Math.round(w * scale));
+  const ch = Math.max(1, Math.round(h * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  if (ctx) ctx.drawImage(source, 0, 0, cw, ch);
+  return canvas;
+}
+
+function buildHistogramPath(values: number[], width: number, height: number): string {
+  if (values.length === 0) return '';
+  const step = width / (values.length - 1);
+  let d = `M 0 ${height}`;
+  for (let i = 0; i < values.length; i += 1) {
+    const x = i * step;
+    const y = height - values[i] * (height - 4);
+    d += ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
+  }
+  d += ` L ${width} ${height} Z`;
+  return d;
 }
 
 export default function Home() {
-  const [image, setImage] = useState<LoadedImage | null>(null);
-  const [tab, setTab] = useState<FilterTab>('popular');
-  const [adjustments, setAdjustments] = useState<AdjustmentState>(DEFAULT_ADJUSTMENTS);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [compare, setCompare] = useState(false);
-  const [split, setSplit] = useState(18);
+  const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [activePhotoId, setActivePhotoId] = useState<string>('');
+  const [customPresets, setCustomPresets] = useState<LutPreset[]>([]);
+  const [category, setCategory] = useState<PresetCategory>('featured');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(BUILTIN_PRESETS[0].id);
+  const [adjustments, setAdjustments] = useState<ShaderAdjustments>({
+    ...DEFAULT_SHADER_ADJUSTMENTS,
+    lutIntensity: BUILTIN_PRESETS[0].defaultIntensity,
+    grain: BUILTIN_PRESETS[0].recipe?.defaultGrain ?? 0,
+    halation: BUILTIN_PRESETS[0].recipe?.defaultHalation ?? 0,
+    vignette: BUILTIN_PRESETS[0].recipe?.defaultVignette ?? 0,
+  });
+
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('color');
+  const [splitMode, setSplitMode] = useState(false);
+  const [splitPos, setSplitPos] = useState(50);
   const [draggingSplit, setDraggingSplit] = useState(false);
-  const [imageFrame, setImageFrame] = useState({ left: 0, width: 0, stageWidth: 0 });
-  const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const originalRef = useRef<HTMLCanvasElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
-  const selected = FILTERS.find((filter) => filter.id === adjustments.filterId) || FILTERS[0];
-  const visibleFilters = useMemo(() => tab === 'popular' ? POPULAR_FILTERS : FILTERS.filter((filter) => filter.category === tab), [tab]);
-  const tabLabel = FILTER_TAB_LABELS[tab];
+  const [peekOriginal, setPeekOriginal] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
 
-  const imageRef = useRef<LoadedImage | null>(image);
-  const selectedRef = useRef<FilterPreset>(selected);
-  const adjustmentsRef = useRef<AdjustmentState>(adjustments);
-  const pendingPreviewRef = useRef<PreviewRequest | null>(null);
-  const previewFrameRef = useRef<number | null>(null);
-  const finalPreviewTimerRef = useRef<number | null>(null);
-  const renderVersionRef = useRef(0);
-  const imageIdRef = useRef(0);
-  const thumbnailCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
-  const thumbnailQueueRef = useRef<ThumbnailJob[]>([]);
-  const thumbnailJobsRef = useRef<Map<string, ThumbnailJob>>(new Map());
-  const thumbnailIdleRef = useRef<number | null>(null);
-  const thumbnailGenerationRef = useRef(0);
-  const scheduleLatestPreviewRef = useRef<(interactive?: boolean) => void>(() => undefined);
-  const scheduleThumbnailWorkRef = useRef<() => void>(() => undefined);
+  const [frameStyle, setFrameStyle] = useState<FrameStyle>('none');
+  const [dateStamp, setDateStamp] = useState(false);
+  const [dateText, setDateText] = useState(() => formatQuartzDate());
+  const [captionText, setCaptionText] = useState('');
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('image/jpeg');
 
-  const queuePreviewRender = useCallback((request: PreviewRequest) => {
-    // Invalidate the active job immediately so a newer click/slider event can
-    // stop the current chunk before the next animation frame.
-    renderVersionRef.current += 1;
-    pendingPreviewRef.current = request;
-    if (previewFrameRef.current !== null) return;
-    previewFrameRef.current = window.requestAnimationFrame(() => {
-      previewFrameRef.current = null;
-      const next = pendingPreviewRef.current;
-      pendingPreviewRef.current = null;
-      const canvas = canvasRef.current;
-      if (!next || !canvas) return;
-      const version = renderVersionRef.current;
-      try {
-        void renderFilteredAsync(
-          next.image.preview.source,
-          next.image.preview.width,
-          next.image.preview.height,
-          canvas,
-          next.preset,
-          next.adjustments,
-          next.maxEdge,
-          {
-            bloomMaxEdge: next.bloomMaxEdge,
-            yieldEveryRows: 12,
-            shouldCancel: () => version !== renderVersionRef.current,
-          },
-        ).catch(() => {
-          if (version === renderVersionRef.current) setNotice('預覽渲染失敗，請再試一次。');
-        });
-      } catch {
-        if (version === renderVersionRef.current) setNotice('預覽渲染失敗，請再試一次。');
-      }
-    });
+  const [histogram, setHistogram] = useState<HistogramData>({ r: [], g: [], b: [], luma: [] });
+  const [toast, setToast] = useState('');
+  const [busyText, setBusyText] = useState('');
+  const [gpuActive, setGpuActive] = useState(true);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cubeInputRef = useRef<HTMLInputElement>(null);
+  const displayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const originalCanvasRef = useRef<HTMLCanvasElement>(null);
+  const stageWrapperRef = useRef<HTMLDivElement>(null);
+
+  const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const glRendererRef = useRef<WebGLLutRenderer | null>(null);
+  const thumbRendererRef = useRef<WebGLLutRenderer | null>(null);
+  const thumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const toastTimerRef = useRef<number | null>(null);
+  const nextIdRef = useRef(1);
+
+  const allPresets = useMemo(() => [...BUILTIN_PRESETS, ...customPresets], [customPresets]);
+  const selectedPreset = useMemo(
+    () => allPresets.find((p) => p.id === selectedPresetId) ?? BUILTIN_PRESETS[0],
+    [allPresets, selectedPresetId],
+  );
+  const visiblePresets = useMemo(() => {
+    if (category === 'featured') return BUILTIN_PRESETS.filter((p) => p.featured);
+    if (category === 'custom') return customPresets;
+    return BUILTIN_PRESETS.filter((p) => p.category === category);
+  }, [category, customPresets]);
+
+  const activePhoto = useMemo(
+    () => photos.find((p) => p.id === activePhotoId) ?? photos[0] ?? null,
+    [photos, activePhotoId],
+  );
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 3200);
   }, []);
 
-  const scheduleLatestPreview = useCallback((interactive = false) => {
-    const activeImage = imageRef.current;
-    const activePreset = selectedRef.current;
-    if (!activeImage) return;
-    if (finalPreviewTimerRef.current !== null) {
-      window.clearTimeout(finalPreviewTimerRef.current);
-      finalPreviewTimerRef.current = null;
-    }
-    queuePreviewRender({
-      image: activeImage,
-      preset: activePreset,
-      adjustments: adjustmentsRef.current,
-      maxEdge: interactive ? PREVIEW_INTERACTIVE_EDGE : PREVIEW_FINAL_EDGE,
-      bloomMaxEdge: interactive ? INTERACTIVE_BLOOM_EDGE : PREVIEW_BLOOM_EDGE,
+  // Initialize shared WebGL renderers once on mount
+  useEffect(() => {
+    const mainGlCanvas = document.createElement('canvas');
+    glCanvasRef.current = mainGlCanvas;
+    const mainRenderer = new WebGLLutRenderer(mainGlCanvas);
+    glRendererRef.current = mainRenderer;
+
+    const thumbGlCanvas = document.createElement('canvas');
+    thumbRendererRef.current = new WebGLLutRenderer(thumbGlCanvas);
+
+    const raf = window.requestAnimationFrame(() => {
+      setGpuActive(mainRenderer.isWebGLReady());
     });
-    if (interactive) {
-      finalPreviewTimerRef.current = window.setTimeout(() => {
-        finalPreviewTimerRef.current = null;
-        scheduleLatestPreviewRef.current(false);
-      }, FINAL_RENDER_DELAY);
-    }
-  }, [queuePreviewRender]);
 
-  const resetThumbnailCache = useCallback(() => {
-    thumbnailGenerationRef.current += 1;
-    thumbnailCacheRef.current.clear();
-    thumbnailQueueRef.current = [];
-    thumbnailJobsRef.current.clear();
-    if (thumbnailIdleRef.current !== null) {
-      const idleWindow = window as Window & { cancelIdleCallback?: (handle: number) => void };
-      if (idleWindow.cancelIdleCallback) idleWindow.cancelIdleCallback(thumbnailIdleRef.current);
-      else window.clearTimeout(thumbnailIdleRef.current);
-      thumbnailIdleRef.current = null;
-    }
-  }, []);
-
-  const scheduleThumbnailWork = useCallback(() => {
-    if (thumbnailIdleRef.current !== null || thumbnailQueueRef.current.length === 0) return;
-    const run = () => {
-      thumbnailIdleRef.current = null;
-      const job = thumbnailQueueRef.current.shift();
-      if (!job) return;
-      thumbnailJobsRef.current.delete(job.key);
-      if (job.generation !== thumbnailGenerationRef.current || !job.canvas.isConnected) {
-        scheduleThumbnailWorkRef.current();
-        return;
-      }
-      const cached = thumbnailCacheRef.current.get(job.key);
-      if (cached) {
-        copyThumbnail(cached, job.canvas);
-      } else {
-        const rendered = document.createElement('canvas');
-        try {
-          renderFiltered(job.image.thumbnail.source, job.image.thumbnail.width, job.image.thumbnail.height, rendered, job.filter, { ...DEFAULT_ADJUSTMENTS, filterId: job.filter.id, intensity: job.filter.defaultIntensity }, 260);
-          thumbnailCacheRef.current.set(job.key, rendered);
-          if (job.canvas.isConnected) copyThumbnail(rendered, job.canvas);
-        } catch {
-          // A missing thumbnail must not interrupt the main preview.
-        }
-      }
-      scheduleThumbnailWorkRef.current();
+    return () => {
+      window.cancelAnimationFrame(raf);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-    const idleWindow = window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number };
-    thumbnailIdleRef.current = idleWindow.requestIdleCallback ? idleWindow.requestIdleCallback(run, { timeout: 250 }) : window.setTimeout(run, 16);
   }, []);
 
-  const requestThumbnail = useCallback((filter: FilterPreset, nextImage: LoadedImage, canvas: HTMLCanvasElement | null) => {
-    if (!canvas) return;
-    const key = `${nextImage.id}:${filter.id}:${filter.defaultIntensity}`;
-    const cached = thumbnailCacheRef.current.get(key);
-    if (cached) {
-      copyThumbnail(cached, canvas);
-      return;
-    }
-    const existing = thumbnailJobsRef.current.get(key);
-    if (existing) {
-      existing.canvas = canvas;
-      return;
-    }
-    const job: ThumbnailJob = { key, image: nextImage, filter, canvas, generation: thumbnailGenerationRef.current };
-    thumbnailJobsRef.current.set(key, job);
-    thumbnailQueueRef.current.push(job);
-    scheduleThumbnailWork();
-  }, [scheduleThumbnailWork]);
-
-  useEffect(() => { selectedRef.current = selected; }, [selected]);
-  useEffect(() => { adjustmentsRef.current = adjustments; }, [adjustments]);
-  useEffect(() => { scheduleLatestPreviewRef.current = scheduleLatestPreview; }, [scheduleLatestPreview]);
-  useEffect(() => { scheduleThumbnailWorkRef.current = scheduleThumbnailWork; }, [scheduleThumbnailWork]);
-
+  // Load default sample image on startup
   useEffect(() => {
     let cancelled = false;
-    const sample = new Image();
-    sample.onload = () => {
+    const img = new Image();
+    img.onload = () => {
       if (cancelled) return;
-      resetThumbnailCache();
-      const resources = createImageResources(sample, sample.naturalWidth, sample.naturalHeight);
-      const nextImage: LoadedImage = { id: 'sample-fitness', ...resources, name: 'filterroom-sample', type: 'image/png', custom: false };
-      imageRef.current = nextImage;
-      setImage(nextImage);
+      const preview = makeScaledCanvas(img, img.naturalWidth, img.naturalHeight, PREVIEW_MAX_EDGE);
+      const thumb = makeScaledCanvas(img, img.naturalWidth, img.naturalHeight, THUMB_MAX_EDGE);
+      const sampleItem: PhotoItem = {
+        id: 'sample-default',
+        name: 'filterroom-sample',
+        original: img,
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+        preview,
+        thumb,
+        thumbUrl: thumb.toDataURL('image/jpeg', 0.8),
+        isSample: true,
+      };
+      setPhotos([sampleItem]);
+      setActivePhotoId(sampleItem.id);
     };
-    sample.onerror = () => setNotice('範例照載入失敗，請上傳自己的照片。');
-    sample.src = '/sample-fitness.png';
-    return () => { cancelled = true; };
-  }, [resetThumbnailCache]);
+    img.src = '/sample-fitness.png';
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
+  // Keyboard shortcuts: Space to peek original, R to reset
   useEffect(() => {
-    if (!image || !originalRef.current) return;
-    imageRef.current = image;
-    const canvas = originalRef.current;
-    canvas.width = image.preview.width;
-    canvas.height = image.preview.height;
-    const context = canvas.getContext('2d');
-    if (context) {
-      context.clearRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(image.preview.source, 0, 0, canvas.width, canvas.height);
-    }
-    scheduleLatestPreview(false);
-  }, [image, scheduleLatestPreview]);
-
-  useEffect(() => () => {
-    renderVersionRef.current += 1;
-    if (previewFrameRef.current !== null) window.cancelAnimationFrame(previewFrameRef.current);
-    if (finalPreviewTimerRef.current !== null) window.clearTimeout(finalPreviewTimerRef.current);
-    resetThumbnailCache();
-  }, [resetThumbnailCache]);
-
-  useLayoutEffect(() => {
-    const stage = stageRef.current;
-    const canvas = canvasRef.current;
-    if (!stage || !canvas) return;
-    const updateImageFrame = () => {
-      const stageRect = stage.getBoundingClientRect();
-      const canvasRect = canvas.getBoundingClientRect();
-      setImageFrame((previous) => {
-        const next = { left: canvasRect.left - stageRect.left, width: canvasRect.width, stageWidth: stageRect.width };
-        return previous.left === next.left && previous.width === next.width && previous.stageWidth === next.stageWidth ? previous : next;
-      });
-    };
-    updateImageFrame();
-    const observer = new ResizeObserver(updateImageFrame);
-    observer.observe(stage);
-    observer.observe(canvas);
-    return () => observer.disconnect();
-  }, [image]);
-
-  const pickFile = async (file?: File) => {
-    if (!file) return;
-    setNotice('');
-    if (!ACCEPTED.includes(file.type)) { setNotice('目前僅支援 JPEG、PNG 與 WebP。'); return; }
-    if (file.size > MAX_FILE) { setNotice('照片超過 20 MB，請選擇較小的檔案。'); return; }
-    setBusy(true);
-    try {
-      let { bitmap, width, height } = await loadImageFile(file);
-      if (width * height > MAX_PIXELS) {
-        const scale = Math.sqrt(MAX_PIXELS / (width * height));
-        const resized = document.createElement('canvas');
-        resized.width = Math.round(width * scale);
-        resized.height = Math.round(height * scale);
-        resized.getContext('2d')?.drawImage(bitmap, 0, 0, resized.width, resized.height);
-        bitmap.close();
-        bitmap = await createImageBitmap(resized);
-        width = bitmap.width;
-        height = bitmap.height;
-        setNotice('照片已等比例縮小至 2400 萬像素。');
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPeekOriginal(true);
       }
-      const previousImage = imageRef.current;
-      if (previousImage?.original.source instanceof ImageBitmap) previousImage.original.source.close();
-      resetThumbnailCache();
-      const resources = createImageResources(bitmap, width, height);
-      const nextImage: LoadedImage = { id: `upload-${++imageIdRef.current}`, ...resources, name: file.name.replace(/\.[^.]+$/, ''), type: file.type, custom: true };
-      const nextAdjustments = { ...DEFAULT_ADJUSTMENTS, filterId: selectedRef.current.id, intensity: selectedRef.current.defaultIntensity };
-      imageRef.current = nextImage;
-      adjustmentsRef.current = nextAdjustments;
-      setImage(nextImage);
-      setAdjustments(nextAdjustments);
-    } catch { setNotice('無法讀取這張照片，請確認檔案沒有損壞。'); }
-    finally { setBusy(false); }
-  };
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setPeekOriginal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
 
-  const chooseFilter = (id: string) => {
-    const nextPreset = FILTERS.find((filter) => filter.id === id) || FILTERS[0];
-    const nextAdjustments = { ...adjustmentsRef.current, filterId: nextPreset.id, intensity: nextPreset.defaultIntensity };
-    selectedRef.current = nextPreset;
-    adjustmentsRef.current = nextAdjustments;
-    setAdjustments(nextAdjustments);
-    scheduleLatestPreview(false);
-  };
-
-  const chooseTab = (nextTab: FilterTab) => {
-    const first = nextTab === 'popular' ? POPULAR_FILTERS[0] : FILTERS.find((filter) => filter.category === nextTab);
-    if (!first) return;
-    setTab(nextTab);
-    const nextAdjustments = { ...adjustmentsRef.current, filterId: first.id, intensity: first.defaultIntensity };
-    selectedRef.current = first;
-    adjustmentsRef.current = nextAdjustments;
-    setAdjustments(nextAdjustments);
-    scheduleLatestPreview(false);
-  };
-
-  const reset = () => {
-    setTab('popular');
-    setAdvancedOpen(false);
-    selectedRef.current = FILTERS[0];
-    adjustmentsRef.current = DEFAULT_ADJUSTMENTS;
-    setAdjustments(DEFAULT_ADJUSTMENTS);
-    scheduleLatestPreview(false);
-  };
-
-  const exportImage = async () => {
-    if (!image) return;
-    setBusy(true);
-    try {
-      const canvas = document.createElement('canvas');
-      renderFiltered(image.original.source, image.original.width, image.original.height, canvas, selected, adjustments, Math.max(image.original.width, image.original.height));
-      const png = image.type === 'image/png';
-      const url = URL.createObjectURL(await canvasToBlob(canvas, png ? 'image/png' : 'image/jpeg'));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `filterroom-${image.name}-${selected.name}.${png ? 'png' : 'jpg'}`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-      setNotice('已下載成品。');
-    } catch { setNotice('下載失敗，請再試一次。'); }
-    finally { setBusy(false); }
-  };
-
-  const updateSplit = (event: PointerEvent<HTMLDivElement>) => {
-    if (!draggingSplit || !canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    setSplit(Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)));
-  };
-  const updateAdjustment = (key: keyof AdjustmentState, value: number) => {
-    const nextAdjustments = { ...adjustmentsRef.current, [key]: value };
-    adjustmentsRef.current = nextAdjustments;
-    setAdjustments(nextAdjustments);
-    scheduleLatestPreview(true);
-  };
-  const onInput = (event: ChangeEvent<HTMLInputElement>) => pickFile(event.target.files?.[0]);
-  const onDrop = (event: DragEvent) => { event.preventDefault(); pickFile(event.dataTransfer.files?.[0]); };
-  const renderSlider = (slider: SliderDefinition) => <label key={slider.key} className={slider.key === 'intensity' ? 'intensity-control' : undefined}>
-    <span>{slider.label}<output>{adjustments[slider.key]}</output></span>
-    <input aria-label={slider.label} type="range" min={slider.min} max={slider.max} value={adjustments[slider.key]} onChange={(event) => updateAdjustment(slider.key, Number(event.target.value))} />
-  </label>;
-
-  return <main className="editor-app">
-    <header className="editor-topbar">
-      <a className="brand" href="#studio" aria-label="濾光室 Filterroom"><b>F</b><span>濾光室<small>FILTERROOM</small></span></a>
-      <div className="topbar-center"><span className="live-dot" />線上濾鏡工作台 <small>36 LOOKS</small></div>
-      <div className="topbar-actions"><button onClick={() => fileRef.current?.click()}>換照片</button><button className="top-download" onClick={exportImage} disabled={!image || busy}>下載成品 <span>↓</span></button></div>
-    </header>
-
-    <section id="studio" className="editor-layout">
-      <aside className="category-rail">
-        <div className="rail-label">FILTERS</div>
-        <div className="category-tabs" role="tablist" aria-label="濾鏡分類">
-          {FILTER_TABS.map((item, index) => <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? 'active' : ''} onClick={() => chooseTab(item)}>
-            <span>{item === 'popular' ? '★' : String(index).padStart(2, '0')}</span>{FILTER_TAB_LABELS[item]}
-          </button>)}
-        </div>
-        <div className="rail-footer"><span>●</span>照片只在<br />你的裝置處理</div>
-      </aside>
-
-      <section className="workspace">
-        <div className="workspace-toolbar"><div className="file-name"><span className="status-dot" />{image?.custom ? image.name : 'GPT Image 2・亞洲偶像範例照'}</div><div className="workspace-actions"><button onPointerDown={() => setCompare(true)} onPointerUp={() => setCompare(false)} onPointerLeave={() => setCompare(false)} onPointerCancel={() => setCompare(false)}>按住看原圖</button><button onClick={reset}>重設</button></div></div>
-        <div ref={stageRef} className={`canvas-stage ${!image ? 'empty' : ''}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop} onPointerMove={updateSplit} onPointerUp={() => setDraggingSplit(false)}>
-          {image ? <><canvas ref={canvasRef} className="preview-canvas" /><div className="original-layer" style={{ clipPath: compare || !imageFrame.width ? 'inset(0)' : `inset(0 ${Math.max(0, imageFrame.stageWidth - (imageFrame.left + imageFrame.width * split / 100))}px 0 0)` }}><canvas ref={originalRef} className="preview-canvas" /></div>{!compare && <button aria-label="拖曳比較原圖與濾鏡" className="split-handle" style={{ left: imageFrame.width ? `${imageFrame.left + imageFrame.width * split / 100}px` : '50%' }} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); setDraggingSplit(true); }}><span>‹ ›</span></button>}<span className="image-label original">原圖</span><span className="image-label after">{selected.name}</span></> : <button className="dropzone" onClick={() => fileRef.current?.click()}>＋<strong>放入照片</strong><small>拖放或點擊上傳 JPEG、PNG、WebP</small></button>}
-        </div>
-        {notice && <p className="notice" role="status">{notice}</p>}
-        <div className="filter-dock"><div className="dock-heading"><div><span className="eyebrow">{tabLabel}</span><strong>{tab === 'popular' ? '編輯室精選' : '熱門風格'}</strong></div><small>{visibleFilters.length.toString().padStart(2, '0')} LOOKS</small></div><div className="filter-cards">{visibleFilters.map((filter) => <FilterCard key={filter.id} filter={filter} image={image} active={selected.id === filter.id} onClick={() => chooseFilter(filter.id)} onRequestThumbnail={requestThumbnail} />)}</div></div>
-      </section>
-
-      <aside className={`adjust-panel ${advancedOpen ? 'advanced-open' : ''}`}>
-        <div className="panel-header"><span>{selected.name}</span><small>ADJUSTMENTS</small></div>
-        {renderSlider(INTENSITY_SLIDER)}
-        <button className="advanced-toggle" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((open) => !open)}>進階調整 <span>{advancedOpen ? '收合 ↑' : '展開 ↓'}</span></button>
-        {advancedOpen && <div className="advanced-controls">{ADVANCED_SLIDERS.map(renderSlider)}</div>}
-        <button className="download" onClick={exportImage} disabled={!image || busy}>{busy ? '處理中…' : '下載成品'}<span>↓</span></button>
-        <p className="format-note">JPG 92%・PNG 保留透明背景</p>
-      </aside>
-    </section>
-    <input ref={fileRef} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" onChange={onInput} />
-  </main>;
-}
-
-function FilterCard({ filter, image, active, onClick, onRequestThumbnail }: { filter: FilterPreset; image: LoadedImage | null; active: boolean; onClick: () => void; onRequestThumbnail: (filter: FilterPreset, image: LoadedImage, canvas: HTMLCanvasElement | null) => void }) {
-  const ref = useRef<HTMLCanvasElement>(null);
+  // Render active photo via WebGL GPU (60fps) + optional live frame & histogram
   useEffect(() => {
-    if (image) onRequestThumbnail(filter, image, ref.current);
-  }, [image, filter, onRequestThumbnail]);
-  return <button className={`filter-card ${active ? 'active' : ''}`} aria-label={`${filter.name} ${filter.nameEn}`} onClick={onClick}><span className="filter-thumb">{image ? <canvas ref={ref} /> : <i style={{ background: filter.accent }} />}</span><strong>{filter.name}</strong><small>{filter.nameEn}</small><em>{filter.description}</em></button>;
+    if (!activePhoto || !displayCanvasRef.current || !glRendererRef.current || !glCanvasRef.current) return;
+
+    const raf = window.requestAnimationFrame(() => {
+      const renderer = glRendererRef.current;
+      const glCanvas = glCanvasRef.current;
+      const displayCanvas = displayCanvasRef.current;
+      if (!renderer || !glCanvas || !displayCanvas) return;
+
+      const lut = getPresetLut(selectedPreset);
+      renderer.render(
+        activePhoto.preview,
+        activePhoto.preview.width,
+        activePhoto.preview.height,
+        lut,
+        selectedPreset.id,
+        adjustments,
+      );
+
+      // Update live histogram from graded image
+      setHistogram(computeHistogram(glCanvas, 48));
+
+      // Compose frame & date stamp if enabled
+      const finalPreview =
+        frameStyle !== 'none' || dateStamp
+          ? composeFramedCanvas(glCanvas, {
+              frame: frameStyle,
+              dateStamp,
+              caption: captionText || selectedPreset.nameEn,
+              dateText,
+            })
+          : glCanvas;
+
+      displayCanvas.width = finalPreview.width;
+      displayCanvas.height = finalPreview.height;
+      const dCtx = displayCanvas.getContext('2d');
+      if (dCtx) {
+        dCtx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
+        dCtx.drawImage(finalPreview, 0, 0);
+      }
+
+      // Keep original overlay canvas synced (for split-compare & peek original)
+      const origCanvas = originalCanvasRef.current;
+      if (origCanvas) {
+        const origFramed =
+          frameStyle !== 'none'
+            ? composeFramedCanvas(activePhoto.preview, {
+                frame: frameStyle,
+                dateStamp: false,
+                caption: 'ORIGINAL',
+                dateText,
+              })
+            : activePhoto.preview;
+        origCanvas.width = origFramed.width;
+        origCanvas.height = origFramed.height;
+        const oCtx = origCanvas.getContext('2d');
+        if (oCtx) {
+          oCtx.clearRect(0, 0, origCanvas.width, origCanvas.height);
+          oCtx.drawImage(origFramed, 0, 0);
+        }
+      }
+    });
+
+    return () => window.cancelAnimationFrame(raf);
+  }, [activePhoto, selectedPreset, adjustments, frameStyle, dateStamp, dateText, captionText]);
+
+  // Render live GPU thumbnails for visible presets in < 5ms
+  useEffect(() => {
+    if (!activePhoto || !thumbRendererRef.current) return;
+    const renderer = thumbRendererRef.current;
+    const thumbSrc = activePhoto.thumb;
+
+    const raf = window.requestAnimationFrame(() => {
+      for (const preset of visiblePresets) {
+        const target = thumbCanvasMapRef.current.get(preset.id);
+        if (!target) continue;
+        const lut = getPresetLut(preset);
+        renderer.render(thumbSrc, thumbSrc.width, thumbSrc.height, lut, preset.id, {
+          ...DEFAULT_SHADER_ADJUSTMENTS,
+          lutIntensity: preset.defaultIntensity,
+          grain: 0,
+          halation: (preset.recipe?.defaultHalation ?? 0) * 0.5,
+          vignette: (preset.recipe?.defaultVignette ?? 0) * 0.6,
+        });
+        target.width = thumbSrc.width;
+        target.height = thumbSrc.height;
+        const ctx = target.getContext('2d');
+        if (ctx) ctx.drawImage(renderer.getCanvas(), 0, 0);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activePhoto, visiblePresets]);
+
+  // Select a LUT preset
+  const handleSelectPreset = useCallback((preset: LutPreset) => {
+    setSelectedPresetId(preset.id);
+    setAdjustments((prev) => ({
+      ...prev,
+      lutIntensity: preset.defaultIntensity,
+      grain: preset.recipe?.defaultGrain ?? 0,
+      halation: preset.recipe?.defaultHalation ?? 0,
+      vignette: preset.recipe?.defaultVignette ?? 0,
+    }));
+  }, []);
+
+  const handleResetAdjustments = useCallback(() => {
+    setAdjustments({
+      ...DEFAULT_SHADER_ADJUSTMENTS,
+      lutIntensity: selectedPreset.defaultIntensity,
+      grain: selectedPreset.recipe?.defaultGrain ?? 0,
+      halation: selectedPreset.recipe?.defaultHalation ?? 0,
+      vignette: selectedPreset.recipe?.defaultVignette ?? 0,
+    });
+    showToast('已重設所有微調數值');
+  }, [selectedPreset, showToast]);
+
+  const handleSliderChange = (key: keyof ShaderAdjustments, value: number) => {
+    setAdjustments((prev) => ({ ...prev, [key]: value }));
+  };
+
+  // Handle uploading 1 or multiple photos + .cube files
+  const handleFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const cubeFiles = files.filter((f) => f.name.toLowerCase().endsWith('.cube'));
+    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+
+    // Import .cube LUTs
+    for (const cubeFile of cubeFiles) {
+      try {
+        const text = await cubeFile.text();
+        const fallbackTitle = cubeFile.name.replace(/\.cube$/i, '');
+        const lut = parseCubeLut(text, fallbackTitle);
+        const id = `custom-cube-${Date.now()}-${nextIdRef.current++}`;
+        const newPreset: LutPreset = {
+          id,
+          name: lut.title,
+          nameEn: `${lut.size}³ .cube`,
+          category: 'custom',
+          tag: 'CUBE',
+          description: `自訂匯入 ${lut.size}×${lut.size}×${lut.size} 3D LUT`,
+          defaultIntensity: 100,
+          customLut: lut,
+        };
+        setCustomPresets((prev) => [newPreset, ...prev]);
+        setCategory('custom');
+        setSelectedPresetId(id);
+        setAdjustments((prev) => ({ ...prev, lutIntensity: 100, grain: 0, halation: 0, vignette: 0 }));
+        showToast(`已匯入 3D LUT：${lut.title}`);
+      } catch {
+        showToast(`無法解析 ${cubeFile.name}，請確認為標準 .cube 格式`);
+      }
+    }
+
+    if (imageFiles.length === 0) return;
+
+    setBusyText(`正在載入 ${imageFiles.length} 張照片…`);
+    const loaded: PhotoItem[] = [];
+    for (const file of imageFiles) {
+      if (file.size > MAX_FILE_BYTES) {
+        showToast(`${file.name} 超過 25 MB，已略過`);
+        continue;
+      }
+      try {
+        let { bitmap, width, height } = await loadImageFile(file);
+        if (width * height > MAX_PIXELS) {
+          const scale = Math.sqrt(MAX_PIXELS / (width * height));
+          const resized = document.createElement('canvas');
+          resized.width = Math.round(width * scale);
+          resized.height = Math.round(height * scale);
+          resized.getContext('2d')?.drawImage(bitmap, 0, 0, resized.width, resized.height);
+          bitmap.close();
+          bitmap = await createImageBitmap(resized);
+          width = bitmap.width;
+          height = bitmap.height;
+        }
+        const preview = makeScaledCanvas(bitmap, width, height, PREVIEW_MAX_EDGE);
+        const thumb = makeScaledCanvas(bitmap, width, height, THUMB_MAX_EDGE);
+        loaded.push({
+          id: `photo-${Date.now()}-${nextIdRef.current++}`,
+          name: file.name.replace(/\.[^.]+$/, ''),
+          original: bitmap,
+          width,
+          height,
+          preview,
+          thumb,
+          thumbUrl: thumb.toDataURL('image/jpeg', 0.78),
+        });
+      } catch {
+        showToast(`無法讀取 ${file.name}`);
+      }
+    }
+    setBusyText('');
+
+    if (loaded.length > 0) {
+      setPhotos((prev) => {
+        // Replace sample photo when user uploads their own photos
+        const nonSample = prev.filter((p) => !p.isSample);
+        return [...nonSample, ...loaded];
+      });
+      setActivePhotoId(loaded[0].id);
+      if (loaded.length > 1) {
+        showToast(`已載入 ${loaded.length} 張照片，已啟用批次修圖模式`);
+      } else {
+        showToast(`已載入 ${loaded[0].name}`);
+      }
+    }
+  };
+
+  const handleRemovePhoto = (id: string) => {
+    setPhotos((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target?.original instanceof ImageBitmap) target.original.close();
+      const next = prev.filter((p) => p.id !== id);
+      if (activePhotoId === id && next.length > 0) {
+        setActivePhotoId(next[0].id);
+      }
+      return next;
+    });
+  };
+
+  // Render a single photo at full original resolution
+  const renderFullResolution = (photo: PhotoItem, renderer: WebGLLutRenderer, exportCanvas: HTMLCanvasElement) => {
+    const lut = getPresetLut(selectedPreset);
+    renderer.invalidateSource();
+    renderer.render(photo.original, photo.width, photo.height, lut, selectedPreset.id, adjustments);
+    if (frameStyle !== 'none' || dateStamp) {
+      return composeFramedCanvas(exportCanvas, {
+        frame: frameStyle,
+        dateStamp,
+        caption: captionText || selectedPreset.nameEn,
+        dateText,
+      });
+    }
+    return exportCanvas;
+  };
+
+  const getFileExt = () => (exportFormat === 'image/png' ? 'png' : exportFormat === 'image/webp' ? 'webp' : 'jpg');
+
+  // Export active photo
+  const handleExportSingle = async () => {
+    if (!activePhoto) return;
+    setBusyText('正在輸出高畫質成品…');
+    try {
+      const exportCanvas = document.createElement('canvas');
+      const renderer = new WebGLLutRenderer(exportCanvas);
+      const finalCanvas = renderFullResolution(activePhoto, renderer, exportCanvas);
+      const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${activePhoto.name}_${selectedPreset.id}.${getFileExt()}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast('高畫質成品已下載');
+    } catch {
+      showToast('匯出失敗，請再試一次');
+    } finally {
+      setBusyText('');
+    }
+  };
+
+  // Batch export all uploaded photos as a single ZIP
+  const handleExportBatchZip = async () => {
+    const targets = photos.filter((p) => !p.isSample);
+    const list = targets.length > 0 ? targets : photos;
+    if (list.length === 0) return;
+    if (list.length === 1) {
+      await handleExportSingle();
+      return;
+    }
+
+    const entries: ZipEntry[] = [];
+    const exportCanvas = document.createElement('canvas');
+    const renderer = new WebGLLutRenderer(exportCanvas);
+    const ext = getFileExt();
+
+    try {
+      for (let i = 0; i < list.length; i += 1) {
+        const photo = list[i];
+        setBusyText(`批次處理中 (${i + 1}/${list.length})…`);
+        // Yield a frame so UI progress updates smoothly
+        await new Promise((r) => setTimeout(r, 16));
+        const finalCanvas = renderFullResolution(photo, renderer, exportCanvas);
+        const blob = await canvasToBlob(finalCanvas, exportFormat, 0.94);
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        entries.push({
+          name: `${String(i + 1).padStart(2, '0')}_${photo.name}_${selectedPreset.id}.${ext}`,
+          data: buf,
+        });
+      }
+      setBusyText('正在打包 ZIP…');
+      const zipBlob = buildZipBlob(entries);
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `filterroom_${selectedPreset.id}_${list.length}photos.zip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast(`已打包下載 ${list.length} 張修圖成品！`);
+    } catch {
+      showToast('批次匯出失敗，請再試一次');
+    } finally {
+      setBusyText('');
+    }
+  };
+
+  // Export current look as a standard 33x33x33 .cube 3D LUT file
+  const handleExportCube = () => {
+    const lut = getPresetLut(selectedPreset);
+    const cubeStr = exportCubeLutString(lut, adjustments, `Filterroom_${selectedPreset.nameEn}`, 33);
+    const blob = new Blob([cubeStr], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Filterroom_${selectedPreset.id}.cube`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showToast('已匯出標準 33×33×33 .cube 3D LUT 檔');
+  };
+
+  // Split divider drag handlers
+  const handleSplitPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!draggingSplit || !stageWrapperRef.current) return;
+    const rect = stageWrapperRef.current.getBoundingClientRect();
+    const pct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+    setSplitPos(Math.max(2, Math.min(98, pct)));
+  };
+
+  const onDropStage = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    if (e.dataTransfer.files?.length) void handleFiles(e.dataTransfer.files);
+  };
+
+  const onPhotoInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files?.length) void handleFiles(e.target.files);
+    e.target.value = '';
+  };
+
+  const onCubeInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files?.length) void handleFiles(e.target.files);
+    e.target.value = '';
+  };
+
+  const isBatchMode = photos.length > 1;
+
+  return (
+    <div className="studio-shell">
+      {/* ==================== Top Header ==================== */}
+      <header className="studio-header">
+        <div className="brand-group">
+          <div className="brand-mark" aria-hidden="true">F</div>
+          <div className="brand-text">
+            <h1>濾光室 Filterroom</h1>
+            <span>3D LUT DARKROOM • {gpuActive ? 'WEBGL GPU' : '2D ENGINE'}</span>
+          </div>
+        </div>
+
+        <div className="header-center" role="toolbar" aria-label="預覽工具">
+          <button
+            type="button"
+            className={`tool-btn ${splitMode ? 'active' : ''}`}
+            onClick={() => setSplitMode((v) => !v)}
+            disabled={!activePhoto}
+          >
+            ◧ 分割對比
+          </button>
+          <button
+            type="button"
+            className={`tool-btn ${peekOriginal ? 'active' : ''}`}
+            onPointerDown={() => setPeekOriginal(true)}
+            onPointerUp={() => setPeekOriginal(false)}
+            onPointerLeave={() => setPeekOriginal(false)}
+            onPointerCancel={() => setPeekOriginal(false)}
+            disabled={!activePhoto}
+          >
+            ◉ 按住看原圖 (Space)
+          </button>
+          <button
+            type="button"
+            className="tool-btn"
+            onClick={handleResetAdjustments}
+            disabled={!activePhoto}
+          >
+            ↺ 重設微調
+          </button>
+        </div>
+
+        <div className="header-actions">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => cubeInputRef.current?.click()}
+            title="匯入外部 .cube 3D LUT 檔"
+          >
+            ＋ <span className="btn-label-desktop">匯入 </span>.cube
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            ↑ 上傳照片
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={isBatchMode ? handleExportBatchZip : handleExportSingle}
+            disabled={!activePhoto || !!busyText}
+          >
+            {busyText
+              ? busyText
+              : isBatchMode
+                ? `批次下載 ZIP (${photos.length})`
+                : '下載成品 ↓'}
+          </button>
+        </div>
+      </header>
+
+      {/* ==================== Main Workspace ==================== */}
+      <div className="studio-body">
+        <section className="stage-column">
+          {/* Canvas Stage */}
+          <div
+            className={`canvas-stage ${isDragOver ? 'drag-over' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragOver(true);
+            }}
+            onDragLeave={() => setIsDragOver(false)}
+            onDrop={onDropStage}
+            onPointerMove={handleSplitPointerMove}
+            onPointerUp={() => setDraggingSplit(false)}
+          >
+            {activePhoto && (
+              <>
+                <span className="stage-badge top-left">
+                  {peekOriginal ? '原圖 Original' : splitMode ? '原圖 ◄ ► 濾鏡' : activePhoto.isSample ? '範例照（可拖放自己的照片）' : activePhoto.name}
+                </span>
+                <span className="stage-badge top-right">
+                  {selectedPreset.name} · {adjustments.lutIntensity}%
+                </span>
+                <span className="stage-badge bottom-left">
+                  {activePhoto.width} × {activePhoto.height} px
+                </span>
+
+                <div ref={stageWrapperRef} className="canvas-wrapper">
+                  <canvas ref={displayCanvasRef} className="stage-canvas" />
+
+                  {/* Original layer for split-compare or peek-original */}
+                  <div
+                    className="original-overlay"
+                    style={{
+                      clipPath: peekOriginal
+                        ? 'inset(0 0 0 0)'
+                        : splitMode
+                          ? `inset(0 ${(100 - splitPos).toFixed(2)}% 0 0)`
+                          : 'inset(0 100% 0 0)',
+                    }}
+                  >
+                    <canvas ref={originalCanvasRef} />
+                  </div>
+
+                  {splitMode && !peekOriginal && (
+                    <button
+                      type="button"
+                      className="split-divider"
+                      style={{ left: `${splitPos}%` }}
+                      aria-label="拖曳調整原圖與濾鏡分割線"
+                      onPointerDown={(e) => {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        setDraggingSplit(true);
+                      }}
+                    >
+                      <span className="split-knob">‹ ›</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+
+            {isDragOver && (
+              <div className="drop-hint-overlay">
+                <strong>放開即可匯入</strong>
+                <span>支援多張照片（JPG / PNG / WebP）或 .cube 3D LUT 檔</span>
+              </div>
+            )}
+
+            {toast && (
+              <div className="stage-toast" role="status">
+                {toast}
+              </div>
+            )}
+          </div>
+
+          {/* Batch Filmstrip (shown when >= 2 photos) */}
+          {isBatchMode && (
+            <div className="batch-strip" aria-label="批次修圖膠捲列">
+              <div className="batch-meta">
+                <strong>批次模式 · {photos.length} 張</strong>
+                <span>套用同一組 LUT 與參數</span>
+              </div>
+              {photos.map((photo) => (
+                <div key={photo.id} className="batch-thumb-wrap">
+                  <button
+                    type="button"
+                    className={`batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''}`}
+                    onClick={() => setActivePhotoId(photo.id)}
+                    title={photo.name}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={photo.thumbUrl} alt={photo.name} />
+                  </button>
+                  <button
+                    type="button"
+                    className="batch-remove"
+                    aria-label={`移除 ${photo.name}`}
+                    onClick={() => handleRemovePhoto(photo.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                className="batch-add-btn"
+                title="加入更多照片"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                +
+              </button>
+            </div>
+          )}
+
+          {/* Bottom LUT Preset Dock */}
+          <div className="lut-dock">
+            <div className="category-bar">
+              <div className="category-pills" role="tablist" aria-label="3D LUT 分類">
+                {CATEGORY_LIST.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={category === cat.id}
+                    className={`cat-pill ${category === cat.id ? 'active' : ''}`}
+                    onClick={() => setCategory(cat.id)}
+                  >
+                    {cat.label}
+                    {cat.id === 'custom' && customPresets.length > 0 ? ` (${customPresets.length})` : ''}
+                  </button>
+                ))}
+              </div>
+              <span className="lut-count">{visiblePresets.length} LUTS</span>
+            </div>
+
+            <div className="lut-strip">
+              {visiblePresets.length === 0 ? (
+                <div className="lut-empty-custom">
+                  <span>尚未匯入自訂 .cube 檔 — 支援 Lightroom / DaVinci Resolve 標準 3D LUT</span>
+                  <button type="button" className="btn-secondary" onClick={() => cubeInputRef.current?.click()}>
+                    ＋ 選擇 .cube 檔案
+                  </button>
+                </div>
+              ) : (
+                visiblePresets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`lut-card ${selectedPreset.id === preset.id ? 'active' : ''}`}
+                    onClick={() => handleSelectPreset(preset)}
+                  >
+                    <div className="lut-thumb-box">
+                      <canvas
+                        ref={(el) => {
+                          if (el) thumbCanvasMapRef.current.set(preset.id, el);
+                          else thumbCanvasMapRef.current.delete(preset.id);
+                        }}
+                      />
+                      <span className="lut-tag">{preset.tag}</span>
+                    </div>
+                    <span className="lut-card-title">{preset.name}</span>
+                    <span className="lut-card-sub">{preset.nameEn}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* ==================== Right Darkroom Inspector ==================== */}
+        <aside className="inspector">
+          {/* Live RGB Histogram */}
+          <div className="histogram-box">
+            <div className="histogram-head">
+              <strong>{selectedPreset.name}</strong>
+              <span>RGB 色階分佈</span>
+            </div>
+            <svg className="histogram-svg" viewBox="0 0 240 58" preserveAspectRatio="none" aria-label="即時色階直方圖">
+              <path d={buildHistogramPath(histogram.r, 240, 58)} fill="rgba(239, 68, 68, 0.35)" />
+              <path d={buildHistogramPath(histogram.g, 240, 58)} fill="rgba(34, 197, 94, 0.32)" />
+              <path d={buildHistogramPath(histogram.b, 240, 58)} fill="rgba(59, 130, 246, 0.38)" />
+              <path d={buildHistogramPath(histogram.luma, 240, 58)} fill="rgba(243, 244, 246, 0.2)" />
+            </svg>
+          </div>
+
+          {/* Inspector Section Tabs */}
+          <div className="inspector-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === 'color'}
+              className={`insp-tab ${inspectorTab === 'color' ? 'active' : ''}`}
+              onClick={() => setInspectorTab('color')}
+            >
+              光影調色
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === 'film'}
+              className={`insp-tab ${inspectorTab === 'film' ? 'active' : ''}`}
+              onClick={() => setInspectorTab('film')}
+            >
+              底片質感
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === 'export'}
+              className={`insp-tab ${inspectorTab === 'export' ? 'active' : ''}`}
+              onClick={() => setInspectorTab('export')}
+            >
+              相框匯出
+            </button>
+          </div>
+
+          <div className="inspector-scroll">
+            {inspectorTab === 'color' && (
+              <>
+                <p className="section-desc">
+                  <strong>{selectedPreset.nameEn}</strong> — {selectedPreset.description}
+                </p>
+                <div className="slider-group">
+                  {COLOR_SLIDERS.map((s, idx) => {
+                    const val = adjustments[s.key];
+                    const isChanged = val !== s.defaultVal;
+                    return (
+                      <div key={s.key}>
+                        {idx === 1 && <div className="slider-divider" />}
+                        <label
+                          className="slider-row"
+                          onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
+                          title="雙擊快速歸零"
+                        >
+                          <div className="slider-row-head">
+                            <span>{s.label}</span>
+                            <output className={`slider-val ${isChanged ? 'changed' : ''}`}>
+                              {val > 0 && s.min < 0 ? `+${val}` : val}
+                            </output>
+                          </div>
+                          <input
+                            type="range"
+                            className="slider-input"
+                            min={s.min}
+                            max={s.max}
+                            value={val}
+                            onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
+                          />
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="slider-tip">小技巧：雙擊任一拉桿名稱可快速歸零</p>
+              </>
+            )}
+
+            {inspectorTab === 'film' && (
+              <>
+                <p className="section-desc">
+                  模擬真實底片的<strong>銀鹽顆粒</strong>、亮部暖紅<strong>光暈溢散（Halation）</strong>與鏡頭邊角暗角，全由 WebGL GPU 即時運算。
+                </p>
+                <div className="slider-group">
+                  {FILM_SLIDERS.map((s) => {
+                    const val = adjustments[s.key];
+                    return (
+                      <label
+                        key={s.key}
+                        className="slider-row"
+                        onDoubleClick={() => handleSliderChange(s.key, 0)}
+                        title="雙擊快速歸零"
+                      >
+                        <div className="slider-row-head">
+                          <span>{s.label}</span>
+                          <output className={`slider-val ${val > 0 ? 'changed' : ''}`}>{val}</output>
+                        </div>
+                        <input
+                          type="range"
+                          className="slider-input"
+                          min={s.min}
+                          max={s.max}
+                          value={val}
+                          onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {inspectorTab === 'export' && (
+              <>
+                <div className="control-block">
+                  <span className="control-label">底片相框樣式</span>
+                  <div className="frame-grid">
+                    {FRAME_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`frame-option ${frameStyle === opt.id ? 'active' : ''}`}
+                        onClick={() => setFrameStyle(opt.id)}
+                      >
+                        <strong>{opt.title}</strong>
+                        <span>{opt.sub}</span>
+                      </button>
+                    ))}
+                  </div>
+                  {frameStyle !== 'none' && (
+                    <input
+                      type="text"
+                      className="text-field"
+                      placeholder={`相框標題（預設：${selectedPreset.nameEn}）`}
+                      value={captionText}
+                      onChange={(e) => setCaptionText(e.target.value)}
+                    />
+                  )}
+                </div>
+
+                <div className="control-block">
+                  <div className="toggle-row">
+                    <div className="toggle-row-info">
+                      <strong>底片機日期印記</strong>
+                      <span>經典橘紅石英發光日期</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={dateStamp}
+                      className={`switch-btn ${dateStamp ? 'on' : ''}`}
+                      onClick={() => setDateStamp((v) => !v)}
+                    />
+                  </div>
+                  {(dateStamp || frameStyle === 'polaroid') && (
+                    <input
+                      type="text"
+                      className="text-field"
+                      value={dateText}
+                      onChange={(e) => setDateText(e.target.value)}
+                      placeholder="'26 11 29"
+                    />
+                  )}
+                </div>
+
+                <div className="control-block">
+                  <span className="control-label">輸出格式</span>
+                  <div className="format-pills">
+                    {(
+                      [
+                        ['image/jpeg', 'JPG 95%'],
+                        ['image/png', 'PNG 無損'],
+                        ['image/webp', 'WebP'],
+                      ] as const
+                    ).map(([mime, label]) => (
+                      <button
+                        key={mime}
+                        type="button"
+                        className={`format-pill ${exportFormat === mime ? 'active' : ''}`}
+                        onClick={() => setExportFormat(mime)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="export-actions">
+                  <button
+                    type="button"
+                    className="btn-primary btn-full"
+                    onClick={isBatchMode ? handleExportBatchZip : handleExportSingle}
+                    disabled={!activePhoto || !!busyText}
+                  >
+                    {busyText
+                      ? busyText
+                      : isBatchMode
+                        ? `批次打包下載 ZIP（${photos.length} 張）`
+                        : '下載高畫質成品 ↓'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-full"
+                    onClick={handleExportCube}
+                  >
+                    匯出目前調色為 .cube 3D LUT
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-full"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    ＋ 加入更多照片（批次修圖）
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="privacy-foot">
+            <span>
+              <i className="privacy-dot" />
+              100% 本機處理，照片絕不上傳
+            </span>
+            <span>無浮水印</span>
+          </div>
+        </aside>
+      </div>
+
+      {/* Hidden File Inputs */}
+      <input
+        ref={fileInputRef}
+        className="sr-only"
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        multiple
+        onChange={onPhotoInputChange}
+      />
+      <input
+        ref={cubeInputRef}
+        className="sr-only"
+        type="file"
+        accept=".cube"
+        multiple
+        onChange={onCubeInputChange}
+      />
+    </div>
+  );
 }
