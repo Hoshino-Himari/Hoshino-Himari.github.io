@@ -1748,14 +1748,27 @@ export default function Home() {
               下載此張 ↓
             </button>
           )}
+          {isBatchMode && selectedCount > 1 && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => void handleExportBatchZip()}
+              disabled={!activePhoto || !!busyText}
+              title="將已勾選照片打包成單一 ZIP 檔下載"
+            >
+              打包 ZIP ({selectedCount})
+            </button>
+          )}
           <button
             type="button"
             className="btn-primary"
             onClick={() =>
               isBatchMode
-                ? selectedCount > 0
-                  ? void handleExportBatchZip()
-                  : void handleExportSingle()
+                ? selectedCount > 1
+                  ? void handleExportBatchDirect()
+                  : selectedCount === 1
+                    ? void handleExportBatchDirect()
+                    : void handleExportSingle()
                 : void handleExportSingle()
             }
             disabled={!activePhoto || !!busyText}
@@ -1764,7 +1777,7 @@ export default function Home() {
               ? busyText
               : isBatchMode
                 ? selectedCount > 1
-                  ? `下載已選 ZIP (${selectedCount})`
+                  ? `逐張下載 (${selectedCount}) ↓`
                   : selectedCount === 1
                     ? '下載已選 (1) ↓'
                     : '下載此張 ↓'
