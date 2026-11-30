@@ -103,7 +103,7 @@ function buildCurve(points: CurvePoint[]): BuiltCurve {
   }
   const ms = new Array<number>(n).fill(0);
   ms[0] = deltas[0];
-  ms[n - 1] = deltas[n - 1];
+  ms[n - 1] = deltas[n - 2];
   for (let i = 1; i < n - 1; i += 1) {
     if (deltas[i - 1] * deltas[i] <= 0) {
       ms[i] = 0;
