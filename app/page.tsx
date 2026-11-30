@@ -26,6 +26,12 @@ import {
   type CropState,
 } from './crop-utils';
 import {
+  formatExifQuartzDate,
+  formatExifSummary,
+  parseJpegExif,
+  type PhotoExif,
+} from './exif-utils';
+import {
   DEFAULT_SHADER_ADJUSTMENTS,
   exportCubeLutString,
   LIGHT_LEAK_STYLES,
@@ -59,6 +65,7 @@ import { buildZipBlob, type ZipEntry } from './zip-utils';
 
 const MAX_FILE_BYTES = 35 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
+const MAX_HISTORY = 30;
 const PREVIEW_MAX_EDGE = 1600;
 const THUMB_MAX_EDGE = 200;
 
@@ -83,6 +90,32 @@ type PhotoItem = {
   sampleCategory?: SampleCategory;
   selected?: boolean;
   crop: CropState;
+  exif?: PhotoExif;
+};
+
+type EditSnapshot = {
+  selectedPresetId: string;
+  adjustments: ShaderAdjustments;
+  photoId: string;
+  crop: CropState;
+};
+
+type FileSystemWritableLike = {
+  write: (data: Blob) => Promise<void>;
+  close: () => Promise<void>;
+};
+
+type FileSystemFileHandleLike = {
+  createWritable: () => Promise<FileSystemWritableLike>;
+};
+
+type FileSystemDirectoryHandleLike = {
+  name: string;
+  getFileHandle: (name: string, options?: { create?: boolean }) => Promise<FileSystemFileHandleLike>;
+};
+
+type WindowWithDirPicker = Window & {
+  showDirectoryPicker?: (options?: { mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandleLike>;
 };
 
 type NumericAdjustmentKey = {
@@ -108,6 +141,24 @@ const COLOR_SLIDERS: SliderSpec[] = [
   { key: 'tint', label: '色調 Tint', min: -100, max: 100, defaultVal: 0 },
   { key: 'saturation', label: '飽和度 Saturation', min: -100, max: 100, defaultVal: 0 },
   { key: 'fade', label: '霧面淡化 Fade', min: 0, max: 100, defaultVal: 0 },
+];
+
+const DETAIL_SLIDERS: SliderSpec[] = [
+  { key: 'clarity', label: '清晰度 Clarity', min: -50, max: 100, defaultVal: 0 },
+  { key: 'sharpen', label: '銳化 Sharpen', min: 0, max: 100, defaultVal: 0 },
+];
+
+const HSL_BANDS: {
+  id: string;
+  label: string;
+  color: string;
+  hueKey: NumericAdjustmentKey;
+  satKey: NumericAdjustmentKey;
+}[] = [
+  { id: 'blue', label: '天空藍 Blue / Aqua', color: '#38bdf8', hueKey: 'hslBlueHue', satKey: 'hslBlueSat' },
+  { id: 'green', label: '草木綠 Green', color: '#4ade80', hueKey: 'hslGreenHue', satKey: 'hslGreenSat' },
+  { id: 'orange', label: '暖橘 Orange', color: '#fb923c', hueKey: 'hslOrangeHue', satKey: 'hslOrangeSat' },
+  { id: 'red', label: '紅色 Red', color: '#f87171', hueKey: 'hslRedHue', satKey: 'hslRedSat' },
 ];
 
 const FILM_SLIDERS: SliderSpec[] = [
@@ -175,10 +226,17 @@ export default function Home() {
   const [straightening, setStraightening] = useState(false);
 
   const [frameStyle, setFrameStyle] = useState<FrameStyle>('none');
+  const [showExif, setShowExif] = useState(true);
   const [dateStamp, setDateStamp] = useState(false);
   const [dateText, setDateText] = useState(() => formatQuartzDate());
+  const [dateManuallyEdited, setDateManuallyEdited] = useState(false);
   const [captionText, setCaptionText] = useState('');
   const [exportFormat, setExportFormat] = useState<ExportFormat>('image/jpeg');
+
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [hslOpen, setHslOpen] = useState(false);
+  const [canPickDirectory, setCanPickDirectory] = useState(false);
+  const [historyNav, setHistoryNav] = useState({ canUndo: false, canRedo: false });
 
   const [histogram, setHistogram] = useState<HistogramData>({ r: [], g: [], b: [], luma: [] });
   const [toast, setToast] = useState('');
@@ -211,6 +269,11 @@ export default function Home() {
   const sampleLoadingRef = useRef<Map<SampleCategory, Promise<PhotoItem | null>>>(new Map());
   const toastTimerRef = useRef<number | null>(null);
   const nextIdRef = useRef(1);
+
+  const historyRef = useRef<EditSnapshot[]>([]);
+  const historyIndexRef = useRef(-1);
+  const historyDebounceRef = useRef<number | null>(null);
+  const isRestoringHistoryRef = useRef(false);
 
   const allPresets = useMemo(() => [...BUILTIN_PRESETS, ...customPresets], [customPresets]);
   const selectedPreset = useMemo(
@@ -246,11 +309,13 @@ export default function Home() {
 
     const raf = window.requestAnimationFrame(() => {
       setGpuActive(mainRenderer.isWebGLReady());
+      setCanPickDirectory(typeof (window as WindowWithDirPicker).showDirectoryPicker === 'function');
     });
 
     return () => {
       window.cancelAnimationFrame(raf);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (historyDebounceRef.current) window.clearTimeout(historyDebounceRef.current);
     };
   }, []);
 
@@ -347,11 +412,132 @@ export default function Home() {
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Keyboard shortcuts: Space to peek original, +/-/0 for zoom
+  const isCropMode = inspectorTab === 'crop';
+  const activeCrop = activePhoto?.crop ?? DEFAULT_CROP_STATE;
+
+  const getEffectiveDateText = useCallback(
+    (photo: PhotoItem | null) => {
+      if (dateManuallyEdited) return dateText;
+      return formatExifQuartzDate(photo?.exif) ?? dateText;
+    },
+    [dateManuallyEdited, dateText],
+  );
+
+  const getEffectiveExifText = useCallback(
+    (photo: PhotoItem | null) => {
+      if (!showExif) return '';
+      if (frameStyle !== 'gallery' && frameStyle !== 'polaroid') return '';
+      return formatExifSummary(photo?.exif);
+    },
+    [showExif, frameStyle],
+  );
+
+  // Sync Undo/Redo history (debounced 280ms so continuous slider & crop drags merge into 1 step)
+  const syncHistoryNav = useCallback(() => {
+    setHistoryNav({
+      canUndo: historyIndexRef.current > 0,
+      canRedo: historyIndexRef.current >= 0 && historyIndexRef.current < historyRef.current.length - 1,
+    });
+  }, []);
+
+  const applySnapshot = useCallback(
+    (snap: EditSnapshot) => {
+      isRestoringHistoryRef.current = true;
+      setSelectedPresetId(snap.selectedPresetId);
+      setAdjustments({ ...snap.adjustments });
+      setPhotos((prev) =>
+        prev.map((p) => {
+          if (p.id !== snap.photoId) return p;
+          const updated = { ...p, crop: { ...snap.crop, rect: { ...snap.crop.rect } } };
+          if (updated.isSample && updated.sampleCategory) {
+            sampleCacheRef.current.set(updated.sampleCategory, updated);
+          }
+          return updated;
+        }),
+      );
+      window.setTimeout(() => {
+        isRestoringHistoryRef.current = false;
+      }, 360);
+    },
+    [],
+  );
+
+  const handleUndo = useCallback(() => {
+    if (historyIndexRef.current <= 0) return;
+    if (historyDebounceRef.current) {
+      window.clearTimeout(historyDebounceRef.current);
+      historyDebounceRef.current = null;
+    }
+    historyIndexRef.current -= 1;
+    applySnapshot(historyRef.current[historyIndexRef.current]);
+    syncHistoryNav();
+    showToast('已還原上一步 (Undo)', 1800);
+  }, [applySnapshot, showToast, syncHistoryNav]);
+
+  const handleRedo = useCallback(() => {
+    if (historyIndexRef.current >= historyRef.current.length - 1) return;
+    if (historyDebounceRef.current) {
+      window.clearTimeout(historyDebounceRef.current);
+      historyDebounceRef.current = null;
+    }
+    historyIndexRef.current += 1;
+    applySnapshot(historyRef.current[historyIndexRef.current]);
+    syncHistoryNav();
+    showToast('已重做 (Redo)', 1800);
+  }, [applySnapshot, showToast, syncHistoryNav]);
+
+  useEffect(() => {
+    if (!activePhoto || isRestoringHistoryRef.current) return;
+    const snap: EditSnapshot = {
+      selectedPresetId,
+      adjustments: { ...adjustments },
+      photoId: activePhoto.id,
+      crop: { ...activeCrop, rect: { ...activeCrop.rect } },
+    };
+
+    const commit = () => {
+      const list = historyRef.current;
+      const idx = historyIndexRef.current;
+      const cur = idx >= 0 ? list[idx] : null;
+      if (cur && JSON.stringify(cur) === JSON.stringify(snap)) return;
+      const trimmed = list.slice(0, idx + 1);
+      trimmed.push(snap);
+      if (trimmed.length > MAX_HISTORY) {
+        trimmed.shift();
+      }
+      historyRef.current = trimmed;
+      historyIndexRef.current = trimmed.length - 1;
+      syncHistoryNav();
+    };
+
+    if (historyRef.current.length === 0) {
+      commit();
+      return;
+    }
+
+    if (historyDebounceRef.current) window.clearTimeout(historyDebounceRef.current);
+    historyDebounceRef.current = window.setTimeout(commit, 280);
+  }, [activePhoto, activeCrop, selectedPresetId, adjustments, syncHistoryNav]);
+
+  // Keyboard shortcuts: Space to peek original, +/-/0 for zoom, Ctrl/Cmd+Z & Shift+Z/Y for Undo/Redo
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      const isMod = e.metaKey || e.ctrlKey;
+      if (isMod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         setPeekOriginal(true);
@@ -380,7 +566,7 @@ export default function Home() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, []);
+  }, [handleUndo, handleRedo]);
 
   // Lazily fetch the selected preset's real .cube LUT if not yet cached
   useEffect(() => {
@@ -406,9 +592,6 @@ export default function Home() {
       cancelled = true;
     };
   }, [visiblePresets]);
-
-  const isCropMode = inspectorTab === 'crop';
-  const activeCrop = activePhoto?.crop ?? DEFAULT_CROP_STATE;
 
   // Render active photo via WebGL GPU (60fps) + non-destructive crop/straighten + optional frame & histogram
   useEffect(() => {
@@ -452,6 +635,9 @@ export default function Home() {
       // Update live histogram from graded image
       setHistogram(computeHistogram(glCanvas, 48));
 
+      const effDate = getEffectiveDateText(activePhoto);
+      const effExif = getEffectiveExifText(activePhoto);
+
       // Compose frame & date stamp if enabled (paused during interactive crop mode)
       const finalPreview =
         !isCropMode && (frameStyle !== 'none' || dateStamp)
@@ -459,7 +645,8 @@ export default function Home() {
               frame: frameStyle,
               dateStamp,
               caption: captionText || selectedPreset.nameEn,
-              dateText,
+              dateText: effDate,
+              exifText: effExif,
             })
           : glCanvas;
 
@@ -480,7 +667,8 @@ export default function Home() {
                 frame: frameStyle,
                 dateStamp: false,
                 caption: 'ORIGINAL',
-                dateText,
+                dateText: effDate,
+                exifText: effExif,
               })
             : sourceCanvas;
         origCanvas.width = origFramed.width;
@@ -494,7 +682,19 @@ export default function Home() {
     });
 
     return () => window.cancelAnimationFrame(raf);
-  }, [activePhoto, activeCrop, isCropMode, selectedPreset, adjustments, frameStyle, dateStamp, dateText, captionText, lutCacheVersion]);
+  }, [
+    activePhoto,
+    activeCrop,
+    isCropMode,
+    selectedPreset,
+    adjustments,
+    frameStyle,
+    dateStamp,
+    captionText,
+    lutCacheVersion,
+    getEffectiveDateText,
+    getEffectiveExifText,
+  ]);
 
   // Render live GPU thumbnails for visible presets in < 5ms
   useEffect(() => {
@@ -656,7 +856,10 @@ export default function Home() {
       }
 
       try {
-        const { bitmap, width, height } = await loadImageFile(file);
+        const [{ bitmap, width, height }, exif] = await Promise.all([
+          loadImageFile(file),
+          parseJpegExif(file),
+        ]);
         const effScale = width * height > MAX_PIXELS ? Math.sqrt(MAX_PIXELS / (width * height)) : 1;
         const effW = Math.round(width * effScale);
         const effH = Math.round(height * effScale);
@@ -677,6 +880,7 @@ export default function Home() {
           thumbUrl: thumb.toDataURL('image/jpeg', 0.78),
           selected: true,
           crop: createDefaultCropState(),
+          exif,
         });
       } catch {
         decodeErrorCount += 1;
@@ -903,7 +1107,8 @@ export default function Home() {
           frame: frameStyle,
           dateStamp,
           caption: captionText || selectedPreset.nameEn,
-          dateText,
+          dateText: getEffectiveDateText(photo),
+          exifText: getEffectiveExifText(photo),
         });
       }
       return exportCanvas;
@@ -913,6 +1118,12 @@ export default function Home() {
   };
 
   const getFileExt = () => (exportFormat === 'image/png' ? 'png' : exportFormat === 'image/webp' ? 'webp' : 'jpg');
+
+  const getSelectedExportList = () => {
+    const nonSample = photos.filter((p) => !p.isSample);
+    const pool = nonSample.length > 0 ? nonSample : photos;
+    return pool.filter((p) => p.selected !== false);
+  };
 
   // Export a single photo (defaults to currently viewed photo)
   const handleExportSingle = async (targetPhoto?: PhotoItem) => {
@@ -941,9 +1152,7 @@ export default function Home() {
 
   // Batch export checked photos as a single ZIP (or direct single file if only 1 checked)
   const handleExportBatchZip = async () => {
-    const nonSample = photos.filter((p) => !p.isSample);
-    const pool = nonSample.length > 0 ? nonSample : photos;
-    const list = pool.filter((p) => p.selected !== false);
+    const list = getSelectedExportList();
     if (list.length === 0) {
       showToast('請先勾選至少一張要下載的照片');
       return;
@@ -962,8 +1171,7 @@ export default function Home() {
       const lut = await loadPresetLut(selectedPreset);
       for (let i = 0; i < list.length; i += 1) {
         const photo = list[i];
-        setBusyText(`批次處理中 (${i + 1}/${list.length})…`);
-        // Yield a frame so UI progress updates smoothly
+        setBusyText(`打包 ZIP 中 (${i + 1}/${list.length})…`);
         await new Promise((r) => setTimeout(r, 16));
         const finalCanvas = await renderFullResolution(photo, renderer, exportCanvas, lut);
         const blob = await canvasToBlob(finalCanvas, exportFormat, 0.94);
@@ -984,6 +1192,93 @@ export default function Home() {
       showToast(`已打包下載 ${list.length} 張修圖成品！`);
     } catch {
       showToast('批次匯出失敗，請再試一次', 5000);
+    } finally {
+      setBusyText('');
+    }
+  };
+
+  // Batch sequential direct download (one by one, 300ms spacing, no ZIP needed)
+  const handleExportBatchDirect = async () => {
+    const list = getSelectedExportList();
+    if (list.length === 0) {
+      showToast('請先勾選至少一張要下載的照片');
+      return;
+    }
+    if (list.length === 1) {
+      await handleExportSingle(list[0]);
+      return;
+    }
+
+    showToast('開始逐張下載…若瀏覽器跳出詢問請允許「下載多個檔案」', 5000);
+    const exportCanvas = document.createElement('canvas');
+    const renderer = new WebGLLutRenderer(exportCanvas);
+    const ext = getFileExt();
+
+    try {
+      const lut = await loadPresetLut(selectedPreset);
+      for (let i = 0; i < list.length; i += 1) {
+        const photo = list[i];
+        setBusyText(`逐張下載中 (${i + 1}/${list.length})…`);
+        const finalCanvas = await renderFullResolution(photo, renderer, exportCanvas, lut);
+        const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${photo.name}_${selectedPreset.id}.${ext}`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        if (i < list.length - 1) {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+      showToast(`已逐張下載完成 ${list.length} 張照片！`);
+    } catch {
+      showToast('逐張下載失敗，請再試一次', 5000);
+    } finally {
+      setBusyText('');
+    }
+  };
+
+  // Save checked photos directly into a user-chosen folder via File System Access API
+  const handleExportToDirectory = async () => {
+    const picker = (window as WindowWithDirPicker).showDirectoryPicker;
+    if (!picker) return;
+    const list = getSelectedExportList();
+    if (list.length === 0) {
+      showToast('請先勾選至少一張要儲存的照片');
+      return;
+    }
+
+    let dirHandle: FileSystemDirectoryHandleLike;
+    try {
+      dirHandle = await picker({ mode: 'readwrite' });
+    } catch (err) {
+      if ((err as DOMException | null)?.name === 'AbortError') return;
+      showToast('無法開啟資料夾權限', 4500);
+      return;
+    }
+
+    const exportCanvas = document.createElement('canvas');
+    const renderer = new WebGLLutRenderer(exportCanvas);
+    const ext = getFileExt();
+
+    try {
+      const lut = await loadPresetLut(selectedPreset);
+      for (let i = 0; i < list.length; i += 1) {
+        const photo = list[i];
+        setBusyText(`寫入資料夾 (${i + 1}/${list.length})…`);
+        await new Promise((r) => setTimeout(r, 16));
+        const finalCanvas = await renderFullResolution(photo, renderer, exportCanvas, lut);
+        const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
+        const filename = `${String(i + 1).padStart(2, '0')}_${photo.name}_${selectedPreset.id}.${ext}`;
+        const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+      }
+      showToast(`已儲存 ${list.length} 張照片至「${dirHandle.name}」資料夾！`, 5000);
+    } catch {
+      showToast('寫入資料夾失敗，請改用逐張下載或 ZIP', 5000);
     } finally {
       setBusyText('');
     }
@@ -1122,6 +1417,24 @@ export default function Home() {
         </div>
 
         <div className="header-center" role="toolbar" aria-label="預覽工具">
+          <button
+            type="button"
+            className="tool-btn"
+            onClick={handleUndo}
+            disabled={!historyNav.canUndo}
+            title="還原上一步 (Ctrl/Cmd + Z)"
+          >
+            ↶ 還原
+          </button>
+          <button
+            type="button"
+            className="tool-btn"
+            onClick={handleRedo}
+            disabled={!historyNav.canRedo}
+            title="重做 (Ctrl/Cmd + Shift + Z)"
+          >
+            ↷ 重做
+          </button>
           <button
             type="button"
             className={`tool-btn ${splitMode ? 'active' : ''}`}
@@ -1626,7 +1939,135 @@ export default function Home() {
                     );
                   })}
                 </div>
-                <p className="slider-tip">小技巧：雙擊任一拉桿名稱可快速歸零</p>
+
+                {/* Collapsible: Details (Clarity & Sharpen) */}
+                <div className="accordion-card">
+                  <button
+                    type="button"
+                    className="accordion-head"
+                    aria-expanded={detailOpen}
+                    onClick={() => setDetailOpen((v) => !v)}
+                  >
+                    <span className="accordion-head-left">
+                      <span>細節銳化</span>
+                      {(adjustments.clarity !== 0 || adjustments.sharpen > 0) && (
+                        <i className="accordion-dot" aria-label="已調整" />
+                      )}
+                    </span>
+                    <span className={`accordion-chevron ${detailOpen ? 'open' : ''}`} aria-hidden="true">
+                      ▾
+                    </span>
+                  </button>
+                  {detailOpen && (
+                    <div className="accordion-body">
+                      {DETAIL_SLIDERS.map((s) => {
+                        const val = adjustments[s.key];
+                        const isChanged = val !== s.defaultVal;
+                        return (
+                          <label
+                            key={s.key}
+                            className="slider-row"
+                            onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
+                            title="雙擊快速歸零"
+                          >
+                            <div className="slider-row-head">
+                              <span>{s.label}</span>
+                              <output className={`slider-val ${isChanged ? 'changed' : ''}`}>
+                                {val > 0 && s.min < 0 ? `+${val}` : val}
+                              </output>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={s.min}
+                              max={s.max}
+                              value={val}
+                              onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Collapsible: 4-Band Selective HSL */}
+                <div className="accordion-card">
+                  <button
+                    type="button"
+                    className="accordion-head"
+                    aria-expanded={hslOpen}
+                    onClick={() => setHslOpen((v) => !v)}
+                  >
+                    <span className="accordion-head-left">
+                      <span>分色微調 HSL</span>
+                      {HSL_BANDS.some(
+                        (b) => adjustments[b.hueKey] !== 0 || adjustments[b.satKey] !== 0,
+                      ) && <i className="accordion-dot" aria-label="已調整" />}
+                    </span>
+                    <span className={`accordion-chevron ${hslOpen ? 'open' : ''}`} aria-hidden="true">
+                      ▾
+                    </span>
+                  </button>
+                  {hslOpen && (
+                    <div className="accordion-body">
+                      {HSL_BANDS.map((band) => {
+                        const hueVal = adjustments[band.hueKey];
+                        const satVal = adjustments[band.satKey];
+                        return (
+                          <div key={band.id} className="hsl-band">
+                            <div className="hsl-band-title">
+                              <span className="hsl-swatch" style={{ background: band.color }} aria-hidden="true" />
+                              <span>{band.label}</span>
+                            </div>
+                            <label
+                              className="slider-row"
+                              onDoubleClick={() => handleSliderChange(band.hueKey, 0)}
+                              title="雙擊快速歸零"
+                            >
+                              <div className="slider-row-head">
+                                <span>色相 Hue</span>
+                                <output className={`slider-val ${hueVal !== 0 ? 'changed' : ''}`}>
+                                  {hueVal > 0 ? `+${hueVal}` : hueVal}
+                                </output>
+                              </div>
+                              <input
+                                type="range"
+                                className="slider-input"
+                                min={-100}
+                                max={100}
+                                value={hueVal}
+                                onChange={(e) => handleSliderChange(band.hueKey, Number(e.target.value))}
+                              />
+                            </label>
+                            <label
+                              className="slider-row"
+                              onDoubleClick={() => handleSliderChange(band.satKey, 0)}
+                              title="雙擊快速歸零"
+                            >
+                              <div className="slider-row-head">
+                                <span>飽和度 Sat</span>
+                                <output className={`slider-val ${satVal !== 0 ? 'changed' : ''}`}>
+                                  {satVal > 0 ? `+${satVal}` : satVal}
+                                </output>
+                              </div>
+                              <input
+                                type="range"
+                                className="slider-input"
+                                min={-100}
+                                max={100}
+                                value={satVal}
+                                onChange={(e) => handleSliderChange(band.satKey, Number(e.target.value))}
+                              />
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <p className="slider-tip">小技巧：雙擊任一拉桿名稱可快速歸零（分色微調會一併烘焙進 .cube）</p>
               </>
             )}
 
@@ -1903,13 +2344,40 @@ export default function Home() {
                       onChange={(e) => setCaptionText(e.target.value)}
                     />
                   )}
+                  {(frameStyle === 'gallery' || frameStyle === 'polaroid') && (
+                    <>
+                      <div className="toggle-row" style={{ marginTop: 6 }}>
+                        <div className="toggle-row-info">
+                          <strong>顯示 EXIF 拍攝資訊</strong>
+                          <span>自動讀取相機型號、焦段、光圈、快門與 ISO</span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={showExif}
+                          className={`switch-btn ${showExif ? 'on' : ''}`}
+                          onClick={() => setShowExif((v) => !v)}
+                        />
+                      </div>
+                      {showExif && (
+                        <div className="exif-preview-chip">
+                          {formatExifSummary(activePhoto?.exif) ||
+                            '目前照片無 EXIF 資訊（上傳相機 JPG 將自動讀取，批次時每張各自套用）'}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
 
                 <div className="control-block">
                   <div className="toggle-row">
                     <div className="toggle-row-info">
                       <strong>底片機日期印記</strong>
-                      <span>經典橘紅石英發光日期</span>
+                      <span>
+                        {!dateManuallyEdited && formatExifQuartzDate(activePhoto?.exif)
+                          ? '已自動套用照片 EXIF 真實拍攝日期'
+                          : '經典橘紅石英發光日期'}
+                      </span>
                     </div>
                     <button
                       type="button"
@@ -1923,8 +2391,11 @@ export default function Home() {
                     <input
                       type="text"
                       className="text-field"
-                      value={dateText}
-                      onChange={(e) => setDateText(e.target.value)}
+                      value={activePhoto ? getEffectiveDateText(activePhoto) : dateText}
+                      onChange={(e) => {
+                        setDateManuallyEdited(true);
+                        setDateText(e.target.value);
+                      }}
                       placeholder="'26 11 29"
                     />
                   )}
@@ -1953,22 +2424,56 @@ export default function Home() {
                 </div>
 
                 <div className="export-actions">
-                  <button
-                    type="button"
-                    className="btn-primary btn-full"
-                    onClick={() => (isBatchMode ? void handleExportBatchZip() : void handleExportSingle())}
-                    disabled={!activePhoto || !!busyText || (isBatchMode && selectedCount === 0)}
-                  >
-                    {busyText
-                      ? busyText
-                      : isBatchMode
-                        ? selectedCount > 1
-                          ? `批次打包下載已選 ZIP（${selectedCount} 張）`
-                          : selectedCount === 1
+                  {isBatchMode && selectedCount > 1 ? (
+                    <>
+                      <div className="export-split-row">
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          onClick={() => void handleExportBatchDirect()}
+                          disabled={!activePhoto || !!busyText}
+                          title="依序逐張下載原解析度照片（不須解壓縮）"
+                        >
+                          {busyText || `逐張下載（${selectedCount} 張）↓`}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => void handleExportBatchZip()}
+                          disabled={!activePhoto || !!busyText}
+                          title="將已勾選照片打包成單一 ZIP 檔下載"
+                        >
+                          打包 ZIP（{selectedCount} 張）
+                        </button>
+                      </div>
+                      {canPickDirectory && (
+                        <button
+                          type="button"
+                          className="btn-secondary btn-full"
+                          onClick={() => void handleExportToDirectory()}
+                          disabled={!activePhoto || !!busyText}
+                          title="直接將勾選照片寫入本機指定資料夾（免解壓縮）"
+                        >
+                          📁 存到資料夾（{selectedCount} 張）
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-primary btn-full"
+                      onClick={() => (isBatchMode ? void handleExportBatchDirect() : void handleExportSingle())}
+                      disabled={!activePhoto || !!busyText || (isBatchMode && selectedCount === 0)}
+                    >
+                      {busyText
+                        ? busyText
+                        : isBatchMode
+                          ? selectedCount === 1
                             ? '下載已勾選成品（1 張）↓'
                             : '請先勾選要下載的照片'
-                        : '下載高畫質成品 ↓'}
-                  </button>
+                          : '下載高畫質成品 ↓'}
+                    </button>
+                  )}
                   {isBatchMode && (
                     <button
                       type="button"

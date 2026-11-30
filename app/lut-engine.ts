@@ -123,6 +123,16 @@ export type ShaderAdjustments = {
   tint: number;         // -100..100
   saturation: number;   // -100..100
   fade: number;         // 0..100
+  clarity: number;      // -50..100
+  sharpen: number;      // 0..100
+  hslBlueHue: number;   // -100..100
+  hslBlueSat: number;   // -100..100
+  hslGreenHue: number;  // -100..100
+  hslGreenSat: number;  // -100..100
+  hslOrangeHue: number; // -100..100
+  hslOrangeSat: number; // -100..100
+  hslRedHue: number;    // -100..100
+  hslRedSat: number;    // -100..100
   grain: number;        // 0..100
   halation: number;     // 0..100
   vignette: number;     // 0..100
@@ -144,6 +154,16 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   tint: 0,
   saturation: 0,
   fade: 0,
+  clarity: 0,
+  sharpen: 0,
+  hslBlueHue: 0,
+  hslBlueSat: 0,
+  hslGreenHue: 0,
+  hslGreenSat: 0,
+  hslOrangeHue: 0,
+  hslOrangeSat: 0,
+  hslRedHue: 0,
+  hslRedSat: 0,
   grain: 0,
   halation: 0,
   vignette: 0,
@@ -636,6 +656,41 @@ export function applyAdjustmentsToRgb(
     r = clamp01(y + (r - y) * sat);
     g = clamp01(y + (g - y) * sat);
     b = clamp01(y + (b - y) * sat);
+  }
+
+  // Selective 4-band HSL (Red 0°, Orange 30°, Green 115°, Blue/Aqua 205°)
+  const hasHsl =
+    adj.hslRedHue !== 0 ||
+    adj.hslRedSat !== 0 ||
+    adj.hslOrangeHue !== 0 ||
+    adj.hslOrangeSat !== 0 ||
+    adj.hslGreenHue !== 0 ||
+    adj.hslGreenSat !== 0 ||
+    adj.hslBlueHue !== 0 ||
+    adj.hslBlueSat !== 0;
+  if (hasHsl) {
+    const [h0, s0, v] = rgbToHsv(r, g, b);
+    const satGate = clamp01((s0 - 0.03) / 0.14);
+    if (satGate > 0) {
+      const wR = hueWeight(h0, 0, 22) * satGate;
+      const wO = hueWeight(h0, 30, 24) * satGate;
+      const wG = hueWeight(h0, 115, 36) * satGate;
+      const wB = hueWeight(h0, 205, 36) * satGate;
+      const dh =
+        (adj.hslRedHue / 100) * 26 * wR +
+        (adj.hslOrangeHue / 100) * 26 * wO +
+        (adj.hslGreenHue / 100) * 32 * wG +
+        (adj.hslBlueHue / 100) * 32 * wB;
+      const ds =
+        1 +
+        (adj.hslRedSat / 100) * 0.75 * wR +
+        (adj.hslOrangeSat / 100) * 0.75 * wO +
+        (adj.hslGreenSat / 100) * 0.75 * wG +
+        (adj.hslBlueSat / 100) * 0.75 * wB;
+      const nextH = ((h0 + dh) % 360 + 360) % 360;
+      const nextS = clamp01(s0 * Math.max(0, ds));
+      [r, g, b] = hsvToRgb(nextH, nextS, v);
+    }
   }
 
   // Matte Fade

@@ -13,6 +13,7 @@ export type ExportFrameOptions = {
   dateStamp: boolean;
   caption?: string;
   dateText?: string;
+  exifText?: string;
 };
 
 export type HistogramData = {
@@ -51,6 +52,10 @@ uniform float uTemperature;
 uniform float uTint;
 uniform float uSaturation;
 uniform float uFade;
+uniform float uClarity;
+uniform float uSharpen;
+uniform vec4 uHslHue;
+uniform vec4 uHslSat;
 uniform float uGrain;
 uniform float uHalation;
 uniform float uVignette;
@@ -70,6 +75,18 @@ vec3 rgbToHsv(vec3 c) {
   float d = q.x - min(q.w, q.y);
   float e = 1.0e-10;
   return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+vec3 hsvToRgb(vec3 c) {
+  vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+float hueBandWeight(float hDeg, float centerDeg, float widthDeg) {
+  float diff = mod(hDeg - centerDeg + 540.0, 360.0) - 180.0;
+  float r = diff / widthDeg;
+  return exp(-0.5 * r * r);
 }
 
 vec3 sampleLut(vec3 c) {
@@ -145,6 +162,25 @@ vec3 gradeColor(vec3 col) {
     col = clamp(mix(vec3(y), col, uSaturation), 0.0, 1.0);
   }
 
+  // 6b. Selective 4-band HSL (Red 0°, Orange 30°, Green 115°, Blue/Aqua 205°)
+  float hslSum = dot(abs(uHslHue), vec4(1.0)) + dot(abs(uHslSat), vec4(1.0));
+  if (hslSum > 0.0005) {
+    vec3 hsv = rgbToHsv(col);
+    float satGate = clamp((hsv.y - 0.03) / 0.14, 0.0, 1.0);
+    if (satGate > 0.0) {
+      float hDeg = hsv.x * 360.0;
+      float wR = hueBandWeight(hDeg, 0.0, 22.0) * satGate;
+      float wO = hueBandWeight(hDeg, 30.0, 24.0) * satGate;
+      float wG = hueBandWeight(hDeg, 115.0, 36.0) * satGate;
+      float wB = hueBandWeight(hDeg, 205.0, 36.0) * satGate;
+      float dh = (uHslHue.x * 26.0 * wR + uHslHue.y * 26.0 * wO + uHslHue.z * 32.0 * wG + uHslHue.w * 32.0 * wB) / 360.0;
+      float ds = 1.0 + uHslSat.x * 0.75 * wR + uHslSat.y * 0.75 * wO + uHslSat.z * 0.75 * wG + uHslSat.w * 0.75 * wB;
+      hsv.x = fract(hsv.x + dh + 1.0);
+      hsv.y = clamp(hsv.y * max(0.0, ds), 0.0, 1.0);
+      col = clamp(hsvToRgb(hsv), 0.0, 1.0);
+    }
+  }
+
   // 7. Matte Fade
   if (uFade > 0.0001) {
     col = clamp(vec3(uFade) + col * (1.0 - uFade * 0.65), 0.0, 1.0);
@@ -156,6 +192,39 @@ vec3 gradeColor(vec3 col) {
 void main() {
   vec4 tex = texture2D(uImage, vUv);
   vec3 col = gradeColor(tex.rgb);
+
+  // 7b. Clarity (midtone local micro-contrast)
+  if (abs(uClarity) > 0.001) {
+    vec3 blurSum = vec3(0.0);
+    float cr1 = 4.5;
+    float cr2 = 10.0;
+    blurSum += texture2D(uImage, clamp(vUv + vec2( cr1,  0.0) * uTexelSize, 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(vUv + vec2(-cr1,  0.0) * uTexelSize, 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(vUv + vec2( 0.0,  cr1) * uTexelSize, 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(vUv + vec2( 0.0, -cr1) * uTexelSize, 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(vUv + vec2( cr2,  cr2) * uTexelSize, 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(vUv + vec2(-cr2,  cr2) * uTexelSize, 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(vUv + vec2( cr2, -cr2) * uTexelSize, 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(vUv + vec2(-cr2, -cr2) * uTexelSize, 0.0, 1.0)).rgb;
+    vec3 localMean = blurSum * 0.125;
+    float lDiff = getLuma(tex.rgb) - getLuma(localMean);
+    float lum = getLuma(col);
+    float midWeight = 4.0 * lum * (1.0 - lum);
+    col = clamp(col + vec3(lDiff * uClarity * 0.65 * midWeight), 0.0, 1.0);
+  }
+
+  // 7c. Sharpen (edge-preserving Unsharp Mask)
+  if (uSharpen > 0.001) {
+    float sr = 1.15;
+    vec3 nSum =
+      texture2D(uImage, clamp(vUv + vec2( sr,  0.0) * uTexelSize, 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(vUv + vec2(-sr,  0.0) * uTexelSize, 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(vUv + vec2( 0.0,  sr) * uTexelSize, 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(vUv + vec2( 0.0, -sr) * uTexelSize, 0.0, 1.0)).rgb;
+    float hp = getLuma(tex.rgb) - getLuma(nSum * 0.25);
+    float edgeMask = smoothstep(0.008, 0.045, abs(hp));
+    col = clamp(col + vec3(hp * uSharpen * 1.15 * edgeMask), 0.0, 1.0);
+  }
 
   // 8. Film Halation / Soft Highlight Glow (8-tap radial bright gather)
   if (uHalation > 0.001) {
@@ -362,7 +431,9 @@ export class WebGLLutRenderer {
     const names = [
       'uImage', 'uLut', 'uLutSize', 'uTexelSize',
       'uLutIntensity', 'uSkinProtect', 'uExposure', 'uContrast', 'uHighlights', 'uShadows',
-      'uTemperature', 'uTint', 'uSaturation', 'uFade', 'uGrain', 'uHalation', 'uVignette',
+      'uTemperature', 'uTint', 'uSaturation', 'uFade',
+      'uClarity', 'uSharpen', 'uHslHue', 'uHslSat',
+      'uGrain', 'uHalation', 'uVignette',
       'uLeakStyle', 'uLeakIntensity', 'uLeakFlip', 'uLeakSeed',
     ];
     for (const name of names) {
@@ -447,6 +518,22 @@ export class WebGLLutRenderer {
     gl.uniform1f(this.uniforms.uTint, (adj.tint / 100) * 0.12);
     gl.uniform1f(this.uniforms.uSaturation, 1 + (adj.saturation / 100) * 0.9);
     gl.uniform1f(this.uniforms.uFade, (adj.fade / 100) * 0.14);
+    gl.uniform1f(this.uniforms.uClarity, (adj.clarity ?? 0) / 100);
+    gl.uniform1f(this.uniforms.uSharpen, (adj.sharpen ?? 0) / 100);
+    gl.uniform4f(
+      this.uniforms.uHslHue,
+      (adj.hslRedHue ?? 0) / 100,
+      (adj.hslOrangeHue ?? 0) / 100,
+      (adj.hslGreenHue ?? 0) / 100,
+      (adj.hslBlueHue ?? 0) / 100,
+    );
+    gl.uniform4f(
+      this.uniforms.uHslSat,
+      (adj.hslRedSat ?? 0) / 100,
+      (adj.hslOrangeSat ?? 0) / 100,
+      (adj.hslGreenSat ?? 0) / 100,
+      (adj.hslBlueSat ?? 0) / 100,
+    );
     gl.uniform1f(this.uniforms.uGrain, adj.grain / 100);
     gl.uniform1f(this.uniforms.uHalation, adj.halation / 100);
     gl.uniform1f(this.uniforms.uVignette, adj.vignette / 100);
@@ -560,11 +647,50 @@ function renderFallback2D(
   const flipV = !!adj.lightLeakFlipV;
   const seed = adj.lightLeakSeed ?? 0.35;
 
+  const clarity = (adj.clarity ?? 0) / 100;
+  const sharpen = (adj.sharpen ?? 0) / 100;
+  const srcLuma =
+    Math.abs(clarity) > 0.001 || sharpen > 0.001 ? new Float32Array(width * height) : null;
+  if (srcLuma) {
+    for (let p = 0; p < width * height; p += 1) {
+      const i = p * 4;
+      srcLuma[p] = (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255;
+    }
+  }
+
   for (let y = 0; y < height; y += 1) {
     const v = y / Math.max(1, height - 1);
     for (let x = 0; x < width; x += 1) {
       const i = (y * width + x) * 4;
       let [r, g, b] = applyAdjustmentsToRgb(px[i] / 255, px[i + 1] / 255, px[i + 2] / 255, lut, adj);
+      if (srcLuma) {
+        const y0 = Math.max(0, y - 1);
+        const y1 = Math.min(height - 1, y + 1);
+        const x0 = Math.max(0, x - 1);
+        const x1 = Math.min(width - 1, x + 1);
+        const centerL = srcLuma[y * width + x];
+        const avg4 =
+          (srcLuma[y * width + x0] +
+            srcLuma[y * width + x1] +
+            srcLuma[y0 * width + x] +
+            srcLuma[y1 * width + x]) *
+          0.25;
+        let delta = 0;
+        if (Math.abs(clarity) > 0.001) {
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const midW = 4 * lum * (1 - lum);
+          delta += (centerL - avg4) * clarity * 0.9 * midW;
+        }
+        if (sharpen > 0.001) {
+          const hp = centerL - avg4;
+          if (Math.abs(hp) > 0.008) delta += hp * sharpen * 1.15;
+        }
+        if (delta !== 0) {
+          r = Math.max(0, Math.min(1, r + delta));
+          g = Math.max(0, Math.min(1, g + delta));
+          b = Math.max(0, Math.min(1, b + delta));
+        }
+      }
       if (hasLeak) {
         const [lr, lg, lb] = computeLightLeakCpu(x / Math.max(1, width - 1), v, leakIdx, leakInt, flipH, flipV, seed);
         r = 1 - (1 - r) * (1 - lr);
@@ -707,28 +833,46 @@ export function composeFramedCanvas(
     ctx.restore();
   }
 
-  // Frame typography captions
+  // Frame typography captions + optional EXIF metadata
   const caption = options.caption?.trim() || 'FILTERROOM';
+  const exifText = options.exifText?.trim() || '';
   if (options.frame === 'gallery') {
     const fs = Math.max(11, Math.round(shortEdge * 0.022));
+    ctx.textBaseline = 'middle';
+    const baseY = padTop + h + padBottom * 0.54;
+    if (exifText) {
+      const exifFs = Math.max(10, Math.round(shortEdge * 0.0185));
+      ctx.fillStyle = '#4a4844';
+      ctx.font = `500 ${exifFs}px ui-monospace, "SF Mono", Menlo, monospace`;
+      ctx.textAlign = 'left';
+      ctx.fillText(exifText, padSide, baseY);
+    }
     ctx.fillStyle = '#6f6c66';
     ctx.font = `500 ${fs}px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif`;
     ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(caption.toUpperCase(), padSide + w, padTop + h + padBottom * 0.54);
+    ctx.fillText(caption.toUpperCase(), padSide + w, baseY);
   } else if (options.frame === 'polaroid') {
     const fs = Math.max(14, Math.round(shortEdge * 0.034));
+    const titleY = exifText ? padTop + h + padBottom * 0.38 : padTop + h + padBottom * 0.48;
     ctx.fillStyle = '#2d2b28';
     ctx.font = `500 ${fs}px Georgia, "Playfair Display", serif`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(caption, padSide, padTop + h + padBottom * 0.48);
+    ctx.fillText(caption, padSide, titleY);
 
     const subFs = Math.max(11, Math.round(shortEdge * 0.022));
     ctx.fillStyle = '#8b867d';
     ctx.font = `400 ${subFs}px ui-monospace, Menlo, monospace`;
     ctx.textAlign = 'right';
-    ctx.fillText(options.dateText || formatQuartzDate(), padSide + w, padTop + h + padBottom * 0.48);
+    ctx.fillText(options.dateText || formatQuartzDate(), padSide + w, titleY);
+
+    if (exifText) {
+      const exifFs = Math.max(10, Math.round(shortEdge * 0.019));
+      ctx.fillStyle = '#757068';
+      ctx.font = `500 ${exifFs}px ui-monospace, "SF Mono", Menlo, monospace`;
+      ctx.textAlign = 'left';
+      ctx.fillText(exifText, padSide, padTop + h + padBottom * 0.72);
+    }
   } else if (options.frame === 'cinema') {
     const fs = Math.max(10, Math.round(shortEdge * 0.02));
     ctx.fillStyle = '#d89b48';
