@@ -517,8 +517,8 @@ input:focus-visible {
 .batch-meta {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-right: 10px;
+  gap: 5px;
+  padding-right: 12px;
   border-right: 1px solid var(--border);
   flex-shrink: 0;
 }
@@ -526,11 +526,35 @@ input:focus-visible {
 .batch-meta strong {
   font-size: 12px;
   color: var(--accent);
+  font-variant-numeric: tabular-nums;
 }
 
-.batch-meta span {
+.batch-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.batch-mini-btn {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
   font-size: 11px;
-  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.batch-mini-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.batch-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .batch-thumb-wrap {
@@ -540,17 +564,22 @@ input:focus-visible {
 
 .batch-thumb {
   display: block;
-  width: 64px;
-  height: 46px;
+  width: 68px;
+  height: 48px;
   padding: 0;
   border-radius: 6px;
   overflow: hidden;
   border: 2px solid transparent;
   background: var(--bg-elevated);
+  transition: opacity 0.15s ease, border-color 0.15s ease;
 }
 
 .batch-thumb.active {
   border-color: var(--accent);
+}
+
+.batch-thumb.unselected {
+  opacity: 0.42;
 }
 
 .batch-thumb img {
@@ -560,10 +589,41 @@ input:focus-visible {
   object-fit: cover;
 }
 
+.batch-check {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  background: rgba(16, 17, 20, 0.9);
+  color: transparent;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.batch-check:hover {
+  border-color: var(--accent);
+}
+
+.batch-check.checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #111214;
+}
+
 .batch-remove {
   position: absolute;
   top: -5px;
   right: -5px;
+  z-index: 2;
   width: 18px;
   height: 18px;
   border-radius: 50%;
