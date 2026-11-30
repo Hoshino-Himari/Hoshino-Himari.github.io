@@ -1535,20 +1535,20 @@ export default function Home() {
             <button
               type="button"
               role="tab"
-              aria-selected={inspectorTab === 'crop'}
-              className={`insp-tab ${inspectorTab === 'crop' ? 'active' : ''}`}
-              onClick={() => setInspectorTab('crop')}
-            >
-              裁切構圖
-            </button>
-            <button
-              type="button"
-              role="tab"
               aria-selected={inspectorTab === 'film'}
               className={`insp-tab ${inspectorTab === 'film' ? 'active' : ''}`}
               onClick={() => setInspectorTab('film')}
             >
               底片質感
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === 'crop'}
+              className={`insp-tab ${inspectorTab === 'crop' ? 'active' : ''}`}
+              onClick={() => setInspectorTab('crop')}
+            >
+              裁切構圖
             </button>
             <button
               type="button"
@@ -1638,7 +1638,7 @@ export default function Home() {
                   <button
                     type="button"
                     className="transform-btn"
-                    style={{ width: '100%' }}
+                    style={{ width: '100%', marginTop: 8 }}
                     onClick={handleSwapAspect}
                     disabled={!activePhoto}
                     title="互換裁切框的長寬比例（例如 4:5 ↔ 5:4、3:2 ↔ 2:3）"
