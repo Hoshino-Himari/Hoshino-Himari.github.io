@@ -362,6 +362,100 @@ input:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.canvas-stage.can-pan {
+  cursor: grab;
+}
+
+.canvas-stage.is-panning {
+  cursor: grabbing;
+}
+
+.split-side-tag {
+  position: absolute;
+  top: 50px;
+  z-index: 7;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.split-side-tag.before {
+  left: 16px;
+  background: rgba(14, 15, 18, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e4e4e7;
+}
+
+.split-side-tag.after {
+  right: 16px;
+  background: rgba(245, 166, 35, 0.2);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+}
+
+.stage-controls {
+  position: absolute;
+  bottom: 12px;
+  right: 16px;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(14, 15, 18, 0.84);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.stage-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.stage-ctrl-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.stage-ctrl-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.stage-ctrl-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.stage-ctrl-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
 .drop-hint-overlay {
   position: absolute;
   inset: 16px;

@@ -137,6 +137,9 @@ export default function Home() {
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [peekOriginal, setPeekOriginal] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [panning, setPanning] = useState(false);
 
   const [frameStyle, setFrameStyle] = useState<FrameStyle>('none');
   const [dateStamp, setDateStamp] = useState(false);
@@ -154,7 +157,9 @@ export default function Home() {
   const cubeInputRef = useRef<HTMLInputElement>(null);
   const displayCanvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const stageWrapperRef = useRef<HTMLDivElement>(null);
+  const panStartRef = useRef({ clientX: 0, clientY: 0, panX: 0, panY: 0 });
 
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const glRendererRef = useRef<WebGLLutRenderer | null>(null);
@@ -269,7 +274,37 @@ export default function Home() {
     };
   }, [loadSamplePhoto]);
 
-  // Keyboard shortcuts: Space to peek original, R to reset
+  const applyZoom = useCallback((nextZoom: number) => {
+    const clamped = Math.round(Math.max(0.5, Math.min(4, nextZoom)) * 100) / 100;
+    setZoom(clamped);
+    if (clamped <= 1) {
+      setPan({ x: 0, y: 0 });
+    }
+  }, []);
+
+  const resetZoom = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  // Mouse wheel zoom on main canvas stage
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (e: globalThis.WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      setZoom((prev) => {
+        const next = Math.round(Math.max(0.5, Math.min(4, prev * factor)) * 100) / 100;
+        if (next <= 1) setPan({ x: 0, y: 0 });
+        return next;
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // Keyboard shortcuts: Space to peek original, +/-/0 for zoom
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -277,6 +312,20 @@ export default function Home() {
       if (e.code === 'Space') {
         e.preventDefault();
         setPeekOriginal(true);
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        setZoom((prev) => Math.round(Math.min(4, prev + 0.25) * 100) / 100);
+      } else if (e.key === '-') {
+        e.preventDefault();
+        setZoom((prev) => {
+          const next = Math.round(Math.max(0.5, prev - 0.25) * 100) / 100;
+          if (next <= 1) setPan({ x: 0, y: 0 });
+          return next;
+        });
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -630,12 +679,49 @@ export default function Home() {
     showToast('已匯出標準 33×33×33 .cube 3D LUT 檔');
   };
 
-  // Split divider drag handlers
-  const handleSplitPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (!draggingSplit || !stageWrapperRef.current) return;
-    const rect = stageWrapperRef.current.getBoundingClientRect();
-    const pct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
-    setSplitPos(Math.max(2, Math.min(98, pct)));
+  // Split divider & zoom-pan pointer handlers
+  const handleStagePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (zoom <= 1 || e.button !== 0 || draggingSplit) return;
+    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider')) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    panStartRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
+    setPanning(true);
+  };
+
+  const handleStagePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (draggingSplit && stageWrapperRef.current) {
+      const rect = stageWrapperRef.current.getBoundingClientRect();
+      const pct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+      setSplitPos(Math.max(2, Math.min(98, pct)));
+      return;
+    }
+    if (panning) {
+      const dx = e.clientX - panStartRef.current.clientX;
+      const dy = e.clientY - panStartRef.current.clientY;
+      setPan({
+        x: panStartRef.current.panX + dx,
+        y: panStartRef.current.panY + dy,
+      });
+    }
+  };
+
+  const handleStagePointerUp = () => {
+    if (draggingSplit) setDraggingSplit(false);
+    if (panning) setPanning(false);
+  };
+
+  const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider')) return;
+    if (zoom > 1.05 || zoom < 0.95) {
+      resetZoom();
+    } else {
+      applyZoom(2);
+    }
   };
 
   const onDropStage = (e: DragEvent<HTMLDivElement>) => {
@@ -675,7 +761,7 @@ export default function Home() {
             onClick={() => setSplitMode((v) => !v)}
             disabled={!activePhoto}
           >
-            ◧ 分割對比
+            ◧ Before / After
           </button>
           <button
             type="button"
@@ -703,7 +789,7 @@ export default function Home() {
             type="button"
             className="btn-secondary"
             onClick={() => cubeInputRef.current?.click()}
-            title="匯入外部 .cube 3D LUT 檔"
+            title="匯入 .cube 3D LUT 檔"
           >
             ＋ <span className="btn-label-desktop">匯入 </span>.cube
           </button>
@@ -734,23 +820,27 @@ export default function Home() {
         <section className="stage-column">
           {/* Canvas Stage */}
           <div
-            className={`canvas-stage ${isDragOver ? 'drag-over' : ''}`}
+            ref={stageRef}
+            className={`canvas-stage ${isDragOver ? 'drag-over' : ''} ${zoom > 1 ? (panning ? 'is-panning' : 'can-pan') : ''}`}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragOver(true);
             }}
             onDragLeave={() => setIsDragOver(false)}
             onDrop={onDropStage}
-            onPointerMove={handleSplitPointerMove}
-            onPointerUp={() => setDraggingSplit(false)}
+            onPointerDown={handleStagePointerDown}
+            onPointerMove={handleStagePointerMove}
+            onPointerUp={handleStagePointerUp}
+            onPointerCancel={handleStagePointerUp}
+            onDoubleClick={handleStageDoubleClick}
           >
             {activePhoto && (
               <>
                 <span className="stage-badge top-left">
                   {peekOriginal
-                    ? '原圖 Original'
+                    ? 'BEFORE · 原圖'
                     : splitMode
-                      ? '原圖 ◄ ► 濾鏡'
+                      ? 'Before ◄ ► After'
                       : activePhoto.isSample
                         ? `${activePhoto.name}（可拖放自己的照片）`
                         : activePhoto.name}
@@ -762,7 +852,21 @@ export default function Home() {
                   {activePhoto.width} × {activePhoto.height} px
                 </span>
 
-                <div ref={stageWrapperRef} className="canvas-wrapper">
+                {splitMode && !peekOriginal && (
+                  <>
+                    <span className="split-side-tag before">BEFORE 原圖</span>
+                    <span className="split-side-tag after">AFTER 濾鏡</span>
+                  </>
+                )}
+
+                <div
+                  ref={stageWrapperRef}
+                  className="canvas-wrapper"
+                  style={{
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                    transition: panning || draggingSplit ? 'none' : 'transform 0.14s ease-out',
+                  }}
+                >
                   <canvas ref={displayCanvasRef} className="stage-canvas" />
 
                   {/* Original layer for split-compare or peek-original */}
@@ -784,13 +888,70 @@ export default function Home() {
                       type="button"
                       className="split-divider"
                       style={{ left: `${splitPos}%` }}
-                      aria-label="拖曳調整原圖與濾鏡分割線"
+                      aria-label="拖曳調整 Before 與 After 分割線"
                       onPointerDown={(e) => {
+                        e.stopPropagation();
                         e.currentTarget.setPointerCapture(e.pointerId);
                         setDraggingSplit(true);
                       }}
                     >
                       <span className="split-knob">‹ ›</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Floating Stage Controls: Before/After & Zoom */}
+                <div
+                  className="stage-controls"
+                  role="toolbar"
+                  aria-label="縮放與前後對比工具"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    className={`stage-ctrl-btn ${splitMode ? 'active' : ''}`}
+                    onClick={() => setSplitMode((v) => !v)}
+                    title="切換 Before / After 分割對比"
+                  >
+                    ◧ Before / After
+                  </button>
+                  <span className="stage-ctrl-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="stage-ctrl-btn"
+                    onClick={() => applyZoom(zoom - 0.25)}
+                    disabled={zoom <= 0.5}
+                    aria-label="縮小"
+                    title="縮小 (-)"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    className="stage-ctrl-btn"
+                    onClick={resetZoom}
+                    title="重設為 100% 適配 (0)"
+                  >
+                    {Math.round(zoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    className="stage-ctrl-btn"
+                    onClick={() => applyZoom(zoom + 0.25)}
+                    disabled={zoom >= 4}
+                    aria-label="放大"
+                    title="放大 (+)"
+                  >
+                    ＋
+                  </button>
+                  {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
+                    <button
+                      type="button"
+                      className="stage-ctrl-btn"
+                      onClick={resetZoom}
+                      title="恢復適配畫面"
+                    >
+                      適配
                     </button>
                   )}
                 </div>
