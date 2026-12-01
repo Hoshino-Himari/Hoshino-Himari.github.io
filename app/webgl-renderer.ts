@@ -83,6 +83,7 @@ uniform vec2 uRelightRadii;
 uniform vec4 uRelightParams;
 uniform float uRelightDepth;
 uniform float uGrain;
+uniform float uGrainSize;
 uniform float uHalation;
 uniform float uVignette;
 uniform float uLeakStyle;
@@ -140,6 +141,26 @@ float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
+}
+
+// Smooth bilinear value noise (eliminates hard square edges at high zoom)
+float smoothNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash12(i);
+  float b = hash12(i + vec2(1.0, 0.0));
+  float c = hash12(i + vec2(0.0, 1.0));
+  float d = hash12(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// 3-tap independent average approximates a Gaussian bell-curve distribution (no salt-and-pepper)
+float gaussianSmoothNoise(vec2 p) {
+  float n1 = smoothNoise(p);
+  float n2 = smoothNoise(p * 1.13 + vec2(37.2, 17.9));
+  float n3 = smoothNoise(p * 0.91 + vec2(91.7, 53.4));
+  return ((n1 + n2 + n3) / 3.0 - 0.5) * 2.45;
 }
 
 vec3 gradeColor(vec3 col) {
@@ -458,12 +479,41 @@ void main() {
     col = 1.0 - (1.0 - col) * (1.0 - leak);
   }
 
-  // 10. Organic Film Grain (strongest in midtones)
+  // 10. Real Silver-Halide Organic Film Grain (resolution-independent, dual-frequency Gaussian)
   if (uGrain > 0.001) {
     float lum = getLuma(col);
-    float midWeight = 0.35 + 0.65 * (4.0 * lum * (1.0 - lum));
-    float n = (hash12(floor(vUv / max(uTexelSize, vec2(0.0001)) * 0.75)) - 0.5) * 2.0;
-    col = clamp(col + vec3(n * uGrain * 0.095 * midWeight), 0.0, 1.0);
+    // Protect pure blacks from turning muddy grey and attenuate bright skies / highlights
+    float shadowMask = smoothstep(0.02, 0.22, lum);
+    float highlightMask = 1.0 - smoothstep(0.62, 0.96, lum) * 0.72;
+    float toneMask = shadowMask * highlightMask;
+
+    // Short-edge normalized coordinates so 2880px preview & 6000px export match identically
+    float aspect = uTexelSize.y / max(uTexelSize.x, 0.00001);
+    vec2 normUv = aspect >= 1.0
+      ? vec2(vUv.x * aspect, vUv.y)
+      : vec2(vUv.x, vUv.y / max(aspect, 0.0001));
+
+    // Grain size: 0 = ultra-fine ISO 100 (1350), 0.35 = fine 35mm (~840), 0.5 = ISO 400 (~680), 1.0 = coarse (340)
+    float density = mix(1350.0, 340.0, pow(clamp(uGrainSize, 0.0, 1.0), 0.78));
+    vec2 gp = normUv * density;
+
+    // Dual-frequency stacking: primary silver-halide crystals (68%) + fine micro-texture (32%)
+    float primary = gaussianSmoothNoise(gp);
+    float fine = gaussianSmoothNoise(gp * 2.15 + vec2(127.1, 311.7));
+    float gLuma = primary * 0.68 + fine * 0.32;
+
+    // Subtle 15% natural color silver-halide chroma variation
+    vec3 gChroma = vec3(
+      smoothNoise(gp * 0.92 + vec2(19.4, 71.2)) - 0.5,
+      smoothNoise(gp * 0.92 + vec2(63.1, 29.8)) - 0.5,
+      smoothNoise(gp * 0.92 + vec2(41.7, 94.3)) - 0.5
+    ) * 2.0;
+    vec3 grainVec = vec3(gLuma) + gChroma * 0.15;
+
+    // Soft-light / multiplicative organic emulsion modulation
+    float strength = uGrain * 0.115 * toneMask;
+    vec3 softMod = col * (1.0 + grainVec * strength * 1.45) + grainVec * strength * 0.28 * (1.0 - col);
+    col = clamp(softMod, 0.0, 1.0);
   }
 
   // 11. Optical Vignette
@@ -572,7 +622,7 @@ export class WebGLLutRenderer {
       'uTemperature', 'uTint', 'uSaturation', 'uFade',
       'uClarity', 'uSharpen', 'uHslHue', 'uHslSat',
       'uRelightEnabled', 'uRelightCenter', 'uRelightRadii', 'uRelightParams', 'uRelightDepth',
-      'uGrain', 'uHalation', 'uVignette',
+      'uGrain', 'uGrainSize', 'uHalation', 'uVignette',
       'uLeakStyle', 'uLeakIntensity', 'uLeakFlip', 'uLeakSeed',
     ];
     for (const name of names) {
@@ -688,6 +738,7 @@ export class WebGLLutRenderer {
     );
     gl.uniform1f(this.uniforms.uRelightDepth, (adj.relightDepth ?? 45) / 100);
     gl.uniform1f(this.uniforms.uGrain, adj.grain / 100);
+    gl.uniform1f(this.uniforms.uGrainSize, (adj.grainSize ?? 35) / 100);
     gl.uniform1f(this.uniforms.uHalation, adj.halation / 100);
     gl.uniform1f(this.uniforms.uVignette, adj.vignette / 100);
     const leakMeta = LIGHT_LEAK_STYLES.find((s) => s.id === adj.lightLeakStyle);
@@ -777,6 +828,49 @@ function computeLightLeakCpu(
   return [clampLeak(lr * tr * k), clampLeak(lg * tg * k), clampLeak(lb * tb * k)];
 }
 
+function fractCpu(x: number) {
+  return x - Math.floor(x);
+}
+
+function hash12Cpu(px: number, py: number) {
+  let p3x = fractCpu(px * 0.1031);
+  let p3y = fractCpu(py * 0.1031);
+  let p3z = fractCpu(px * 0.1031);
+  const d = p3x * (p3y + 33.33) + p3y * (p3z + 33.33) + p3z * (p3x + 33.33);
+  p3x += d;
+  p3y += d;
+  p3z += d;
+  return fractCpu((p3x + p3y) * p3z);
+}
+
+function smoothNoiseCpu(x: number, y: number) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hash12Cpu(ix, iy);
+  const b = hash12Cpu(ix + 1, iy);
+  const c = hash12Cpu(ix, iy + 1);
+  const d = hash12Cpu(ix + 1, iy + 1);
+  const ab = a + (b - a) * ux;
+  const cd = c + (d - c) * ux;
+  return ab + (cd - ab) * uy;
+}
+
+function gaussianSmoothNoiseCpu(x: number, y: number) {
+  const n1 = smoothNoiseCpu(x, y);
+  const n2 = smoothNoiseCpu(x * 1.13 + 37.2, y * 1.13 + 17.9);
+  const n3 = smoothNoiseCpu(x * 0.91 + 91.7, y * 0.91 + 53.4);
+  return ((n1 + n2 + n3) / 3 - 0.5) * 2.45;
+}
+
+function smoothstepCpu(edge0: number, edge1: number, x: number) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 function renderFallback2D(
   canvas: HTMLCanvasElement,
   source: CanvasImageSource,
@@ -799,6 +893,12 @@ function renderFallback2D(
   const flipH = !!adj.lightLeakFlipH;
   const flipV = !!adj.lightLeakFlipV;
   const seed = adj.lightLeakSeed ?? 0.35;
+
+  const grainAmt = (adj.grain ?? 0) / 100;
+  const hasGrain = grainAmt > 0.001;
+  const grainSizeNorm = Math.max(0, Math.min(1, (adj.grainSize ?? 35) / 100));
+  const grainDensity = 1350 + (340 - 1350) * Math.pow(grainSizeNorm, 0.78);
+  const grainAspect = width / Math.max(1, height);
 
   const clarity = (adj.clarity ?? 0) / 100;
   const sharpen = (adj.sharpen ?? 0) / 100;
@@ -952,6 +1052,29 @@ function renderFallback2D(
         r = 1 - (1 - r) * (1 - lr);
         g = 1 - (1 - g) * (1 - lg);
         b = 1 - (1 - b) * (1 - lb);
+      }
+      if (hasGrain) {
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const shadowMask = smoothstepCpu(0.02, 0.22, lum);
+        const highlightMask = 1 - smoothstepCpu(0.62, 0.96, lum) * 0.72;
+        const toneMask = shadowMask * highlightMask;
+        const nu = grainAspect >= 1 ? u * grainAspect : u;
+        const nv = grainAspect >= 1 ? v : v / Math.max(grainAspect, 0.0001);
+        const gx = nu * grainDensity;
+        const gy = nv * grainDensity;
+        const primary = gaussianSmoothNoiseCpu(gx, gy);
+        const fine = gaussianSmoothNoiseCpu(gx * 2.15 + 127.1, gy * 2.15 + 311.7);
+        const gLuma = primary * 0.68 + fine * 0.32;
+        const cr = (smoothNoiseCpu(gx * 0.92 + 19.4, gy * 0.92 + 71.2) - 0.5) * 2;
+        const cg = (smoothNoiseCpu(gx * 0.92 + 63.1, gy * 0.92 + 29.8) - 0.5) * 2;
+        const cb = (smoothNoiseCpu(gx * 0.92 + 41.7, gy * 0.92 + 94.3) - 0.5) * 2;
+        const gr = gLuma + cr * 0.15;
+        const gg = gLuma + cg * 0.15;
+        const gb = gLuma + cb * 0.15;
+        const strength = grainAmt * 0.115 * toneMask;
+        r = Math.max(0, Math.min(1, r * (1 + gr * strength * 1.45) + gr * strength * 0.28 * (1 - r)));
+        g = Math.max(0, Math.min(1, g * (1 + gg * strength * 1.45) + gg * strength * 0.28 * (1 - g)));
+        b = Math.max(0, Math.min(1, b * (1 + gb * strength * 1.45) + gb * strength * 0.28 * (1 - b)));
       }
       px[i] = Math.round(r * 255);
       px[i + 1] = Math.round(g * 255);
