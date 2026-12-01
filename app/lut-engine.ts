@@ -140,6 +140,7 @@ export type ShaderAdjustments = {
   relightX: number;         // 0..1
   relightY: number;         // 0..1
   relightSubject: number;   // -50..100
+  relightDepth: number;     // 0..100 (3D softbox sculpting & micro-contrast)
   relightBg: number;        // -60..30
   relightWarmth: number;    // 0..10 (%)
   relightSize: number;      // 15..100
@@ -181,6 +182,7 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   relightX: 0.5,
   relightY: 0.5,
   relightSubject: 35,
+  relightDepth: 45,
   relightBg: -15,
   relightWarmth: 2,
   relightSize: 48,
