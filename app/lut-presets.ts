@@ -7,6 +7,7 @@ import {
 } from './lut-engine';
 
 export type PresetCategory =
+  | 'favorites'
   | 'featured'
   | 'film'
   | 'cinema'
@@ -18,6 +19,7 @@ export type PresetCategory =
   | 'custom';
 
 export const CATEGORY_LIST: { id: PresetCategory; label: string }[] = [
+  { id: 'favorites', label: '★ 收藏' },
   { id: 'featured', label: '精選' },
   { id: 'film', label: '底片模擬' },
   { id: 'cinema', label: '電影調色' },
@@ -29,7 +31,7 @@ export const CATEGORY_LIST: { id: PresetCategory; label: string }[] = [
   { id: 'custom', label: '自訂 .cube' },
 ];
 
-export type SampleCategory = Exclude<PresetCategory, 'featured' | 'custom'>;
+export type SampleCategory = Exclude<PresetCategory, 'featured' | 'favorites' | 'custom'>;
 
 export const CATEGORY_SAMPLES: Record<SampleCategory, { src: string; label: string }> = {
   film: { src: '/samples/film.jpg', label: '底片街景範例' },
@@ -50,7 +52,7 @@ export type LutPreset = {
   id: string;
   name: string;
   nameEn: string;
-  category: Exclude<PresetCategory, 'featured'>;
+  category: Exclude<PresetCategory, 'featured' | 'favorites'>;
   featured?: boolean;
   tag: string;
   description: string;

@@ -63,6 +63,7 @@ import {
   type FrameStyle,
   type HistogramData,
 } from './webgl-renderer';
+import { useHorizontalScroll } from './use-horizontal-scroll';
 import { buildZipBlob, type ZipEntry } from './zip-utils';
 
 const MAX_FILE_BYTES = 35 * 1024 * 1024;
@@ -71,6 +72,20 @@ const MAX_HISTORY = 30;
 const PREVIEW_MAX_EDGE = 2880;
 const BATCH_LIGHT_PREVIEW_EDGE = 1280;
 const THUMB_MAX_EDGE = 220;
+const FAVORITES_STORAGE_KEY = 'filterroom_favorite_luts_v1';
+
+const SHORTCUT_ITEMS: { keys: string[]; desc: string }[] = [
+  { keys: ['←', '→'], desc: '切換上一張 / 下一張照片' },
+  { keys: ['P'], desc: '勾選 / 取消勾選目前照片（挑片）' },
+  { keys: ['[', ']'], desc: '切換上一個 / 下一個濾鏡' },
+  { keys: ['C'], desc: '開啟 / 關閉 Before / After 分割對比' },
+  { keys: ['Space'], desc: '按住暫時檢視原圖' },
+  { keys: ['Ctrl / ⌘', 'Z'], desc: '還原上一步 (Undo)' },
+  { keys: ['Ctrl / ⌘', 'Shift', 'Z'], desc: '重做 (Redo)' },
+  { keys: ['+', '-', '0'], desc: '放大 / 縮小 / 恢復 100% 適配' },
+  { keys: ['Ctrl / ⌘', 'V'], desc: '直接貼上剪貼簿圖片載入修圖' },
+  { keys: ['?'], desc: '顯示 / 關閉快捷鍵說明' },
+];
 
 const SUPPORTED_IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 
@@ -295,6 +310,9 @@ export default function Home() {
   const [draggingRelight, setDraggingRelight] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [hslOpen, setHslOpen] = useState(false);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+  const [lutGridOpen, setLutGridOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [canPickDirectory, setCanPickDirectory] = useState(false);
   const [historyNav, setHistoryNav] = useState({ canUndo: false, canRedo: false });
 
@@ -327,9 +345,11 @@ export default function Home() {
   const glRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const gridThumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const sampleCacheRef = useRef<Map<SampleCategory, PhotoItem>>(new Map());
   const sampleLoadingRef = useRef<Map<SampleCategory, Promise<PhotoItem | null>>>(new Map());
   const activeHighResRef = useRef<{ photoId: string; canvas: HTMLCanvasElement } | null>(null);
+  const handleFilesRef = useRef<(fileList: FileList | File[]) => Promise<void>>(async () => {});
   const toastTimerRef = useRef<number | null>(null);
   const nextIdRef = useRef(1);
 
@@ -352,10 +372,19 @@ export default function Home() {
     [allPresets, selectedPresetId],
   );
   const visiblePresets = useMemo(() => {
+    if (category === 'favorites') return allPresets.filter((p) => favoriteIds.includes(p.id));
     if (category === 'featured') return BUILTIN_PRESETS.filter((p) => p.featured);
     if (category === 'custom') return customPresets;
     return BUILTIN_PRESETS.filter((p) => p.category === category);
-  }, [category, customPresets]);
+  }, [category, customPresets, allPresets, favoriteIds]);
+
+  const batchStripRef = useRef<HTMLDivElement>(null);
+  const categoryPillsRef = useRef<HTMLDivElement>(null);
+  const lutStripRef = useRef<HTMLDivElement>(null);
+
+  const batchScroll = useHorizontalScroll(batchStripRef, `${photos.length}-${filterSelectedOnly}`);
+  const categoryScroll = useHorizontalScroll(categoryPillsRef, `${customPresets.length}-${favoriteIds.length}`);
+  const lutScroll = useHorizontalScroll(lutStripRef, `${category}-${visiblePresets.length}`);
 
   const updateActivePhoto = useCallback(
     (updater: (photo: PhotoItem) => PhotoItem) => {
@@ -381,7 +410,23 @@ export default function Home() {
     toastTimerRef.current = window.setTimeout(() => setToast(''), durationMs);
   }, []);
 
-  // Initialize shared WebGL renderers once on mount
+  const toggleFavoritePreset = useCallback(
+    (presetId: string) => {
+      setFavoriteIds((prev) => {
+        const exists = prev.includes(presetId);
+        const next = exists ? prev.filter((id) => id !== presetId) : [presetId, ...prev];
+        try {
+          window.localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  // Initialize shared WebGL renderers & load saved favorites once on mount
   useEffect(() => {
     const mainGlCanvas = document.createElement('canvas');
     glCanvasRef.current = mainGlCanvas;
@@ -398,6 +443,17 @@ export default function Home() {
       const dpr = window.devicePixelRatio || 1;
       const targetEdge = Math.min(dpr >= 1.5 ? 3200 : PREVIEW_MAX_EDGE, maxTex);
       setPreviewMaxEdge(Math.max(1600, targetEdge));
+      try {
+        const raw = window.localStorage.getItem(FAVORITES_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            setFavoriteIds(parsed.filter((x): x is string => typeof x === 'string'));
+          }
+        }
+      } catch {
+        // Ignore malformed localStorage
+      }
     });
 
     return () => {
@@ -406,6 +462,22 @@ export default function Home() {
       if (historyDebounceRef.current) window.clearTimeout(historyDebounceRef.current);
     };
   }, []);
+
+  // Auto-scroll active photo thumbnail into view when switching photos
+  useEffect(() => {
+    const container = batchStripRef.current;
+    if (!container || !activePhotoId) return;
+    const activeEl = container.querySelector('.batch-thumb.active') as HTMLElement | null;
+    activeEl?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+  }, [activePhotoId]);
+
+  // Auto-scroll active LUT card into view when switching presets
+  useEffect(() => {
+    const container = lutStripRef.current;
+    if (!container || !selectedPresetId) return;
+    const activeEl = container.querySelector('.lut-card.active') as HTMLElement | null;
+    activeEl?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+  }, [selectedPresetId, category]);
 
   const loadSamplePhoto = useCallback((sampleCat: SampleCategory): Promise<PhotoItem | null> => {
     const cached = sampleCacheRef.current.get(sampleCat);
@@ -643,54 +715,36 @@ export default function Home() {
     };
   }, [activePhoto, activeCrop, selectedPresetId, adjustments, pushPhotoSnapshot]);
 
-  // Keyboard shortcuts: Space to peek original, +/-/0 for zoom, Ctrl/Cmd+Z & Shift+Z/Y for Undo/Redo
+  // Global clipboard paste (Ctrl/Cmd + V) to load copied images / screenshots directly
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onPaste = (e: ClipboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-
-      const isMod = e.metaKey || e.ctrlKey;
-      if (isMod && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-        return;
+      const items = e.clipboardData?.items;
+      if (!items || items.length === 0) return;
+      const pastedImages: File[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) {
+            const ext = f.type.includes('png') ? 'png' : f.type.includes('webp') ? 'webp' : 'jpg';
+            const named =
+              f.name && f.name !== 'image.png'
+                ? f
+                : new File([f], `clipboard_${Date.now()}_${i + 1}.${ext}`, { type: f.type });
+            pastedImages.push(named);
+          }
+        }
       }
-      if (isMod && e.key.toLowerCase() === 'y') {
+      if (pastedImages.length > 0) {
         e.preventDefault();
-        handleRedo();
-        return;
-      }
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        setPeekOriginal(true);
-      } else if (e.key === '+' || e.key === '=') {
-        e.preventDefault();
-        setZoom((prev) => Math.round(Math.min(4, prev + 0.25) * 100) / 100);
-      } else if (e.key === '-') {
-        e.preventDefault();
-        setZoom((prev) => {
-          const next = Math.round(Math.max(0.5, prev - 0.25) * 100) / 100;
-          if (next <= 1) setPan({ x: 0, y: 0 });
-          return next;
-        });
-      } else if (e.key === '0') {
-        e.preventDefault();
-        setZoom(1);
-        setPan({ x: 0, y: 0 });
+        void handleFilesRef.current(pastedImages);
       }
     };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') setPeekOriginal(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [handleUndo, handleRedo]);
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, []);
 
   // Lazily fetch the selected preset's real .cube LUT if not yet cached
   useEffect(() => {
@@ -870,15 +924,16 @@ export default function Home() {
     getEffectiveExifText,
   ]);
 
-  // Render live GPU thumbnails for visible presets in < 5ms
+  // Render live GPU thumbnails for visible presets in < 5ms (both strip & grid modal)
   useEffect(() => {
     if (!activePhoto || !thumbRendererRef.current) return;
     const renderer = thumbRendererRef.current;
 
     const raf = window.requestAnimationFrame(() => {
       for (const preset of visiblePresets) {
-        const target = thumbCanvasMapRef.current.get(preset.id);
-        if (!target) continue;
+        const stripTarget = thumbCanvasMapRef.current.get(preset.id);
+        const gridTarget = lutGridOpen ? gridThumbCanvasMapRef.current.get(preset.id) : undefined;
+        if (!stripTarget && !gridTarget) continue;
         const sampleCat = getSampleCategoryForPreset(preset);
         const thumbSrc = activePhoto.isSample
           ? (sampleCacheRef.current.get(sampleCat)?.thumb ?? activePhoto.thumb)
@@ -893,14 +948,23 @@ export default function Home() {
           halation: (preset.defaultHalation ?? preset.recipe?.defaultHalation ?? 0) * 0.5,
           vignette: (preset.defaultVignette ?? preset.recipe?.defaultVignette ?? 0) * 0.6,
         });
-        target.width = thumbSrc.width;
-        target.height = thumbSrc.height;
-        const ctx = target.getContext('2d');
-        if (ctx) ctx.drawImage(renderer.getCanvas(), 0, 0);
+        const rendered = renderer.getCanvas();
+        if (stripTarget) {
+          stripTarget.width = thumbSrc.width;
+          stripTarget.height = thumbSrc.height;
+          const ctx = stripTarget.getContext('2d');
+          if (ctx) ctx.drawImage(rendered, 0, 0);
+        }
+        if (gridTarget) {
+          gridTarget.width = thumbSrc.width;
+          gridTarget.height = thumbSrc.height;
+          const gCtx = gridTarget.getContext('2d');
+          if (gCtx) gCtx.drawImage(rendered, 0, 0);
+        }
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activePhoto, visiblePresets, sampleCacheVersion, lutCacheVersion]);
+  }, [activePhoto, visiblePresets, sampleCacheVersion, lutCacheVersion, lutGridOpen]);
 
   // Select a LUT preset for the currently active photo only (switches matching category sample in sample mode)
   const handleSelectPreset = useCallback(
@@ -1181,11 +1245,131 @@ export default function Home() {
     showToast(`已清空全部 ${userCount} 張照片`);
   };
 
-  const handleTogglePhotoSelect = (id: string) => {
+  const handleTogglePhotoSelect = useCallback((id: string) => {
     setPhotos((prev) =>
       prev.map((p) => (p.id === id ? { ...p, selected: p.selected === false } : p)),
     );
-  };
+  }, []);
+
+  useEffect(() => {
+    handleFilesRef.current = handleFiles;
+  });
+
+  // Keyboard shortcuts: ←/→ photos, P pick, [/] LUT, C split compare, Space peek, Undo/Redo, +/-/0 zoom, ? help
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'Escape') {
+        if (lutGridOpen) setLutGridOpen(false);
+        if (shortcutsOpen) setShortcutsOpen(false);
+        return;
+      }
+
+      const isMod = e.metaKey || e.ctrlKey;
+      if (isMod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (isMod || e.altKey) return;
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const list = filterSelectedOnly ? photos.filter((p) => p.selected !== false) : photos;
+        if (list.length > 1 && activePhoto) {
+          e.preventDefault();
+          const idx = list.findIndex((p) => p.id === activePhoto.id);
+          const delta = e.key === 'ArrowRight' ? 1 : -1;
+          const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+          setActivePhotoId(list[nextIdx].id);
+        }
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'p') {
+        if (activePhoto && !activePhoto.isSample) {
+          e.preventDefault();
+          const willCheck = activePhoto.selected === false;
+          handleTogglePhotoSelect(activePhoto.id);
+          showToast(willCheck ? `✓ 已勾選 ${activePhoto.name}` : `已取消勾選 ${activePhoto.name}`, 1600);
+        }
+        return;
+      }
+
+      if (e.key === '[' || e.key === ']') {
+        if (visiblePresets.length > 0) {
+          e.preventDefault();
+          const curIdx = visiblePresets.findIndex((p) => p.id === selectedPresetId);
+          const delta = e.key === ']' ? 1 : -1;
+          const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + visiblePresets.length) % visiblePresets.length;
+          handleSelectPreset(visiblePresets[nextIdx]);
+        }
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'c') {
+        if (activePhoto) {
+          e.preventDefault();
+          setSplitMode((v) => !v);
+        }
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPeekOriginal(true);
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        setZoom((prev) => Math.round(Math.min(4, prev + 0.25) * 100) / 100);
+      } else if (e.key === '-') {
+        e.preventDefault();
+        setZoom((prev) => {
+          const next = Math.round(Math.max(0.5, prev - 0.25) * 100) / 100;
+          if (next <= 1) setPan({ x: 0, y: 0 });
+          return next;
+        });
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setPeekOriginal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [
+    handleUndo,
+    handleRedo,
+    handleSelectPreset,
+    handleTogglePhotoSelect,
+    showToast,
+    photos,
+    activePhoto,
+    filterSelectedOnly,
+    visiblePresets,
+    selectedPresetId,
+    lutGridOpen,
+    shortcutsOpen,
+  ]);
 
   const handleSelectAllPhotos = () => {
     setPhotos((prev) => prev.map((p) => ({ ...p, selected: true })));
@@ -1801,6 +1985,15 @@ export default function Home() {
           >
             ↺ 重設微調
           </button>
+          <button
+            type="button"
+            className={`tool-btn ${shortcutsOpen ? 'active' : ''}`}
+            onClick={() => setShortcutsOpen((v) => !v)}
+            title="鍵盤快捷鍵說明 (?)"
+            aria-label="鍵盤快捷鍵說明"
+          >
+            ?
+          </button>
         </div>
 
         <div className="header-actions">
@@ -2114,190 +2307,325 @@ export default function Home() {
 
           {/* Batch Filmstrip (shown when >= 2 photos) */}
           {isBatchMode && (
-            <div className="batch-strip" aria-label="批次修圖膠捲列">
-              <div className="batch-meta">
-                <strong>
-                  已挑 {selectedCount} / {photos.length} 張
-                </strong>
-                <div className="batch-meta-actions">
+            <div className="hscroll-wrap full-width">
+              {batchScroll.canScrollLeft && (
+                <>
+                  <div className="hscroll-fade left" aria-hidden="true" />
                   <button
                     type="button"
-                    className="batch-mini-btn"
-                    onClick={handleSelectAllPhotos}
-                    disabled={allSelected}
+                    className="hscroll-arrow left"
+                    aria-label="向左捲動照片列"
+                    onClick={() => batchScroll.scrollByPage(-1)}
                   >
-                    全選
+                    ‹
                   </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn"
-                    onClick={handleDeselectAllPhotos}
-                    disabled={selectedCount === 0}
-                  >
-                    全不選
-                  </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn"
-                    onClick={handleSelectOnlyActive}
-                    disabled={!activePhoto}
-                    title="只勾選目前檢視的這張照片"
-                  >
-                    只選此張
-                  </button>
-                  <button
-                    type="button"
-                    className={`batch-mini-btn ${filterSelectedOnly ? 'active' : ''}`}
-                    aria-pressed={filterSelectedOnly}
-                    onClick={() => {
-                      const next = !filterSelectedOnly;
-                      setFilterSelectedOnly(next);
-                      if (next && activePhoto && activePhoto.selected === false) {
-                        const firstChecked = photos.find((p) => p.selected !== false);
-                        if (firstChecked) setActivePhotoId(firstChecked.id);
-                      }
-                    }}
-                    title="只顯示已勾選的照片（未勾選照片仍保留不刪除）"
-                  >
-                    只看已勾選（{selectedCount}）
-                  </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn accent"
-                    onClick={handleSyncAdjustmentsToSelected}
-                    disabled={!activePhoto || selectedCount === 0}
-                    title="將目前這張照片的 LUT、光影、細節、HSL、底片質感與漏光複製到所有已勾選照片（保留各自裁切）"
-                  >
-                    套用這張調色到已勾選（{selectedCount} 張）
-                  </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn danger"
-                    onClick={handleClearAllPhotos}
-                    disabled={!hasUserPhotos || !!busyText}
-                    title="刪除全部已上傳的照片並清空膠捲列"
-                  >
-                    全部刪除
-                  </button>
-                </div>
-              </div>
-              {(() => {
-                const stripPhotos = filterSelectedOnly
-                  ? photos.filter((p) => p.selected !== false)
-                  : photos;
-                if (stripPhotos.length === 0) {
-                  return (
-                    <div className="batch-empty-hint">
-                      <span>目前尚未勾選任何照片</span>
-                      <button
-                        type="button"
-                        className="batch-mini-btn"
-                        onClick={() => setFilterSelectedOnly(false)}
-                      >
-                        顯示全部（{photos.length}）
-                      </button>
-                    </div>
-                  );
-                }
-                return stripPhotos.map((photo) => {
-                  const isChecked = photo.selected !== false;
-                  return (
-                    <div key={photo.id} className="batch-thumb-wrap">
-                      <button
-                        type="button"
-                        className={`batch-check ${isChecked ? 'checked' : ''}`}
-                        role="checkbox"
-                        aria-checked={isChecked}
-                        aria-label={`${isChecked ? '取消勾選' : '勾選'} ${photo.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleTogglePhotoSelect(photo.id);
-                        }}
-                      >
-                        ✓
-                      </button>
-                      <button
-                        type="button"
-                        className={`batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
-                        onClick={() => setActivePhotoId(photo.id)}
-                        title={photo.name}
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={photo.thumbUrl} alt={photo.name} />
-                      </button>
-                      <button
-                        type="button"
-                        className="batch-remove"
-                        aria-label={`移除 ${photo.name}`}
-                        onClick={() => handleRemovePhoto(photo.id)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  );
-                });
-              })()}
-              <button
-                type="button"
-                className="batch-add-btn"
-                title="加入更多照片"
-                onClick={() => fileInputRef.current?.click()}
+                </>
+              )}
+              <div
+                ref={batchStripRef}
+                className={`batch-strip hscroll-draggable ${batchScroll.isDragging ? 'is-dragging' : ''}`}
+                aria-label="批次修圖膠捲列"
               >
-                +
-              </button>
+                <div className="batch-meta">
+                  <strong>
+                    已挑 {selectedCount} / {photos.length} 張
+                  </strong>
+                  <div className="batch-meta-actions">
+                    <button
+                      type="button"
+                      className="batch-mini-btn"
+                      onClick={handleSelectAllPhotos}
+                      disabled={allSelected}
+                    >
+                      全選
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-mini-btn"
+                      onClick={handleDeselectAllPhotos}
+                      disabled={selectedCount === 0}
+                    >
+                      全不選
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-mini-btn"
+                      onClick={handleSelectOnlyActive}
+                      disabled={!activePhoto}
+                      title="只勾選目前檢視的這張照片"
+                    >
+                      只選此張
+                    </button>
+                    <button
+                      type="button"
+                      className={`batch-mini-btn ${filterSelectedOnly ? 'active' : ''}`}
+                      aria-pressed={filterSelectedOnly}
+                      onClick={() => {
+                        const next = !filterSelectedOnly;
+                        setFilterSelectedOnly(next);
+                        if (next && activePhoto && activePhoto.selected === false) {
+                          const firstChecked = photos.find((p) => p.selected !== false);
+                          if (firstChecked) setActivePhotoId(firstChecked.id);
+                        }
+                      }}
+                      title="只顯示已勾選的照片（未勾選照片仍保留不刪除）"
+                    >
+                      只看已勾選（{selectedCount}）
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-mini-btn accent"
+                      onClick={handleSyncAdjustmentsToSelected}
+                      disabled={!activePhoto || selectedCount === 0}
+                      title="將目前這張照片的 LUT、光影、細節、HSL、底片質感與漏光複製到所有已勾選照片（保留各自裁切）"
+                    >
+                      套用這張調色到已勾選（{selectedCount} 張）
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-mini-btn danger"
+                      onClick={handleClearAllPhotos}
+                      disabled={!hasUserPhotos || !!busyText}
+                      title="刪除全部已上傳的照片並清空膠捲列"
+                    >
+                      全部刪除
+                    </button>
+                  </div>
+                </div>
+                {(() => {
+                  const stripPhotos = filterSelectedOnly
+                    ? photos.filter((p) => p.selected !== false)
+                    : photos;
+                  if (stripPhotos.length === 0) {
+                    return (
+                      <div className="batch-empty-hint">
+                        <span>目前尚未勾選任何照片</span>
+                        <button
+                          type="button"
+                          className="batch-mini-btn"
+                          onClick={() => setFilterSelectedOnly(false)}
+                        >
+                          顯示全部（{photos.length}）
+                        </button>
+                      </div>
+                    );
+                  }
+                  return stripPhotos.map((photo) => {
+                    const isChecked = photo.selected !== false;
+                    return (
+                      <div key={photo.id} className="batch-thumb-wrap">
+                        <button
+                          type="button"
+                          className={`batch-check ${isChecked ? 'checked' : ''}`}
+                          role="checkbox"
+                          aria-checked={isChecked}
+                          aria-label={`${isChecked ? '取消勾選' : '勾選'} ${photo.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleTogglePhotoSelect(photo.id);
+                          }}
+                        >
+                          ✓
+                        </button>
+                        <button
+                          type="button"
+                          className={`batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
+                          onClick={() => setActivePhotoId(photo.id)}
+                          title={photo.name}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={photo.thumbUrl} alt={photo.name} draggable={false} />
+                        </button>
+                        <button
+                          type="button"
+                          className="batch-remove"
+                          aria-label={`移除 ${photo.name}`}
+                          onClick={() => handleRemovePhoto(photo.id)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  });
+                })()}
+                <button
+                  type="button"
+                  className="batch-add-btn"
+                  title="加入更多照片"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  +
+                </button>
+              </div>
+              {batchScroll.canScrollRight && (
+                <>
+                  <div className="hscroll-fade right" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="hscroll-arrow right"
+                    aria-label="向右捲動照片列"
+                    onClick={() => batchScroll.scrollByPage(1)}
+                  >
+                    ›
+                  </button>
+                </>
+              )}
             </div>
           )}
 
           {/* Bottom LUT Preset Dock */}
           <div className="lut-dock">
             <div className="category-bar">
-              <div className="category-pills" role="tablist" aria-label="3D LUT 分類">
-                {CATEGORY_LIST.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={category === cat.id}
-                    className={`cat-pill ${category === cat.id ? 'active' : ''}`}
-                    onClick={() => setCategory(cat.id)}
-                  >
-                    {cat.label}
-                    {cat.id === 'custom' && customPresets.length > 0 ? ` (${customPresets.length})` : ''}
-                  </button>
-                ))}
+              <div className="hscroll-wrap">
+                {categoryScroll.canScrollLeft && (
+                  <>
+                    <div className="hscroll-fade left" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="hscroll-arrow compact left"
+                      aria-label="向左捲動分類列"
+                      onClick={() => categoryScroll.scrollByPage(-1)}
+                    >
+                      ‹
+                    </button>
+                  </>
+                )}
+                <div
+                  ref={categoryPillsRef}
+                  className={`category-pills hscroll-draggable ${categoryScroll.isDragging ? 'is-dragging' : ''}`}
+                  role="tablist"
+                  aria-label="3D LUT 分類"
+                >
+                  {CATEGORY_LIST.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={category === cat.id}
+                      className={`cat-pill ${category === cat.id ? 'active' : ''}`}
+                      onClick={() => setCategory(cat.id)}
+                    >
+                      {cat.label}
+                      {cat.id === 'favorites' && favoriteIds.length > 0 ? ` (${favoriteIds.length})` : ''}
+                      {cat.id === 'custom' && customPresets.length > 0 ? ` (${customPresets.length})` : ''}
+                    </button>
+                  ))}
+                </div>
+                {categoryScroll.canScrollRight && (
+                  <>
+                    <div className="hscroll-fade right" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="hscroll-arrow compact right"
+                      aria-label="向右捲動分類列"
+                      onClick={() => categoryScroll.scrollByPage(1)}
+                    >
+                      ›
+                    </button>
+                  </>
+                )}
               </div>
-              <span className="lut-count">{visiblePresets.length} LUTS</span>
+              <div className="category-bar-right">
+                <button
+                  type="button"
+                  className="grid-toggle-btn"
+                  onClick={() => setLutGridOpen(true)}
+                  disabled={visiblePresets.length === 0}
+                  title="以多欄網格一次瀏覽目前分類的所有濾鏡"
+                >
+                  ⊞ 展開總覽
+                </button>
+                <span className="lut-count">{visiblePresets.length} LUTS</span>
+              </div>
             </div>
 
-            <div className="lut-strip">
-              {visiblePresets.length === 0 ? (
-                <div className="lut-empty-custom">
-                  <span>尚未匯入自訂 .cube 檔 — 支援 Lightroom / DaVinci Resolve 標準 3D LUT</span>
-                  <button type="button" className="btn-secondary" onClick={() => cubeInputRef.current?.click()}>
-                    ＋ 選擇 .cube 檔案
-                  </button>
-                </div>
-              ) : (
-                visiblePresets.map((preset) => (
+            <div className="hscroll-wrap full-width">
+              {lutScroll.canScrollLeft && (
+                <>
+                  <div className="hscroll-fade left" aria-hidden="true" />
                   <button
-                    key={preset.id}
                     type="button"
-                    className={`lut-card ${selectedPreset.id === preset.id ? 'active' : ''}`}
-                    onClick={() => handleSelectPreset(preset)}
+                    className="hscroll-arrow left"
+                    aria-label="向左捲動濾鏡列"
+                    onClick={() => lutScroll.scrollByPage(-1)}
                   >
-                    <div className="lut-thumb-box">
-                      <canvas
-                        ref={(el) => {
-                          if (el) thumbCanvasMapRef.current.set(preset.id, el);
-                          else thumbCanvasMapRef.current.delete(preset.id);
-                        }}
-                      />
-                      <span className="lut-tag">{preset.tag}</span>
-                    </div>
-                    <span className="lut-card-title">{preset.name}</span>
-                    <span className="lut-card-sub">{preset.nameEn}</span>
+                    ‹
                   </button>
-                ))
+                </>
+              )}
+              <div
+                ref={lutStripRef}
+                className={`lut-strip hscroll-draggable ${lutScroll.isDragging ? 'is-dragging' : ''}`}
+              >
+                {visiblePresets.length === 0 ? (
+                  <div className="lut-empty-custom">
+                    {category === 'favorites' ? (
+                      <>
+                        <span>尚未收藏常用濾鏡 — 點擊任一濾鏡卡片右上角的 ☆ 即可加入收藏</span>
+                        <button type="button" className="btn-secondary" onClick={() => setCategory('featured')}>
+                          前往精選濾鏡
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span>尚未匯入自訂 .cube 檔 — 支援 Lightroom / DaVinci Resolve 標準 3D LUT</span>
+                        <button type="button" className="btn-secondary" onClick={() => cubeInputRef.current?.click()}>
+                          ＋ 選擇 .cube 檔案
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  visiblePresets.map((preset) => {
+                    const isFav = favoriteIds.includes(preset.id);
+                    return (
+                      <div key={preset.id} className="lut-card-wrap">
+                        <button
+                          type="button"
+                          className={`lut-fav-btn ${isFav ? 'favorited' : ''}`}
+                          aria-label={isFav ? `取消收藏 ${preset.name}` : `收藏 ${preset.name}`}
+                          title={isFav ? '取消收藏' : '加入常用收藏'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFavoritePreset(preset.id);
+                          }}
+                        >
+                          {isFav ? '★' : '☆'}
+                        </button>
+                        <button
+                          type="button"
+                          className={`lut-card ${selectedPreset.id === preset.id ? 'active' : ''}`}
+                          onClick={() => handleSelectPreset(preset)}
+                        >
+                          <div className="lut-thumb-box">
+                            <canvas
+                              ref={(el) => {
+                                if (el) thumbCanvasMapRef.current.set(preset.id, el);
+                                else thumbCanvasMapRef.current.delete(preset.id);
+                              }}
+                            />
+                            <span className="lut-tag">{preset.tag}</span>
+                          </div>
+                          <span className="lut-card-title">{preset.name}</span>
+                          <span className="lut-card-sub">{preset.nameEn}</span>
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+              {lutScroll.canScrollRight && (
+                <>
+                  <div className="hscroll-fade right" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="hscroll-arrow right"
+                    aria-label="向右捲動濾鏡列"
+                    onClick={() => lutScroll.scrollByPage(1)}
+                  >
+                    ›
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -3110,6 +3438,113 @@ export default function Home() {
           </div>
         </aside>
       </div>
+
+      {/* LUT Grid Overview Modal */}
+      {lutGridOpen && (
+        <div
+          className="studio-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="濾鏡網格總覽"
+          onClick={() => setLutGridOpen(false)}
+        >
+          <div className="studio-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="studio-modal-head">
+              <h2>
+                {CATEGORY_LIST.find((c) => c.id === category)?.label ?? '濾鏡'} 總覽（{visiblePresets.length} 款）
+              </h2>
+              <button
+                type="button"
+                className="studio-modal-close"
+                aria-label="關閉總覽"
+                onClick={() => setLutGridOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="lut-grid-body">
+              {visiblePresets.map((preset) => {
+                const isFav = favoriteIds.includes(preset.id);
+                return (
+                  <div key={preset.id} className="lut-card-wrap">
+                    <button
+                      type="button"
+                      className={`lut-fav-btn ${isFav ? 'favorited' : ''}`}
+                      aria-label={isFav ? `取消收藏 ${preset.name}` : `收藏 ${preset.name}`}
+                      title={isFav ? '取消收藏' : '加入常用收藏'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleFavoritePreset(preset.id);
+                      }}
+                    >
+                      {isFav ? '★' : '☆'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`lut-card ${selectedPreset.id === preset.id ? 'active' : ''}`}
+                      onClick={() => {
+                        handleSelectPreset(preset);
+                        setLutGridOpen(false);
+                      }}
+                    >
+                      <div className="lut-thumb-box">
+                        <canvas
+                          ref={(el) => {
+                            if (el) gridThumbCanvasMapRef.current.set(preset.id, el);
+                            else gridThumbCanvasMapRef.current.delete(preset.id);
+                          }}
+                        />
+                        <span className="lut-tag">{preset.tag}</span>
+                      </div>
+                      <span className="lut-card-title">{preset.name}</span>
+                      <span className="lut-card-sub">{preset.nameEn}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Keyboard Shortcuts Help Modal */}
+      {shortcutsOpen && (
+        <div
+          className="studio-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="鍵盤快捷鍵說明"
+          onClick={() => setShortcutsOpen(false)}
+        >
+          <div className="studio-modal compact" onClick={(e) => e.stopPropagation()}>
+            <div className="studio-modal-head">
+              <h2>鍵盤快捷鍵與操作提示</h2>
+              <button
+                type="button"
+                className="studio-modal-close"
+                aria-label="關閉快捷鍵說明"
+                onClick={() => setShortcutsOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="shortcut-body">
+              {SHORTCUT_ITEMS.map((item) => (
+                <div key={item.desc} className="shortcut-row">
+                  <span>{item.desc}</span>
+                  <div className="shortcut-keys">
+                    {item.keys.map((k) => (
+                      <kbd key={k} className="shortcut-kbd">
+                        {k}
+                      </kbd>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Hidden File Inputs */}
       <input
