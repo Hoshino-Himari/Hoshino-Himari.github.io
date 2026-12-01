@@ -1259,19 +1259,31 @@ input:focus-visible {
   }
 
   .studio-body {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
     overflow: visible;
   }
 
+  .stage-column {
+    display: contents;
+  }
+
   .canvas-stage {
-    height: 50vh;
-    min-height: 300px;
-    padding: 14px 12px;
+    position: sticky;
+    top: 92px;
+    z-index: 35;
+    flex: none;
+    width: 100%;
+    height: clamp(210px, 36dvh, 360px);
+    min-height: 210px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
   }
 
   .stage-canvas {
     max-width: calc(100cqw - 24px);
-    max-height: calc(100cqh - 28px);
+    max-height: calc(100cqh - 20px);
   }
 
   .lut-dock {
@@ -2097,12 +2109,12 @@ input:focus-visible {
 @media (max-width: 960px) {
   html,
   body {
-    overflow-x: hidden;
+    overflow-x: clip;
     max-width: 100%;
   }
 
   .studio-shell {
-    overflow-x: hidden;
+    overflow-x: clip;
     max-width: 100%;
   }
 
@@ -2157,10 +2169,14 @@ input:focus-visible {
     grid-template-columns: repeat(5, 1fr);
     align-items: center;
     gap: 4px;
-    min-height: 42px;
-    padding: 3px 8px;
+    height: 40px;
+    min-height: 40px;
+    padding: 2px 8px;
     background: #121419;
     border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 52px;
+    z-index: 45;
   }
 
   .mobile-quick-btn {
