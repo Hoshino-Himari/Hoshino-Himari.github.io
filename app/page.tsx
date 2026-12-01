@@ -1141,6 +1141,45 @@ export default function Home() {
     });
   };
 
+  const handleClearAllPhotos = () => {
+    const userCount = photos.filter((p) => !p.isSample).length;
+    if (userCount === 0) return;
+
+    for (const p of photos) {
+      if (!p.isSample && p.original instanceof ImageBitmap) {
+        p.original.close();
+      }
+    }
+    photoHistoryRef.current.clear();
+    activeHighResRef.current = null;
+    setFilterSelectedOnly(false);
+    setHistoryNav({ canUndo: false, canRedo: false });
+    resetZoom();
+
+    const targetSampleCat = getSampleCategoryForPreset(selectedPreset);
+    const cachedSample = sampleCacheRef.current.get(targetSampleCat);
+    if (cachedSample) {
+      const freshSample: PhotoItem = {
+        ...cachedSample,
+        presetId: selectedPreset.id,
+        adjustments: createDefaultAdjustmentsForPreset(selectedPreset),
+        crop: createDefaultCropState(),
+      };
+      sampleCacheRef.current.set(targetSampleCat, freshSample);
+      setPhotos([freshSample]);
+      setActivePhotoId(freshSample.id);
+    } else {
+      setPhotos([]);
+      setActivePhotoId('');
+      void loadSamplePhoto(targetSampleCat).then((sampleItem) => {
+        if (!sampleItem) return;
+        setPhotos((prev) => (prev.length === 0 ? [sampleItem] : prev));
+        setActivePhotoId((prev) => prev || sampleItem.id);
+      });
+    }
+    showToast(`已清空全部 ${userCount} 張照片`);
+  };
+
   const handleTogglePhotoSelect = (id: string) => {
     setPhotos((prev) =>
       prev.map((p) => (p.id === id ? { ...p, selected: p.selected === false } : p)),
@@ -1699,6 +1738,7 @@ export default function Home() {
   };
 
   const isBatchMode = photos.length > 1;
+  const hasUserPhotos = photos.some((p) => !p.isSample);
   const selectedCount = photos.filter((p) => !p.isSample && p.selected !== false).length;
   const allSelected = photos.length > 0 && photos.every((p) => p.selected !== false);
 
@@ -1778,6 +1818,17 @@ export default function Home() {
           >
             ↑ 上傳照片
           </button>
+          {hasUserPhotos && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={handleClearAllPhotos}
+              disabled={!!busyText}
+              title="清空全部已上傳的照片，無須重新整理網頁"
+            >
+              清空全部
+            </button>
+          )}
           {isBatchMode && (
             <button
               type="button"
@@ -2117,6 +2168,15 @@ export default function Home() {
                     title="將目前這張照片的 LUT、光影、細節、HSL、底片質感與漏光複製到所有已勾選照片（保留各自裁切）"
                   >
                     套用這張調色到已勾選（{selectedCount} 張）
+                  </button>
+                  <button
+                    type="button"
+                    className="batch-mini-btn danger"
+                    onClick={handleClearAllPhotos}
+                    disabled={!hasUserPhotos || !!busyText}
+                    title="刪除全部已上傳的照片並清空膠捲列"
+                  >
+                    全部刪除
                   </button>
                 </div>
               </div>
