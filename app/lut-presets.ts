@@ -34,7 +34,7 @@ export const CATEGORY_LIST: { id: PresetCategory; label: string }[] = [
 export type SampleCategory = Exclude<PresetCategory, 'featured' | 'favorites' | 'custom'>;
 
 export const CATEGORY_SAMPLES: Record<SampleCategory, { src: string; label: string }> = {
-  film: { src: '/samples/film.jpg?v=sooc2', label: '底片街景範例' },
+  film: { src: '/samples/film.jpg?v=sooc3', label: '底片街景範例' },
   cinema: { src: '/samples/cinema.jpg?v=sooc2', label: '電影黃昏範例' },
   japanese: { src: '/samples/japanese.jpg?v=sooc2', label: '日系濱海範例' },
   portrait: { src: '/samples/portrait.jpg?v=sooc2', label: '人像柔光範例' },
