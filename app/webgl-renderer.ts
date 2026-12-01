@@ -3,10 +3,30 @@ import {
   LIGHT_LEAK_STYLES,
   packLutTo2DStrip,
   type Lut3D,
+  type RelightShape,
   type ShaderAdjustments,
 } from './lut-engine';
 
 export type FrameStyle = 'none' | 'gallery' | 'polaroid' | 'cinema';
+
+export function getRelightRadii(
+  width: number,
+  height: number,
+  size: number,
+  shape: RelightShape,
+): { rx: number; ry: number } {
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  const minDim = Math.min(w, h);
+  const rPx = (Math.max(10, Math.min(100, size)) / 100) * 0.62 * minDim;
+  if (shape === 'portrait') {
+    return { rx: (rPx * 0.72) / w, ry: (rPx * 1.18) / h };
+  }
+  if (shape === 'landscape') {
+    return { rx: (rPx * 1.22) / w, ry: (rPx * 0.74) / h };
+  }
+  return { rx: rPx / w, ry: rPx / h };
+}
 
 export type ExportFrameOptions = {
   frame: FrameStyle;
@@ -45,6 +65,7 @@ uniform vec2 uTexelSize;
 uniform float uLutIntensity;
 uniform float uSkinProtect;
 uniform float uExposure;
+uniform float uBrightness;
 uniform float uContrast;
 uniform float uHighlights;
 uniform float uShadows;
@@ -56,6 +77,10 @@ uniform float uClarity;
 uniform float uSharpen;
 uniform vec4 uHslHue;
 uniform vec4 uHslSat;
+uniform float uRelightEnabled;
+uniform vec2 uRelightCenter;
+uniform vec2 uRelightRadii;
+uniform vec4 uRelightParams;
 uniform float uGrain;
 uniform float uHalation;
 uniform float uVignette;
@@ -66,6 +91,11 @@ uniform float uLeakSeed;
 
 float getLuma(vec3 c) {
   return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 filmicShoulder(vec3 c) {
+  vec3 hi = 0.78 + 0.22 * (1.0 - exp(-max(c - 0.78, vec3(0.0)) / 0.22));
+  return clamp(mix(c, hi, step(vec3(0.78), c)), 0.0, 1.0);
 }
 
 vec3 rgbToHsv(vec3 c) {
@@ -112,9 +142,23 @@ float hash12(vec2 p) {
 }
 
 vec3 gradeColor(vec3 col) {
-  // 1. Exposure
+  // 1. Exposure (with Filmic Highlight Shoulder above 0.78)
   if (abs(uExposure) > 0.0001) {
-    col = clamp(col * pow(2.0, uExposure), 0.0, 1.0);
+    vec3 expCol = col * pow(2.0, uExposure);
+    col = uExposure > 0.0 ? filmicShoulder(expCol) : clamp(expCol, 0.0, 1.0);
+  }
+
+  // 1b. Brightness (midtone Gamma curve with smooth highlight protection)
+  if (abs(uBrightness) > 0.0001) {
+    float gamma = exp(-uBrightness * 0.85);
+    vec3 lifted = pow(max(col, vec3(0.0)), vec3(gamma));
+    if (uBrightness > 0.0) {
+      float bLum = getLuma(col);
+      float hiProt = smoothstep(0.76, 1.0, bLum) * uBrightness * 0.35;
+      col = clamp(mix(lifted, col, hiProt), 0.0, 1.0);
+    } else {
+      col = clamp(lifted, 0.0, 1.0);
+    }
   }
 
   // 2. White balance (Temp & Tint)
@@ -122,12 +166,22 @@ vec3 gradeColor(vec3 col) {
   col.g = clamp(col.g - uTint * 0.75, 0.0, 1.0);
   col.b = clamp(col.b - uTemperature + uTint * 0.45, 0.0, 1.0);
 
-  // 3. Highlights & Shadows
+  // 3. Highlights & Enhanced Toe-Preserving Shadows
   float lum = getLuma(col);
-  float shMask = (1.0 - lum) * (1.0 - lum);
+  if (uShadows > 0.0005) {
+    float toeGuard = smoothstep(0.0, 0.06, lum);
+    float shCurve = pow(1.0 - lum, 2.2) * (0.25 + 0.75 * toeGuard);
+    float gain = 1.0 + uShadows * 0.95 * shCurve;
+    float lift = uShadows * 0.26 * shCurve * toeGuard;
+    col = filmicShoulder(col * gain + vec3(lift));
+  } else if (uShadows < -0.0005) {
+    float shDelta = uShadows * 0.28 * pow(1.0 - lum, 2.2);
+    col = clamp(col + vec3(shDelta), 0.0, 1.0);
+  }
   float hiMask = lum * lum;
-  float toneShift = uShadows * shMask + uHighlights * hiMask;
-  col = clamp(col + vec3(toneShift), 0.0, 1.0);
+  if (abs(uHighlights) > 0.0001) {
+    col = clamp(col + vec3(uHighlights * hiMask), 0.0, 1.0);
+  }
 
   // 4. Contrast
   col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
@@ -192,6 +246,44 @@ vec3 gradeColor(vec3 col) {
 void main() {
   vec4 tex = texture2D(uImage, vUv);
   vec3 col = gradeColor(tex.rgb);
+
+  // 7a. Radial Relight (Subject Soft Light + Independent Background Brightness)
+  if (uRelightEnabled > 0.5) {
+    float subj = uRelightParams.x;
+    float bg = uRelightParams.y;
+    float warmth = uRelightParams.z;
+    float feather = uRelightParams.w;
+    float dist = length((vUv - uRelightCenter) / max(uRelightRadii, vec2(0.01)));
+    float inner = max(0.0, 1.0 - feather * 0.92);
+    float outer = 1.0 + feather * 0.85;
+    float mask = 1.0 - smoothstep(inner, outer, dist);
+    float bgMask = 1.0 - mask;
+
+    if (abs(subj) > 0.001 && mask > 0.0005) {
+      float sGamma = exp(-subj * 0.78 * mask);
+      vec3 sLifted = pow(max(col, vec3(0.0)), vec3(sGamma));
+      float sLum = getLuma(col);
+      float sHiProt = smoothstep(0.74, 1.0, sLum) * max(0.0, subj) * 0.42 * mask;
+      col = clamp(mix(sLifted, col, sHiProt), 0.0, 1.0);
+    }
+
+    if (warmth > 0.0005 && mask > 0.0005) {
+      float wLum = getLuma(col);
+      float midW = 4.0 * wLum * (1.0 - wLum);
+      float wAmt = mask * warmth * midW;
+      col.r = clamp(col.r + wAmt * 0.55, 0.0, 1.0);
+      col.g = clamp(col.g + wAmt * 0.16, 0.0, 1.0);
+      col.b = clamp(col.b - wAmt * 0.48, 0.0, 1.0);
+    }
+
+    if (abs(bg) > 0.001 && bgMask > 0.0005) {
+      float bGamma = exp(-bg * 0.95 * bgMask);
+      vec3 bAdj = pow(max(col, vec3(0.0)), vec3(bGamma));
+      float bLum = getLuma(col);
+      float bHiProt = smoothstep(0.78, 1.0, bLum) * max(0.0, bg) * 0.35 * bgMask;
+      col = clamp(mix(bAdj, col, bHiProt), 0.0, 1.0);
+    }
+  }
 
   // 7b. Clarity (midtone local micro-contrast)
   if (abs(uClarity) > 0.001) {
@@ -436,9 +528,10 @@ export class WebGLLutRenderer {
 
     const names = [
       'uImage', 'uLut', 'uLutSize', 'uTexelSize',
-      'uLutIntensity', 'uSkinProtect', 'uExposure', 'uContrast', 'uHighlights', 'uShadows',
+      'uLutIntensity', 'uSkinProtect', 'uExposure', 'uBrightness', 'uContrast', 'uHighlights', 'uShadows',
       'uTemperature', 'uTint', 'uSaturation', 'uFade',
       'uClarity', 'uSharpen', 'uHslHue', 'uHslSat',
+      'uRelightEnabled', 'uRelightCenter', 'uRelightRadii', 'uRelightParams',
       'uGrain', 'uHalation', 'uVignette',
       'uLeakStyle', 'uLeakIntensity', 'uLeakFlip', 'uLeakSeed',
     ];
@@ -517,9 +610,10 @@ export class WebGLLutRenderer {
     gl.uniform1f(this.uniforms.uLutIntensity, adj.lutIntensity / 100);
     gl.uniform1f(this.uniforms.uSkinProtect, (adj.skinProtect ?? 0) / 100);
     gl.uniform1f(this.uniforms.uExposure, (adj.exposure / 100) * 1.8);
+    gl.uniform1f(this.uniforms.uBrightness, (adj.brightness ?? 0) / 100);
     gl.uniform1f(this.uniforms.uContrast, 1 + (adj.contrast / 100) * 0.65);
-    gl.uniform1f(this.uniforms.uHighlights, (adj.highlights / 100) * 0.22);
-    gl.uniform1f(this.uniforms.uShadows, (adj.shadows / 100) * 0.24);
+    gl.uniform1f(this.uniforms.uHighlights, (adj.highlights / 100) * 0.24);
+    gl.uniform1f(this.uniforms.uShadows, adj.shadows / 100);
     gl.uniform1f(this.uniforms.uTemperature, (adj.temperature / 100) * 0.16);
     gl.uniform1f(this.uniforms.uTint, (adj.tint / 100) * 0.12);
     gl.uniform1f(this.uniforms.uSaturation, 1 + (adj.saturation / 100) * 0.9);
@@ -539,6 +633,18 @@ export class WebGLLutRenderer {
       (adj.hslOrangeSat ?? 0) / 100,
       (adj.hslGreenSat ?? 0) / 100,
       (adj.hslBlueSat ?? 0) / 100,
+    );
+    const relightOn = !!adj.relightEnabled;
+    const { rx, ry } = getRelightRadii(width, height, adj.relightSize ?? 48, adj.relightShape ?? 'portrait');
+    gl.uniform1f(this.uniforms.uRelightEnabled, relightOn ? 1 : 0);
+    gl.uniform2f(this.uniforms.uRelightCenter, adj.relightX ?? 0.5, adj.relightY ?? 0.5);
+    gl.uniform2f(this.uniforms.uRelightRadii, rx, ry);
+    gl.uniform4f(
+      this.uniforms.uRelightParams,
+      (adj.relightSubject ?? 0) / 100,
+      (adj.relightBg ?? 0) / 100,
+      (adj.relightWarmth ?? 0) / 100,
+      (adj.relightFeather ?? 75) / 100,
     );
     gl.uniform1f(this.uniforms.uGrain, adj.grain / 100);
     gl.uniform1f(this.uniforms.uHalation, adj.halation / 100);
@@ -655,6 +761,26 @@ function renderFallback2D(
 
   const clarity = (adj.clarity ?? 0) / 100;
   const sharpen = (adj.sharpen ?? 0) / 100;
+  const relightOn = !!adj.relightEnabled;
+  const rCx = adj.relightX ?? 0.5;
+  const rCy = adj.relightY ?? 0.5;
+  const { rx: rRx, ry: rRy } = getRelightRadii(
+    width,
+    height,
+    adj.relightSize ?? 48,
+    adj.relightShape ?? 'portrait',
+  );
+  const rSubj = (adj.relightSubject ?? 0) / 100;
+  const rBg = (adj.relightBg ?? 0) / 100;
+  const rWarmth = (adj.relightWarmth ?? 0) / 100;
+  const rFeather = (adj.relightFeather ?? 75) / 100;
+  const rInner = Math.max(0, 1 - rFeather * 0.92);
+  const rOuter = 1 + rFeather * 0.85;
+  const smoothstep = (e0: number, e1: number, val: number) => {
+    const t = Math.max(0, Math.min(1, (val - e0) / Math.max(1e-5, e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+
   const srcLuma =
     Math.abs(clarity) > 0.001 || sharpen > 0.001 ? new Float32Array(width * height) : null;
   if (srcLuma) {
@@ -667,8 +793,43 @@ function renderFallback2D(
   for (let y = 0; y < height; y += 1) {
     const v = y / Math.max(1, height - 1);
     for (let x = 0; x < width; x += 1) {
+      const u = x / Math.max(1, width - 1);
       const i = (y * width + x) * 4;
       let [r, g, b] = applyAdjustmentsToRgb(px[i] / 255, px[i + 1] / 255, px[i + 2] / 255, lut, adj);
+      if (relightOn) {
+        const dist = Math.hypot((u - rCx) / Math.max(0.01, rRx), (v - rCy) / Math.max(0.01, rRy));
+        const mask = 1 - smoothstep(rInner, rOuter, dist);
+        const bgMask = 1 - mask;
+        if (Math.abs(rSubj) > 0.001 && mask > 0.0005) {
+          const sGamma = Math.exp(-rSubj * 0.78 * mask);
+          const sr = Math.pow(Math.max(0, r), sGamma);
+          const sg = Math.pow(Math.max(0, g), sGamma);
+          const sb = Math.pow(Math.max(0, b), sGamma);
+          const sLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const sHiProt = smoothstep(0.74, 1, sLum) * Math.max(0, rSubj) * 0.42 * mask;
+          r = Math.max(0, Math.min(1, sr + (r - sr) * sHiProt));
+          g = Math.max(0, Math.min(1, sg + (g - sg) * sHiProt));
+          b = Math.max(0, Math.min(1, sb + (b - sb) * sHiProt));
+        }
+        if (rWarmth > 0.0005 && mask > 0.0005) {
+          const wLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const wAmt = mask * rWarmth * 4 * wLum * (1 - wLum);
+          r = Math.max(0, Math.min(1, r + wAmt * 0.55));
+          g = Math.max(0, Math.min(1, g + wAmt * 0.16));
+          b = Math.max(0, Math.min(1, b - wAmt * 0.48));
+        }
+        if (Math.abs(rBg) > 0.001 && bgMask > 0.0005) {
+          const bGamma = Math.exp(-rBg * 0.95 * bgMask);
+          const br = Math.pow(Math.max(0, r), bGamma);
+          const bgc = Math.pow(Math.max(0, g), bGamma);
+          const bb = Math.pow(Math.max(0, b), bGamma);
+          const bLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const bHiProt = smoothstep(0.78, 1, bLum) * Math.max(0, rBg) * 0.35 * bgMask;
+          r = Math.max(0, Math.min(1, br + (r - br) * bHiProt));
+          g = Math.max(0, Math.min(1, bgc + (g - bgc) * bHiProt));
+          b = Math.max(0, Math.min(1, bb + (b - bb) * bHiProt));
+        }
+      }
       if (srcLuma) {
         const y0 = Math.max(0, y - 1);
         const y1 = Math.min(height - 1, y + 1);
@@ -698,7 +859,7 @@ function renderFallback2D(
         }
       }
       if (hasLeak) {
-        const [lr, lg, lb] = computeLightLeakCpu(x / Math.max(1, width - 1), v, leakIdx, leakInt, flipH, flipV, seed);
+        const [lr, lg, lb] = computeLightLeakCpu(u, v, leakIdx, leakInt, flipH, flipV, seed);
         r = 1 - (1 - r) * (1 - lr);
         g = 1 - (1 - g) * (1 - lg);
         b = 1 - (1 - b) * (1 - lb);
