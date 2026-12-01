@@ -313,6 +313,8 @@ export default function Home() {
   const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
   const [lutGridOpen, setLutGridOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [mobileExportMenuOpen, setMobileExportMenuOpen] = useState(false);
+  const [mobileMoreMenuOpen, setMobileMoreMenuOpen] = useState(false);
   const [canPickDirectory, setCanPickDirectory] = useState(false);
   const [historyNav, setHistoryNav] = useState({ canUndo: false, canRedo: false });
 
@@ -1934,7 +1936,9 @@ export default function Home() {
         <div className="brand-group">
           <div className="brand-mark" aria-hidden="true">F</div>
           <div className="brand-text">
-            <h1>濾光室 Filterroom</h1>
+            <h1>
+              濾光室<span className="brand-en"> Filterroom</span>
+            </h1>
             <span>3D LUT DARKROOM • {gpuActive ? 'WEBGL GPU' : '2D ENGINE'}</span>
           </div>
         </div>
@@ -1996,7 +2000,8 @@ export default function Home() {
           </button>
         </div>
 
-        <div className="header-actions">
+        {/* Desktop Header Actions (> 960px) */}
+        <div className="header-actions desktop-only">
           <button
             type="button"
             className="btn-secondary"
@@ -2070,7 +2075,209 @@ export default function Home() {
                 : '下載成品 ↓'}
           </button>
         </div>
+
+        {/* Mobile Header Actions (<= 960px): max 3 clean buttons */}
+        <div className="header-actions mobile-only">
+          <button
+            type="button"
+            className="btn-secondary mobile-hdr-btn"
+            onClick={() => {
+              setMobileExportMenuOpen(false);
+              setMobileMoreMenuOpen(false);
+              fileInputRef.current?.click();
+            }}
+          >
+            ↑ 上傳
+          </button>
+          <div className="mobile-menu-anchor">
+            <button
+              type="button"
+              className="btn-primary mobile-hdr-btn"
+              disabled={!activePhoto || !!busyText}
+              onClick={() => {
+                setMobileMoreMenuOpen(false);
+                if (!isBatchMode) {
+                  void handleExportSingle();
+                } else {
+                  setMobileExportMenuOpen((v) => !v);
+                }
+              }}
+            >
+              {busyText ? '處理中…' : isBatchMode ? '匯出 ▾' : '匯出 ↓'}
+            </button>
+            {mobileExportMenuOpen && isBatchMode && (
+              <div className="mobile-popover-menu" role="menu" aria-label="匯出選項">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="mobile-popover-item"
+                  onClick={() => {
+                    setMobileExportMenuOpen(false);
+                    void handleExportSingle();
+                  }}
+                >
+                  <span>下載此張</span>
+                  <small>{activePhoto?.name}</small>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="mobile-popover-item accent"
+                  disabled={selectedCount === 0}
+                  onClick={() => {
+                    setMobileExportMenuOpen(false);
+                    void handleExportBatchDirect();
+                  }}
+                >
+                  <span>逐張下載（{selectedCount} 張）</span>
+                  <small>免解壓縮</small>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="mobile-popover-item"
+                  disabled={selectedCount === 0}
+                  onClick={() => {
+                    setMobileExportMenuOpen(false);
+                    void handleExportBatchZip();
+                  }}
+                >
+                  <span>打包 ZIP（{selectedCount} 張）</span>
+                  <small>單一壓縮檔</small>
+                </button>
+                {canPickDirectory && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="mobile-popover-item"
+                    disabled={selectedCount === 0}
+                    onClick={() => {
+                      setMobileExportMenuOpen(false);
+                      void handleExportToDirectory();
+                    }}
+                  >
+                    <span>📁 存到資料夾（{selectedCount} 張）</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="mobile-menu-anchor">
+            <button
+              type="button"
+              className="btn-secondary mobile-more-btn"
+              aria-label="更多操作"
+              aria-expanded={mobileMoreMenuOpen}
+              onClick={() => {
+                setMobileExportMenuOpen(false);
+                setMobileMoreMenuOpen((v) => !v);
+              }}
+            >
+              ⋯
+            </button>
+            {mobileMoreMenuOpen && (
+              <div className="mobile-popover-menu" role="menu" aria-label="更多操作">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="mobile-popover-item"
+                  onClick={() => {
+                    setMobileMoreMenuOpen(false);
+                    cubeInputRef.current?.click();
+                  }}
+                >
+                  <span>＋ 匯入 .cube 3D LUT</span>
+                </button>
+                {hasUserPhotos && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="mobile-popover-item danger"
+                    disabled={!!busyText}
+                    onClick={() => {
+                      setMobileMoreMenuOpen(false);
+                      handleClearAllPhotos();
+                    }}
+                  >
+                    <span>清空全部照片</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="mobile-popover-item"
+                  onClick={() => {
+                    setMobileMoreMenuOpen(false);
+                    setShortcutsOpen(true);
+                  }}
+                >
+                  <span>快捷鍵與操作提示</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </header>
+
+      {(mobileExportMenuOpen || mobileMoreMenuOpen) && (
+        <div
+          className="mobile-menu-backdrop"
+          aria-hidden="true"
+          onClick={() => {
+            setMobileExportMenuOpen(false);
+            setMobileMoreMenuOpen(false);
+          }}
+        />
+      )}
+
+      {/* Mobile Quick Toolbar (<= 960px) */}
+      <div className="mobile-quick-bar" role="toolbar" aria-label="手機快捷工具列">
+        <button
+          type="button"
+          className="mobile-quick-btn"
+          onClick={handleUndo}
+          disabled={!historyNav.canUndo}
+          aria-label="還原"
+        >
+          ↶
+        </button>
+        <button
+          type="button"
+          className="mobile-quick-btn"
+          onClick={handleRedo}
+          disabled={!historyNav.canRedo}
+          aria-label="重做"
+        >
+          ↷
+        </button>
+        <button
+          type="button"
+          className={`mobile-quick-btn ${splitMode ? 'active' : ''}`}
+          onClick={() => setSplitMode((v) => !v)}
+          disabled={!activePhoto}
+        >
+          ◧ 對比
+        </button>
+        <button
+          type="button"
+          className={`mobile-quick-btn ${peekOriginal ? 'active' : ''}`}
+          onPointerDown={() => setPeekOriginal(true)}
+          onPointerUp={() => setPeekOriginal(false)}
+          onPointerLeave={() => setPeekOriginal(false)}
+          onPointerCancel={() => setPeekOriginal(false)}
+          disabled={!activePhoto}
+        >
+          ◉ 原圖
+        </button>
+        <button
+          type="button"
+          className="mobile-quick-btn"
+          onClick={handleResetAdjustments}
+          disabled={!activePhoto}
+        >
+          ↺ 重設
+        </button>
+      </div>
 
       {/* ==================== Main Workspace ==================== */}
       <div className="studio-body">
@@ -2307,169 +2514,170 @@ export default function Home() {
 
           {/* Batch Filmstrip (shown when >= 2 photos) */}
           {isBatchMode && (
-            <div className="hscroll-wrap full-width">
-              {batchScroll.canScrollLeft && (
-                <>
-                  <div className="hscroll-fade left" aria-hidden="true" />
+            <div className="batch-strip-shell" aria-label="批次修圖膠捲列">
+              <div className="batch-meta">
+                <strong>
+                  已挑 {selectedCount} / {photos.length} 張
+                </strong>
+                <div className="batch-meta-actions">
                   <button
                     type="button"
-                    className="hscroll-arrow left"
-                    aria-label="向左捲動照片列"
-                    onClick={() => batchScroll.scrollByPage(-1)}
+                    className="batch-mini-btn"
+                    onClick={handleSelectAllPhotos}
+                    disabled={allSelected}
                   >
-                    ‹
+                    全選
                   </button>
-                </>
-              )}
-              <div
-                ref={batchStripRef}
-                className={`batch-strip hscroll-draggable ${batchScroll.isDragging ? 'is-dragging' : ''}`}
-                aria-label="批次修圖膠捲列"
-              >
-                <div className="batch-meta">
-                  <strong>
-                    已挑 {selectedCount} / {photos.length} 張
-                  </strong>
-                  <div className="batch-meta-actions">
-                    <button
-                      type="button"
-                      className="batch-mini-btn"
-                      onClick={handleSelectAllPhotos}
-                      disabled={allSelected}
-                    >
-                      全選
-                    </button>
-                    <button
-                      type="button"
-                      className="batch-mini-btn"
-                      onClick={handleDeselectAllPhotos}
-                      disabled={selectedCount === 0}
-                    >
-                      全不選
-                    </button>
-                    <button
-                      type="button"
-                      className="batch-mini-btn"
-                      onClick={handleSelectOnlyActive}
-                      disabled={!activePhoto}
-                      title="只勾選目前檢視的這張照片"
-                    >
-                      只選此張
-                    </button>
-                    <button
-                      type="button"
-                      className={`batch-mini-btn ${filterSelectedOnly ? 'active' : ''}`}
-                      aria-pressed={filterSelectedOnly}
-                      onClick={() => {
-                        const next = !filterSelectedOnly;
-                        setFilterSelectedOnly(next);
-                        if (next && activePhoto && activePhoto.selected === false) {
-                          const firstChecked = photos.find((p) => p.selected !== false);
-                          if (firstChecked) setActivePhotoId(firstChecked.id);
-                        }
-                      }}
-                      title="只顯示已勾選的照片（未勾選照片仍保留不刪除）"
-                    >
-                      只看已勾選（{selectedCount}）
-                    </button>
-                    <button
-                      type="button"
-                      className="batch-mini-btn accent"
-                      onClick={handleSyncAdjustmentsToSelected}
-                      disabled={!activePhoto || selectedCount === 0}
-                      title="將目前這張照片的 LUT、光影、細節、HSL、底片質感與漏光複製到所有已勾選照片（保留各自裁切）"
-                    >
-                      套用這張調色到已勾選（{selectedCount} 張）
-                    </button>
-                    <button
-                      type="button"
-                      className="batch-mini-btn danger"
-                      onClick={handleClearAllPhotos}
-                      disabled={!hasUserPhotos || !!busyText}
-                      title="刪除全部已上傳的照片並清空膠捲列"
-                    >
-                      全部刪除
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    className="batch-mini-btn"
+                    onClick={handleDeselectAllPhotos}
+                    disabled={selectedCount === 0}
+                  >
+                    全不選
+                  </button>
+                  <button
+                    type="button"
+                    className="batch-mini-btn"
+                    onClick={handleSelectOnlyActive}
+                    disabled={!activePhoto}
+                    title="只勾選目前檢視的這張照片"
+                  >
+                    只選此張
+                  </button>
+                  <button
+                    type="button"
+                    className={`batch-mini-btn ${filterSelectedOnly ? 'active' : ''}`}
+                    aria-pressed={filterSelectedOnly}
+                    onClick={() => {
+                      const next = !filterSelectedOnly;
+                      setFilterSelectedOnly(next);
+                      if (next && activePhoto && activePhoto.selected === false) {
+                        const firstChecked = photos.find((p) => p.selected !== false);
+                        if (firstChecked) setActivePhotoId(firstChecked.id);
+                      }
+                    }}
+                    title="只顯示已勾選的照片（未勾選照片仍保留不刪除）"
+                  >
+                    只看已勾選（{selectedCount}）
+                  </button>
+                  <button
+                    type="button"
+                    className="batch-mini-btn accent"
+                    onClick={handleSyncAdjustmentsToSelected}
+                    disabled={!activePhoto || selectedCount === 0}
+                    title="將目前這張照片的 LUT、光影、細節、HSL、底片質感與漏光複製到所有已勾選照片（保留各自裁切）"
+                  >
+                    套用這張調色到已勾選（{selectedCount} 張）
+                  </button>
+                  <button
+                    type="button"
+                    className="batch-mini-btn danger"
+                    onClick={handleClearAllPhotos}
+                    disabled={!hasUserPhotos || !!busyText}
+                    title="刪除全部已上傳的照片並清空膠捲列"
+                  >
+                    全部刪除
+                  </button>
                 </div>
-                {(() => {
-                  const stripPhotos = filterSelectedOnly
-                    ? photos.filter((p) => p.selected !== false)
-                    : photos;
-                  if (stripPhotos.length === 0) {
-                    return (
-                      <div className="batch-empty-hint">
-                        <span>目前尚未勾選任何照片</span>
-                        <button
-                          type="button"
-                          className="batch-mini-btn"
-                          onClick={() => setFilterSelectedOnly(false)}
-                        >
-                          顯示全部（{photos.length}）
-                        </button>
-                      </div>
-                    );
-                  }
-                  return stripPhotos.map((photo) => {
-                    const isChecked = photo.selected !== false;
-                    return (
-                      <div key={photo.id} className="batch-thumb-wrap">
-                        <button
-                          type="button"
-                          className={`batch-check ${isChecked ? 'checked' : ''}`}
-                          role="checkbox"
-                          aria-checked={isChecked}
-                          aria-label={`${isChecked ? '取消勾選' : '勾選'} ${photo.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleTogglePhotoSelect(photo.id);
-                          }}
-                        >
-                          ✓
-                        </button>
-                        <button
-                          type="button"
-                          className={`batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
-                          onClick={() => setActivePhotoId(photo.id)}
-                          title={photo.name}
-                        >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={photo.thumbUrl} alt={photo.name} draggable={false} />
-                        </button>
-                        <button
-                          type="button"
-                          className="batch-remove"
-                          aria-label={`移除 ${photo.name}`}
-                          onClick={() => handleRemovePhoto(photo.id)}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    );
-                  });
-                })()}
-                <button
-                  type="button"
-                  className="batch-add-btn"
-                  title="加入更多照片"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  +
-                </button>
               </div>
-              {batchScroll.canScrollRight && (
-                <>
-                  <div className="hscroll-fade right" aria-hidden="true" />
+              <div className="hscroll-wrap">
+                {batchScroll.canScrollLeft && (
+                  <>
+                    <div className="hscroll-fade left" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="hscroll-arrow left"
+                      aria-label="向左捲動照片列"
+                      onClick={() => batchScroll.scrollByPage(-1)}
+                    >
+                      ‹
+                    </button>
+                  </>
+                )}
+                <div
+                  ref={batchStripRef}
+                  className={`batch-strip hscroll-draggable ${batchScroll.isDragging ? 'is-dragging' : ''}`}
+                >
+                  {(() => {
+                    const stripPhotos = filterSelectedOnly
+                      ? photos.filter((p) => p.selected !== false)
+                      : photos;
+                    if (stripPhotos.length === 0) {
+                      return (
+                        <div className="batch-empty-hint">
+                          <span>目前尚未勾選任何照片</span>
+                          <button
+                            type="button"
+                            className="batch-mini-btn"
+                            onClick={() => setFilterSelectedOnly(false)}
+                          >
+                            顯示全部（{photos.length}）
+                          </button>
+                        </div>
+                      );
+                    }
+                    return stripPhotos.map((photo) => {
+                      const isChecked = photo.selected !== false;
+                      return (
+                        <div key={photo.id} className="batch-thumb-wrap">
+                          <button
+                            type="button"
+                            className={`batch-check ${isChecked ? 'checked' : ''}`}
+                            role="checkbox"
+                            aria-checked={isChecked}
+                            aria-label={`${isChecked ? '取消勾選' : '勾選'} ${photo.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleTogglePhotoSelect(photo.id);
+                            }}
+                          >
+                            ✓
+                          </button>
+                          <button
+                            type="button"
+                            className={`batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
+                            onClick={() => setActivePhotoId(photo.id)}
+                            title={photo.name}
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={photo.thumbUrl} alt={photo.name} draggable={false} />
+                          </button>
+                          <button
+                            type="button"
+                            className="batch-remove"
+                            aria-label={`移除 ${photo.name}`}
+                            onClick={() => handleRemovePhoto(photo.id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    });
+                  })()}
                   <button
                     type="button"
-                    className="hscroll-arrow right"
-                    aria-label="向右捲動照片列"
-                    onClick={() => batchScroll.scrollByPage(1)}
+                    className="batch-add-btn"
+                    title="加入更多照片"
+                    onClick={() => fileInputRef.current?.click()}
                   >
-                    ›
+                    +
                   </button>
-                </>
-              )}
+                </div>
+                {batchScroll.canScrollRight && (
+                  <>
+                    <div className="hscroll-fade right" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="hscroll-arrow right"
+                      aria-label="向右捲動照片列"
+                      onClick={() => batchScroll.scrollByPage(1)}
+                    >
+                      ›
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
