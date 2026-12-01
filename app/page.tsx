@@ -199,6 +199,7 @@ const HSL_BANDS: {
 
 const FILM_SLIDERS: SliderSpec[] = [
   { key: 'grain', label: '底片顆粒 Grain', min: 0, max: 100, defaultVal: 0 },
+  { key: 'grainSize', label: '顆粒大小 Grain Size', min: 0, max: 100, defaultVal: 35 },
   { key: 'halation', label: '柔焦光暈 Halation', min: 0, max: 100, defaultVal: 0 },
   { key: 'vignette', label: '光學暗角 Vignette', min: 0, max: 100, defaultVal: 0 },
 ];
@@ -3335,17 +3336,17 @@ export default function Home() {
                 </p>
                 <div className="slider-group">
                   {FILM_SLIDERS.map((s) => {
-                    const val = adjustments[s.key];
+                    const val = adjustments[s.key] ?? s.defaultVal;
                     return (
                       <label
                         key={s.key}
                         className="slider-row"
-                        onDoubleClick={() => handleSliderChange(s.key, 0)}
-                        title="雙擊快速歸零"
+                        onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
+                        title="雙擊恢復預設值"
                       >
                         <div className="slider-row-head">
                           <span>{s.label}</span>
-                          <output className={`slider-val ${val > 0 ? 'changed' : ''}`}>{val}</output>
+                          <output className={`slider-val ${val !== s.defaultVal ? 'changed' : ''}`}>{val}</output>
                         </div>
                         <input
                           type="range"

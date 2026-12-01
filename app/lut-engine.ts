@@ -147,6 +147,7 @@ export type ShaderAdjustments = {
   relightShape: RelightShape;
   relightFeather: number;   // 20..100
   grain: number;        // 0..100
+  grainSize: number;    // 0..100 (0 = ultra-fine ISO 100, 35 = fine 35mm, 50 = ISO 400, 100 = coarse vintage)
   halation: number;     // 0..100
   vignette: number;     // 0..100
   lightLeakStyle: LightLeakStyle;
@@ -189,6 +190,7 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   relightShape: 'portrait',
   relightFeather: 75,
   grain: 0,
+  grainSize: 35,
   halation: 0,
   vignette: 0,
   lightLeakStyle: 'none',
