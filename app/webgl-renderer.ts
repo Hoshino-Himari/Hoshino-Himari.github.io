@@ -81,6 +81,7 @@ uniform float uRelightEnabled;
 uniform vec2 uRelightCenter;
 uniform vec2 uRelightRadii;
 uniform vec4 uRelightParams;
+uniform float uRelightDepth;
 uniform float uGrain;
 uniform float uHalation;
 uniform float uVignette;
@@ -151,7 +152,7 @@ vec3 gradeColor(vec3 col) {
   // 1b. Brightness (midtone Gamma curve with smooth highlight protection)
   if (abs(uBrightness) > 0.0001) {
     float gamma = exp(-uBrightness * 0.85);
-    vec3 lifted = pow(max(col, vec3(0.0)), vec3(gamma));
+    vec3 lifted = pow(max(col, vec3(0.0001)), vec3(gamma));
     if (uBrightness > 0.0) {
       float bLum = getLuma(col);
       float hiProt = smoothstep(0.76, 1.0, bLum) * uBrightness * 0.35;
@@ -170,12 +171,12 @@ vec3 gradeColor(vec3 col) {
   float lum = getLuma(col);
   if (uShadows > 0.0005) {
     float toeGuard = smoothstep(0.0, 0.06, lum);
-    float shCurve = pow(1.0 - lum, 2.2) * (0.25 + 0.75 * toeGuard);
+    float shCurve = pow(max(1.0 - lum, 0.0001), 2.2) * (0.25 + 0.75 * toeGuard);
     float gain = 1.0 + uShadows * 0.95 * shCurve;
     float lift = uShadows * 0.26 * shCurve * toeGuard;
     col = filmicShoulder(col * gain + vec3(lift));
   } else if (uShadows < -0.0005) {
-    float shDelta = uShadows * 0.28 * pow(1.0 - lum, 2.2);
+    float shDelta = uShadows * 0.28 * pow(max(1.0 - lum, 0.0001), 2.2);
     col = clamp(col + vec3(shDelta), 0.0, 1.0);
   }
   float hiMask = lum * lum;
@@ -247,24 +248,57 @@ void main() {
   vec4 tex = texture2D(uImage, vUv);
   vec3 col = gradeColor(tex.rgb);
 
-  // 7a. Radial Relight (Subject Soft Light + Independent Background Brightness)
+  // 7a. 3D Softbox Relight (Bone-structure shadow preservation + Depth sculpting + Background separation)
   if (uRelightEnabled > 0.5) {
     float subj = uRelightParams.x;
     float bg = uRelightParams.y;
     float warmth = uRelightParams.z;
     float feather = uRelightParams.w;
+    float depth = uRelightDepth;
     float dist = length((vUv - uRelightCenter) / max(uRelightRadii, vec2(0.01)));
     float inner = max(0.0, 1.0 - feather * 0.92);
     float outer = 1.0 + feather * 0.85;
     float mask = 1.0 - smoothstep(inner, outer, dist);
     float bgMask = 1.0 - mask;
 
+    float litPlane = 0.0;
     if (abs(subj) > 0.001 && mask > 0.0005) {
-      float sGamma = exp(-subj * 0.78 * mask);
-      vec3 sLifted = pow(max(col, vec3(0.0)), vec3(sGamma));
       float sLum = getLuma(col);
-      float sHiProt = smoothstep(0.74, 1.0, sLum) * max(0.0, subj) * 0.42 * mask;
-      col = clamp(mix(sLifted, col, sHiProt), 0.0, 1.0);
+      if (subj > 0.0) {
+        // Lit-plane priority: brighten cheekbones, nose bridge & lit surfaces while preserving deep eye/jaw/fold shadows
+        litPlane = smoothstep(0.06, 0.36, sLum) * (1.0 - smoothstep(0.76, 0.98, sLum) * 0.65);
+        float liftGain = 1.0 + subj * 0.85 * mask * litPlane;
+        col = filmicShoulder(col * liftGain);
+      } else {
+        float sGamma = exp(-subj * 0.78 * mask);
+        col = clamp(pow(max(col, vec3(0.0001)), vec3(sGamma)), 0.0, 1.0);
+      }
+    }
+
+    // 3D Softbox Depth: subtle local S-curve + local Clarity micro-contrast + natural skin saturation compensation
+    if (mask > 0.0005 && (depth > 0.001 || subj > 0.001)) {
+      if (depth > 0.001) {
+        // Smooth S-curve anchored at 0, 0.5, 1
+        col = clamp(col - sin(col * 6.2831853) * (0.042 * depth * mask), 0.0, 1.0);
+        // Subtle 4-tap local Clarity inside subject mask for sculpted dimensional lighting
+        float dr = 5.0;
+        vec3 dMean = (
+          texture2D(uImage, clamp(vUv + vec2( dr,  0.0) * uTexelSize, 0.0, 1.0)).rgb +
+          texture2D(uImage, clamp(vUv + vec2(-dr,  0.0) * uTexelSize, 0.0, 1.0)).rgb +
+          texture2D(uImage, clamp(vUv + vec2( 0.0,  dr) * uTexelSize, 0.0, 1.0)).rgb +
+          texture2D(uImage, clamp(vUv + vec2( 0.0, -dr) * uTexelSize, 0.0, 1.0)).rgb
+        ) * 0.25;
+        float dDiff = getLuma(tex.rgb) - getLuma(dMean);
+        float dLum = getLuma(col);
+        float dMid = 4.0 * dLum * (1.0 - dLum);
+        col = clamp(col + vec3(dDiff * depth * mask * 0.38 * dMid), 0.0, 1.0);
+      }
+      if (subj > 0.001) {
+        // Natural saturation compensation so brightened skin stays healthy instead of chalky/pale
+        float cLum = getLuma(col);
+        float satComp = 1.0 + subj * (0.12 + 0.16 * depth) * mask * max(litPlane, 0.25);
+        col = clamp(mix(vec3(cLum), col, satComp), 0.0, 1.0);
+      }
     }
 
     if (warmth > 0.0005 && mask > 0.0005) {
@@ -278,10 +312,16 @@ void main() {
 
     if (abs(bg) > 0.001 && bgMask > 0.0005) {
       float bGamma = exp(-bg * 0.95 * bgMask);
-      vec3 bAdj = pow(max(col, vec3(0.0)), vec3(bGamma));
+      vec3 bAdj = pow(max(col, vec3(0.0001)), vec3(bGamma));
       float bLum = getLuma(col);
       float bHiProt = smoothstep(0.78, 1.0, bLum) * max(0.0, bg) * 0.35 * bgMask;
       col = clamp(mix(bAdj, col, bHiProt), 0.0, 1.0);
+      if (bg < -0.001) {
+        // Subtle 20% background saturation convergence when darkening to enhance 3D spatial separation
+        float bgLum = getLuma(col);
+        float bgSat = max(0.0, 1.0 + bg * 0.20 * bgMask);
+        col = clamp(mix(vec3(bgLum), col, bgSat), 0.0, 1.0);
+      }
     }
   }
 
@@ -531,7 +571,7 @@ export class WebGLLutRenderer {
       'uLutIntensity', 'uSkinProtect', 'uExposure', 'uBrightness', 'uContrast', 'uHighlights', 'uShadows',
       'uTemperature', 'uTint', 'uSaturation', 'uFade',
       'uClarity', 'uSharpen', 'uHslHue', 'uHslSat',
-      'uRelightEnabled', 'uRelightCenter', 'uRelightRadii', 'uRelightParams',
+      'uRelightEnabled', 'uRelightCenter', 'uRelightRadii', 'uRelightParams', 'uRelightDepth',
       'uGrain', 'uHalation', 'uVignette',
       'uLeakStyle', 'uLeakIntensity', 'uLeakFlip', 'uLeakSeed',
     ];
@@ -646,6 +686,7 @@ export class WebGLLutRenderer {
       (adj.relightWarmth ?? 0) / 100,
       (adj.relightFeather ?? 75) / 100,
     );
+    gl.uniform1f(this.uniforms.uRelightDepth, (adj.relightDepth ?? 45) / 100);
     gl.uniform1f(this.uniforms.uGrain, adj.grain / 100);
     gl.uniform1f(this.uniforms.uHalation, adj.halation / 100);
     gl.uniform1f(this.uniforms.uVignette, adj.vignette / 100);
@@ -771,6 +812,7 @@ function renderFallback2D(
     adj.relightShape ?? 'portrait',
   );
   const rSubj = (adj.relightSubject ?? 0) / 100;
+  const rDepth = (adj.relightDepth ?? 45) / 100;
   const rBg = (adj.relightBg ?? 0) / 100;
   const rWarmth = (adj.relightWarmth ?? 0) / 100;
   const rFeather = (adj.relightFeather ?? 75) / 100;
@@ -780,9 +822,11 @@ function renderFallback2D(
     const t = Math.max(0, Math.min(1, (val - e0) / Math.max(1e-5, e1 - e0)));
     return t * t * (3 - 2 * t);
   };
+  const shoulder = (val: number) =>
+    val <= 0.78 ? Math.max(0, Math.min(1, val)) : 0.78 + 0.22 * (1 - Math.exp(-(val - 0.78) / 0.22));
 
-  const srcLuma =
-    Math.abs(clarity) > 0.001 || sharpen > 0.001 ? new Float32Array(width * height) : null;
+  const needsLuma = Math.abs(clarity) > 0.001 || sharpen > 0.001 || (relightOn && rDepth > 0.001);
+  const srcLuma = needsLuma ? new Float32Array(width * height) : null;
   if (srcLuma) {
     for (let p = 0; p < width * height; p += 1) {
       const i = p * 4;
@@ -800,16 +844,54 @@ function renderFallback2D(
         const dist = Math.hypot((u - rCx) / Math.max(0.01, rRx), (v - rCy) / Math.max(0.01, rRy));
         const mask = 1 - smoothstep(rInner, rOuter, dist);
         const bgMask = 1 - mask;
+        let litPlane = 0;
         if (Math.abs(rSubj) > 0.001 && mask > 0.0005) {
-          const sGamma = Math.exp(-rSubj * 0.78 * mask);
-          const sr = Math.pow(Math.max(0, r), sGamma);
-          const sg = Math.pow(Math.max(0, g), sGamma);
-          const sb = Math.pow(Math.max(0, b), sGamma);
           const sLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-          const sHiProt = smoothstep(0.74, 1, sLum) * Math.max(0, rSubj) * 0.42 * mask;
-          r = Math.max(0, Math.min(1, sr + (r - sr) * sHiProt));
-          g = Math.max(0, Math.min(1, sg + (g - sg) * sHiProt));
-          b = Math.max(0, Math.min(1, sb + (b - sb) * sHiProt));
+          if (rSubj > 0) {
+            litPlane = smoothstep(0.06, 0.36, sLum) * (1 - smoothstep(0.76, 0.98, sLum) * 0.65);
+            const liftGain = 1 + rSubj * 0.85 * mask * litPlane;
+            r = shoulder(r * liftGain);
+            g = shoulder(g * liftGain);
+            b = shoulder(b * liftGain);
+          } else {
+            const sGamma = Math.exp(-rSubj * 0.78 * mask);
+            r = Math.max(0, Math.min(1, Math.pow(Math.max(0.0001, r), sGamma)));
+            g = Math.max(0, Math.min(1, Math.pow(Math.max(0.0001, g), sGamma)));
+            b = Math.max(0, Math.min(1, Math.pow(Math.max(0.0001, b), sGamma)));
+          }
+        }
+        if (mask > 0.0005 && (rDepth > 0.001 || rSubj > 0.001)) {
+          if (rDepth > 0.001) {
+            const sAmp = 0.042 * rDepth * mask;
+            r = Math.max(0, Math.min(1, r - Math.sin(r * 6.2831853) * sAmp));
+            g = Math.max(0, Math.min(1, g - Math.sin(g * 6.2831853) * sAmp));
+            b = Math.max(0, Math.min(1, b - Math.sin(b * 6.2831853) * sAmp));
+            if (srcLuma) {
+              const y0 = Math.max(0, y - 3);
+              const y1 = Math.min(height - 1, y + 3);
+              const x0 = Math.max(0, x - 3);
+              const x1 = Math.min(width - 1, x + 3);
+              const avg4 =
+                (srcLuma[y * width + x0] +
+                  srcLuma[y * width + x1] +
+                  srcLuma[y0 * width + x] +
+                  srcLuma[y1 * width + x]) *
+                0.25;
+              const dDiff = srcLuma[y * width + x] - avg4;
+              const dLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+              const dDelta = dDiff * rDepth * mask * 0.38 * 4 * dLum * (1 - dLum);
+              r = Math.max(0, Math.min(1, r + dDelta));
+              g = Math.max(0, Math.min(1, g + dDelta));
+              b = Math.max(0, Math.min(1, b + dDelta));
+            }
+          }
+          if (rSubj > 0.001) {
+            const cLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            const satComp = 1 + rSubj * (0.12 + 0.16 * rDepth) * mask * Math.max(litPlane, 0.25);
+            r = Math.max(0, Math.min(1, cLum + (r - cLum) * satComp));
+            g = Math.max(0, Math.min(1, cLum + (g - cLum) * satComp));
+            b = Math.max(0, Math.min(1, cLum + (b - cLum) * satComp));
+          }
         }
         if (rWarmth > 0.0005 && mask > 0.0005) {
           const wLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -820,14 +902,21 @@ function renderFallback2D(
         }
         if (Math.abs(rBg) > 0.001 && bgMask > 0.0005) {
           const bGamma = Math.exp(-rBg * 0.95 * bgMask);
-          const br = Math.pow(Math.max(0, r), bGamma);
-          const bgc = Math.pow(Math.max(0, g), bGamma);
-          const bb = Math.pow(Math.max(0, b), bGamma);
+          const br = Math.pow(Math.max(0.0001, r), bGamma);
+          const bgc = Math.pow(Math.max(0.0001, g), bGamma);
+          const bb = Math.pow(Math.max(0.0001, b), bGamma);
           const bLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
           const bHiProt = smoothstep(0.78, 1, bLum) * Math.max(0, rBg) * 0.35 * bgMask;
           r = Math.max(0, Math.min(1, br + (r - br) * bHiProt));
           g = Math.max(0, Math.min(1, bgc + (g - bgc) * bHiProt));
           b = Math.max(0, Math.min(1, bb + (b - bb) * bHiProt));
+          if (rBg < -0.001) {
+            const bgLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            const bgSat = Math.max(0, 1 + rBg * 0.2 * bgMask);
+            r = Math.max(0, Math.min(1, bgLum + (r - bgLum) * bgSat));
+            g = Math.max(0, Math.min(1, bgLum + (g - bgLum) * bgSat));
+            b = Math.max(0, Math.min(1, bgLum + (b - bgLum) * bgSat));
+          }
         }
       }
       if (srcLuma) {
