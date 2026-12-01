@@ -11,6 +11,14 @@ import {
   useState,
 } from 'react';
 import {
+  DEFAULT_COLLAGE_CONFIG,
+  createCollageItemFromCanvas,
+  pickDefaultGridLayout,
+  type CollageConfig,
+  type CollageItem,
+} from './collage-engine';
+import { CollageStudio } from './collage-studio';
+import {
   ASPECT_PRESETS,
   computeCenteredAspectRect,
   createDefaultCropState,
@@ -280,6 +288,10 @@ function createDefaultAdjustmentsForPreset(preset: LutPreset): ShaderAdjustments
 const INITIAL_DEFAULT_ADJUSTMENTS: ShaderAdjustments = createDefaultAdjustmentsForPreset(BUILTIN_PRESETS[0]);
 
 export default function Home() {
+  const [studioMode, setStudioMode] = useState<'darkroom' | 'collage'>('darkroom');
+  const [collageItems, setCollageItems] = useState<CollageItem[]>([]);
+  const [collageConfig, setCollageConfig] = useState<CollageConfig>(DEFAULT_COLLAGE_CONFIG);
+
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [activePhotoId, setActivePhotoId] = useState<string>('');
   const [filterSelectedOnly, setFilterSelectedOnly] = useState(false);
@@ -1621,6 +1633,137 @@ export default function Home() {
     return pool.filter((p) => p.selected !== false);
   };
 
+  // Render graded + cropped photos (with each photo's own 3D LUT & adjustments) into Collage Studio
+  const handleSendToCollage = async () => {
+    const selected = getSelectedExportList();
+    const targets = selected.length > 0 ? selected : activePhoto ? [activePhoto] : [];
+    if (targets.length === 0) {
+      setStudioMode('collage');
+      return;
+    }
+    setBusyText(`正在套用調色並帶入 ${targets.length} 張照片至拼貼…`);
+    try {
+      const tempCanvas = document.createElement('canvas');
+      const renderer = new WebGLLutRenderer(tempCanvas);
+      const nextItems: CollageItem[] = [];
+      const MAX_COLLAGE_SRC_EDGE = 2400;
+
+      for (let i = 0; i < targets.length; i++) {
+        const photo = targets[i];
+        let decodedBitmap: ImageBitmap | null = null;
+        try {
+          const photoPreset = resolvePhotoPreset(photo);
+          const lut = await loadPresetLut(photoPreset);
+          let source: CanvasImageSource = photo.original ?? photo.preview;
+          let srcW = photo.width;
+          let srcH = photo.height;
+
+          if (photo.file) {
+            const loadedImg = await loadImageFile(photo.file);
+            decodedBitmap = loadedImg.bitmap;
+            source = decodedBitmap;
+            srcW = loadedImg.width;
+            srcH = loadedImg.height;
+          }
+
+          // Cap source edge cleanly at 2400px for crisp collage export & safe memory
+          if (Math.max(srcW, srcH) > MAX_COLLAGE_SRC_EDGE) {
+            const scaled = makeScaledCanvas(source, srcW, srcH, MAX_COLLAGE_SRC_EDGE);
+            source = scaled;
+            srcW = scaled.width;
+            srcH = scaled.height;
+          }
+
+          let outW = srcW;
+          let outH = srcH;
+          if (!isCropDefault(photo.crop)) {
+            const geom = renderGeometryCanvas(source, srcW, srcH, photo.crop, true);
+            source = geom;
+            outW = geom.width;
+            outH = geom.height;
+          }
+
+          renderer.invalidateSource();
+          renderer.render(source, outW, outH, lut, `${photoPreset.id}:collage`, photo.adjustments);
+
+          // Copy rendered WebGL output to an independent 2D canvas
+          const itemCanvas = document.createElement('canvas');
+          itemCanvas.width = outW;
+          itemCanvas.height = outH;
+          const ctx = itemCanvas.getContext('2d');
+          if (ctx) {
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(tempCanvas, 0, 0, outW, outH);
+          }
+          nextItems.push(
+            createCollageItemFromCanvas(
+              `collage-${photo.id}-${Date.now()}-${i}`,
+              photo.name,
+              itemCanvas,
+              i,
+            ),
+          );
+        } finally {
+          if (decodedBitmap) decodedBitmap.close();
+        }
+      }
+
+      setCollageItems(nextItems);
+      setCollageConfig((prev) => ({
+        ...prev,
+        gridLayoutId: pickDefaultGridLayout(nextItems.length),
+      }));
+      setStudioMode('collage');
+      showToast(`已帶入 ${nextItems.length} 張暗房修好色的照片至拼貼模式`, 2400);
+    } catch {
+      showToast('帶入拼貼失敗，請再試一次', 4000);
+    } finally {
+      setBusyText('');
+    }
+  };
+
+  // Add extra local image files directly inside Collage Studio
+  const handleAddCollageFiles = async (fileList: FileList | File[]) => {
+    const arr = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (arr.length === 0) return;
+    setBusyText(`正在加入 ${arr.length} 張拼貼照片…`);
+    try {
+      const added: CollageItem[] = [];
+      const baseIndex = collageItems.length;
+      for (let i = 0; i < arr.length; i++) {
+        const file = arr[i];
+        const { bitmap, width, height } = await loadImageFile(file);
+        try {
+          const itemCanvas = makeScaledCanvas(bitmap, width, height, 2400);
+          added.push(
+            createCollageItemFromCanvas(
+              `collage-add-${Date.now()}-${i}`,
+              file.name.replace(/\.[^.]+$/, ''),
+              itemCanvas,
+              baseIndex + i,
+            ),
+          );
+        } finally {
+          bitmap.close();
+        }
+      }
+      setCollageItems((prev) => {
+        const next = [...prev, ...added];
+        setCollageConfig((cfg) => ({
+          ...cfg,
+          gridLayoutId: pickDefaultGridLayout(next.length),
+        }));
+        return next;
+      });
+      showToast(`已加入 ${added.length} 張拼貼照片`, 2000);
+    } catch {
+      showToast('部分照片無法讀取，請確認為 JPG / PNG / WebP', 4000);
+    } finally {
+      setBusyText('');
+    }
+  };
+
   // Export a single photo (defaults to currently viewed photo)
   const handleExportSingle = async (targetPhoto?: PhotoItem) => {
     const target = targetPhoto ?? activePhoto;
@@ -1934,72 +2077,103 @@ export default function Home() {
     <div className="studio-shell">
       {/* ==================== Top Header ==================== */}
       <header className="studio-header">
-        <div className="brand-group">
-          <div className="brand-mark" aria-hidden="true">F</div>
-          <div className="brand-text">
-            <h1>
-              濾光室<span className="brand-en"> Filterroom</span>
-            </h1>
-            <span>3D LUT DARKROOM • {gpuActive ? 'WEBGL GPU' : '2D ENGINE'}</span>
+        <div className="header-left-group">
+          <div className="brand-group">
+            <div className="brand-mark" aria-hidden="true">F</div>
+            <div className="brand-text">
+              <h1>
+                濾光室<span className="brand-en"> Filterroom</span>
+              </h1>
+              <span>3D LUT DARKROOM • {gpuActive ? 'WEBGL GPU' : '2D ENGINE'}</span>
+            </div>
+          </div>
+
+          <div className="mode-switcher" role="tablist" aria-label="工作模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioMode === 'darkroom'}
+              className={`mode-switch-btn ${studioMode === 'darkroom' ? 'active' : ''}`}
+              onClick={() => setStudioMode('darkroom')}
+            >
+              暗房修圖
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioMode === 'collage'}
+              className={`mode-switch-btn ${studioMode === 'collage' ? 'active' : ''}`}
+              onClick={() => {
+                if (collageItems.length === 0) {
+                  void handleSendToCollage();
+                } else {
+                  setStudioMode('collage');
+                }
+              }}
+            >
+              照片拼貼
+            </button>
           </div>
         </div>
 
-        <div className="header-center" role="toolbar" aria-label="預覽工具">
-          <button
-            type="button"
-            className="tool-btn"
-            onClick={handleUndo}
-            disabled={!historyNav.canUndo}
-            title="還原上一步 (Ctrl/Cmd + Z)"
-          >
-            ↶ 還原
-          </button>
-          <button
-            type="button"
-            className="tool-btn"
-            onClick={handleRedo}
-            disabled={!historyNav.canRedo}
-            title="重做 (Ctrl/Cmd + Shift + Z)"
-          >
-            ↷ 重做
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${splitMode ? 'active' : ''}`}
-            onClick={() => setSplitMode((v) => !v)}
-            disabled={!activePhoto}
-          >
-            ◧ Before / After
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${peekOriginal ? 'active' : ''}`}
-            onPointerDown={() => setPeekOriginal(true)}
-            onPointerUp={() => setPeekOriginal(false)}
-            onPointerLeave={() => setPeekOriginal(false)}
-            onPointerCancel={() => setPeekOriginal(false)}
-            disabled={!activePhoto}
-          >
-            ◉ 按住看原圖 (Space)
-          </button>
-          <button
-            type="button"
-            className="tool-btn"
-            onClick={handleResetAdjustments}
-            disabled={!activePhoto}
-          >
-            ↺ 重設微調
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${shortcutsOpen ? 'active' : ''}`}
-            onClick={() => setShortcutsOpen((v) => !v)}
-            title="鍵盤快捷鍵說明 (?)"
-            aria-label="鍵盤快捷鍵說明"
-          >
-            ?
-          </button>
-        </div>
+        {studioMode === 'darkroom' && (
+          <div className="header-center" role="toolbar" aria-label="預覽工具">
+            <button
+              type="button"
+              className="tool-btn"
+              onClick={handleUndo}
+              disabled={!historyNav.canUndo}
+              title="還原上一步 (Ctrl/Cmd + Z)"
+            >
+              ↶ 還原
+            </button>
+            <button
+              type="button"
+              className="tool-btn"
+              onClick={handleRedo}
+              disabled={!historyNav.canRedo}
+              title="重做 (Ctrl/Cmd + Shift + Z)"
+            >
+              ↷ 重做
+            </button>
+            <button
+              type="button"
+              className={`tool-btn ${splitMode ? 'active' : ''}`}
+              onClick={() => setSplitMode((v) => !v)}
+              disabled={!activePhoto}
+            >
+              ◧ Before / After
+            </button>
+            <button
+              type="button"
+              className={`tool-btn ${peekOriginal ? 'active' : ''}`}
+              onPointerDown={() => setPeekOriginal(true)}
+              onPointerUp={() => setPeekOriginal(false)}
+              onPointerLeave={() => setPeekOriginal(false)}
+              onPointerCancel={() => setPeekOriginal(false)}
+              disabled={!activePhoto}
+            >
+              ◉ 按住看原圖 (Space)
+            </button>
+            <button
+              type="button"
+              className="tool-btn"
+              onClick={handleResetAdjustments}
+              disabled={!activePhoto}
+            >
+              ↺ 重設微調
+            </button>
+            <button
+              type="button"
+              className={`tool-btn ${shortcutsOpen ? 'active' : ''}`}
+              onClick={() => setShortcutsOpen((v) => !v)}
+              title="鍵盤快捷鍵說明 (?)"
+              aria-label="鍵盤快捷鍵說明"
+            >
+              ?
+            </button>
+          </div>
+        )}
 
         {/* Desktop Header Actions (> 960px) */}
         <div className="header-actions desktop-only">
@@ -2231,56 +2405,69 @@ export default function Home() {
         />
       )}
 
-      {/* Mobile Quick Toolbar (<= 960px) */}
-      <div className="mobile-quick-bar" role="toolbar" aria-label="手機快捷工具列">
-        <button
-          type="button"
-          className="mobile-quick-btn"
-          onClick={handleUndo}
-          disabled={!historyNav.canUndo}
-          aria-label="還原"
-        >
-          ↶
-        </button>
-        <button
-          type="button"
-          className="mobile-quick-btn"
-          onClick={handleRedo}
-          disabled={!historyNav.canRedo}
-          aria-label="重做"
-        >
-          ↷
-        </button>
-        <button
-          type="button"
-          className={`mobile-quick-btn ${splitMode ? 'active' : ''}`}
-          onClick={() => setSplitMode((v) => !v)}
-          disabled={!activePhoto}
-        >
-          ◧ 對比
-        </button>
-        <button
-          type="button"
-          className={`mobile-quick-btn ${peekOriginal ? 'active' : ''}`}
-          onPointerDown={() => setPeekOriginal(true)}
-          onPointerUp={() => setPeekOriginal(false)}
-          onPointerLeave={() => setPeekOriginal(false)}
-          onPointerCancel={() => setPeekOriginal(false)}
-          disabled={!activePhoto}
-        >
-          ◉ 原圖
-        </button>
-        <button
-          type="button"
-          className="mobile-quick-btn"
-          onClick={handleResetAdjustments}
-          disabled={!activePhoto}
-        >
-          ↺ 重設
-        </button>
-      </div>
+      {/* Mobile Quick Toolbar (<= 960px, Darkroom mode only) */}
+      {studioMode === 'darkroom' && (
+        <div className="mobile-quick-bar" role="toolbar" aria-label="手機快捷工具列">
+          <button
+            type="button"
+            className="mobile-quick-btn"
+            onClick={handleUndo}
+            disabled={!historyNav.canUndo}
+            aria-label="還原"
+          >
+            ↶
+          </button>
+          <button
+            type="button"
+            className="mobile-quick-btn"
+            onClick={handleRedo}
+            disabled={!historyNav.canRedo}
+            aria-label="重做"
+          >
+            ↷
+          </button>
+          <button
+            type="button"
+            className={`mobile-quick-btn ${splitMode ? 'active' : ''}`}
+            onClick={() => setSplitMode((v) => !v)}
+            disabled={!activePhoto}
+          >
+            ◧ 對比
+          </button>
+          <button
+            type="button"
+            className={`mobile-quick-btn ${peekOriginal ? 'active' : ''}`}
+            onPointerDown={() => setPeekOriginal(true)}
+            onPointerUp={() => setPeekOriginal(false)}
+            onPointerLeave={() => setPeekOriginal(false)}
+            onPointerCancel={() => setPeekOriginal(false)}
+            disabled={!activePhoto}
+          >
+            ◉ 原圖
+          </button>
+          <button
+            type="button"
+            className="mobile-quick-btn"
+            onClick={handleResetAdjustments}
+            disabled={!activePhoto}
+          >
+            ↺ 重設
+          </button>
+        </div>
+      )}
 
       {/* ==================== Main Workspace ==================== */}
+      {studioMode === 'collage' ? (
+        <CollageStudio
+          items={collageItems}
+          config={collageConfig}
+          onItemsChange={setCollageItems}
+          onConfigChange={setCollageConfig}
+          onAddFiles={handleAddCollageFiles}
+          onSyncFromDarkroom={handleSendToCollage}
+          showToast={showToast}
+        />
+      ) : (
       <div className="studio-body">
         <section className="stage-column">
           {/* Canvas Stage */}
@@ -2570,6 +2757,15 @@ export default function Home() {
                     title="將目前這張照片的 LUT、光影、細節、HSL、底片質感與漏光複製到所有已勾選照片（保留各自裁切）"
                   >
                     套用這張調色到已勾選（{selectedCount} 張）
+                  </button>
+                  <button
+                    type="button"
+                    className="batch-mini-btn collage-cta"
+                    onClick={() => void handleSendToCollage()}
+                    disabled={!activePhoto || !!busyText}
+                    title="將目前已勾選且套用各自 3D LUT、調色與裁切的照片直接帶入照片拼貼模式"
+                  >
+                    ⊞ 拼貼已勾選（{selectedCount > 0 ? selectedCount : 1} 張）
                   </button>
                   <button
                     type="button"
@@ -3647,6 +3843,7 @@ export default function Home() {
           </div>
         </aside>
       </div>
+      )}
 
       {/* LUT Grid Overview Modal */}
       {lutGridOpen && (
