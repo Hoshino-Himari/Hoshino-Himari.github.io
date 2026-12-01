@@ -34,13 +34,13 @@ export const CATEGORY_LIST: { id: PresetCategory; label: string }[] = [
 export type SampleCategory = Exclude<PresetCategory, 'featured' | 'favorites' | 'custom'>;
 
 export const CATEGORY_SAMPLES: Record<SampleCategory, { src: string; label: string }> = {
-  film: { src: '/samples/film.jpg', label: '底片街景範例' },
-  cinema: { src: '/samples/cinema.jpg', label: '電影黃昏範例' },
-  japanese: { src: '/samples/japanese.jpg', label: '日系濱海範例' },
-  portrait: { src: '/samples/portrait.jpg', label: '人像柔光範例' },
-  vintage: { src: '/samples/vintage.jpg', label: '復古咖啡範例' },
-  bw: { src: '/samples/bw.jpg', label: '黑白建築範例' },
-  night: { src: '/samples/night.jpg', label: '雨夜霓虹範例' },
+  film: { src: '/samples/film.jpg?v=sooc2', label: '底片街景範例' },
+  cinema: { src: '/samples/cinema.jpg?v=sooc2', label: '電影黃昏範例' },
+  japanese: { src: '/samples/japanese.jpg?v=sooc2', label: '日系濱海範例' },
+  portrait: { src: '/samples/portrait.jpg?v=sooc2', label: '人像柔光範例' },
+  vintage: { src: '/samples/vintage.jpg?v=sooc2', label: '復古咖啡範例' },
+  bw: { src: '/samples/bw.jpg?v=sooc2', label: '黑白建築範例' },
+  night: { src: '/samples/night.jpg?v=sooc2', label: '雨夜霓虹範例' },
 };
 
 export function getSampleCategoryForPreset(preset: LutPreset): SampleCategory {
