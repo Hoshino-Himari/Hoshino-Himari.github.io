@@ -1645,5 +1645,75 @@ input:focus-visible {
   gap: 6px;
 }
 
+/* Radial Relight canvas overlay */
+.relight-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  overflow: hidden;
+}
 
+.relight-ring {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 224, 150, 0.36);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  transition: border-color 0.14s ease, opacity 0.14s ease;
+}
 
+.relight-ring.dragging {
+  border-color: rgba(245, 165, 36, 0.85);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 0 24px rgba(245, 165, 36, 0.12);
+}
+
+.relight-handle {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 232, 178, 0.78);
+  background: rgba(16, 17, 20, 0.48);
+  box-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  padding: 0;
+  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.relight-handle::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.relight-handle:hover,
+.relight-handle.dragging {
+  border-color: var(--accent);
+  background: rgba(245, 165, 36, 0.22);
+  transform: translate(-50%, -50%) scale(1.12);
+}
+
+.relight-handle.dragging {
+  cursor: grabbing;
+}
+
+.relight-shape-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.relight-actions-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}

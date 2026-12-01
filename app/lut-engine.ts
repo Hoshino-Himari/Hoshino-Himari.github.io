@@ -112,10 +112,13 @@ export const LIGHT_LEAK_STYLES: {
   },
 ];
 
+export type RelightShape = 'circle' | 'portrait' | 'landscape';
+
 export type ShaderAdjustments = {
   lutIntensity: number; // 0..100
   skinProtect: number;  // 0..100
-  exposure: number;     // -100..100 -> -2..+2 EV
+  exposure: number;     // -100..100 -> -1.8..+1.8 EV (with filmic highlight shoulder)
+  brightness: number;   // -100..100 -> midtone gamma lift with highlight protection
   contrast: number;     // -100..100
   highlights: number;   // -100..100
   shadows: number;      // -100..100
@@ -133,6 +136,15 @@ export type ShaderAdjustments = {
   hslOrangeSat: number; // -100..100
   hslRedHue: number;    // -100..100
   hslRedSat: number;    // -100..100
+  relightEnabled: boolean;
+  relightX: number;         // 0..1
+  relightY: number;         // 0..1
+  relightSubject: number;   // -50..100
+  relightBg: number;        // -60..30
+  relightWarmth: number;    // 0..10 (%)
+  relightSize: number;      // 15..100
+  relightShape: RelightShape;
+  relightFeather: number;   // 20..100
   grain: number;        // 0..100
   halation: number;     // 0..100
   vignette: number;     // 0..100
@@ -147,6 +159,7 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   lutIntensity: 85,
   skinProtect: 0,
   exposure: 0,
+  brightness: 0,
   contrast: 0,
   highlights: 0,
   shadows: 0,
@@ -164,6 +177,15 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   hslOrangeSat: 0,
   hslRedHue: 0,
   hslRedSat: 0,
+  relightEnabled: false,
+  relightX: 0.5,
+  relightY: 0.5,
+  relightSubject: 35,
+  relightBg: -15,
+  relightWarmth: 2,
+  relightSize: 48,
+  relightShape: 'portrait',
+  relightFeather: 75,
   grain: 0,
   halation: 0,
   vignette: 0,
@@ -577,13 +599,46 @@ export function applyAdjustmentsToRgb(
   let g = g0;
   let b = b0;
 
-  // Exposure
+  const smooth = (edge0: number, edge1: number, x: number) => {
+    const t = clamp01((x - edge0) / (edge1 - edge0));
+    return t * t * (3 - 2 * t);
+  };
+  const filmicShoulder = (x: number) =>
+    x <= 0.78 ? clamp01(x) : 0.78 + 0.22 * (1 - Math.exp(-(x - 0.78) / 0.22));
+
+  // 1. Exposure (with Filmic Highlight Shoulder above 0.78)
   const ev = (adj.exposure / 100) * 1.8;
   if (Math.abs(ev) > 1e-4) {
     const mult = 2 ** ev;
-    r = clamp01(r * mult);
-    g = clamp01(g * mult);
-    b = clamp01(b * mult);
+    if (ev > 0) {
+      r = filmicShoulder(r * mult);
+      g = filmicShoulder(g * mult);
+      b = filmicShoulder(b * mult);
+    } else {
+      r = clamp01(r * mult);
+      g = clamp01(g * mult);
+      b = clamp01(b * mult);
+    }
+  }
+
+  // 1b. Brightness (midtone Gamma curve with smooth highlight protection)
+  const bright = (adj.brightness ?? 0) / 100;
+  if (Math.abs(bright) > 1e-4) {
+    const gamma = Math.exp(-bright * 0.85);
+    const lr = Math.pow(Math.max(0, r), gamma);
+    const lg = Math.pow(Math.max(0, g), gamma);
+    const lb = Math.pow(Math.max(0, b), gamma);
+    if (bright > 0) {
+      const bLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const hiProt = smooth(0.76, 1.0, bLum) * bright * 0.35;
+      r = clamp01(lr + (r - lr) * hiProt);
+      g = clamp01(lg + (g - lg) * hiProt);
+      b = clamp01(lb + (b - lb) * hiProt);
+    } else {
+      r = clamp01(lr);
+      g = clamp01(lg);
+      b = clamp01(lb);
+    }
   }
 
   // Temperature & Tint
@@ -593,15 +648,30 @@ export function applyAdjustmentsToRgb(
   g = clamp01(g - tint * 0.75);
   b = clamp01(b - temp + tint * 0.45);
 
-  // Highlights & Shadows
+  // Highlights & Enhanced Toe-Preserving Shadows
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  const shMask = (1 - lum) * (1 - lum);
+  const shAmt = adj.shadows / 100;
+  if (shAmt > 0.0005) {
+    const toeGuard = smooth(0.0, 0.06, lum);
+    const shCurve = Math.pow(1 - lum, 2.2) * (0.25 + 0.75 * toeGuard);
+    const gain = 1 + shAmt * 0.95 * shCurve;
+    const lift = shAmt * 0.26 * shCurve * toeGuard;
+    r = filmicShoulder(r * gain + lift);
+    g = filmicShoulder(g * gain + lift);
+    b = filmicShoulder(b * gain + lift);
+  } else if (shAmt < -0.0005) {
+    const shDelta = shAmt * 0.28 * Math.pow(1 - lum, 2.2);
+    r = clamp01(r + shDelta);
+    g = clamp01(g + shDelta);
+    b = clamp01(b + shDelta);
+  }
   const hiMask = lum * lum;
-  const shDelta = (adj.shadows / 100) * 0.24 * shMask;
-  const hiDelta = (adj.highlights / 100) * 0.22 * hiMask;
-  r = clamp01(r + shDelta + hiDelta);
-  g = clamp01(g + shDelta + hiDelta);
-  b = clamp01(b + shDelta + hiDelta);
+  const hiDelta = (adj.highlights / 100) * 0.24 * hiMask;
+  if (Math.abs(hiDelta) > 1e-4) {
+    r = clamp01(r + hiDelta);
+    g = clamp01(g + hiDelta);
+    b = clamp01(b + hiDelta);
+  }
 
   // Contrast
   const contrast = 1 + (adj.contrast / 100) * 0.65;

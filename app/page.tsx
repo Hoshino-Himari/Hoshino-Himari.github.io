@@ -37,6 +37,7 @@ import {
   LIGHT_LEAK_STYLES,
   parseCubeLut,
   type LightLeakStyle,
+  type RelightShape,
   type ShaderAdjustments,
 } from './lut-engine';
 import {
@@ -56,6 +57,7 @@ import {
   composeFramedCanvas,
   computeHistogram,
   formatQuartzDate,
+  getRelightRadii,
   loadImageFile,
   WebGLLutRenderer,
   type FrameStyle,
@@ -137,6 +139,7 @@ const COLOR_SLIDERS: SliderSpec[] = [
   { key: 'lutIntensity', label: 'LUT 強度', min: 0, max: 100, defaultVal: 90 },
   { key: 'skinProtect', label: '膚色保護 Skin Protect', min: 0, max: 100, defaultVal: 0 },
   { key: 'exposure', label: '曝光 Exposure', min: -100, max: 100, defaultVal: 0 },
+  { key: 'brightness', label: '亮度 Brightness', min: -100, max: 100, defaultVal: 0 },
   { key: 'contrast', label: '對比 Contrast', min: -100, max: 100, defaultVal: 0 },
   { key: 'highlights', label: '高光 Highlights', min: -100, max: 100, defaultVal: 0 },
   { key: 'shadows', label: '陰影 Shadows', min: -100, max: 100, defaultVal: 0 },
@@ -144,6 +147,20 @@ const COLOR_SLIDERS: SliderSpec[] = [
   { key: 'tint', label: '色調 Tint', min: -100, max: 100, defaultVal: 0 },
   { key: 'saturation', label: '飽和度 Saturation', min: -100, max: 100, defaultVal: 0 },
   { key: 'fade', label: '霧面淡化 Fade', min: 0, max: 100, defaultVal: 0 },
+];
+
+const RELIGHT_SHAPES: { id: RelightShape; label: string }[] = [
+  { id: 'circle', label: '圓形' },
+  { id: 'portrait', label: '直立人像' },
+  { id: 'landscape', label: '橫向橢圓' },
+];
+
+const RELIGHT_SLIDERS: SliderSpec[] = [
+  { key: 'relightSubject', label: '主體補光 Subject', min: -50, max: 100, defaultVal: 35 },
+  { key: 'relightBg', label: '背景亮度 Background', min: -60, max: 30, defaultVal: -15 },
+  { key: 'relightWarmth', label: '氣色加暖 Warmth', min: 0, max: 10, defaultVal: 2 },
+  { key: 'relightSize', label: '光圈大小 Size', min: 15, max: 100, defaultVal: 48 },
+  { key: 'relightFeather', label: '邊緣羽化 Feather', min: 20, max: 100, defaultVal: 75 },
 ];
 
 const DETAIL_SLIDERS: SliderSpec[] = [
@@ -272,6 +289,9 @@ export default function Home() {
   const [captionText, setCaptionText] = useState('');
   const [exportFormat, setExportFormat] = useState<ExportFormat>('image/jpeg');
 
+  const [relightOpen, setRelightOpen] = useState(false);
+  const [showRelightGuide, setShowRelightGuide] = useState(true);
+  const [draggingRelight, setDraggingRelight] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [hslOpen, setHslOpen] = useState(false);
   const [canPickDirectory, setCanPickDirectory] = useState(false);
@@ -1161,7 +1181,11 @@ export default function Home() {
           adjustments: { ...p.adjustments },
           crop: { ...p.crop, rect: { ...p.crop.rect } },
         });
-        const nextAdj = { ...srcAdj };
+        const nextAdj: ShaderAdjustments = {
+          ...srcAdj,
+          relightX: p.adjustments.relightX,
+          relightY: p.adjustments.relightY,
+        };
         pushPhotoSnapshot(
           {
             photoId: p.id,
@@ -1178,7 +1202,7 @@ export default function Home() {
         };
       }),
     );
-    showToast(`已將這張的調色套用到已勾選的 ${targets.length} 張照片（各自裁切保留）`, 4000);
+    showToast(`已將這張的調色套用到已勾選的 ${targets.length} 張照片（保留各自裁切與補光位置）`, 4000);
   };
 
   // Non-destructive crop & geometry handlers (stored independently per photo)
@@ -1570,10 +1594,12 @@ export default function Home() {
     setCropDrag(handle);
   };
 
-  // Split divider, crop box, & zoom-pan pointer handlers
+  // Split divider, crop box, radial relight handle, & zoom-pan pointer handlers
   const handleStagePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (zoom <= 1 || e.button !== 0 || draggingSplit || cropDrag) return;
-    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .crop-box, .crop-handle')) return;
+    if (zoom <= 1 || e.button !== 0 || draggingSplit || cropDrag || draggingRelight) return;
+    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .crop-box, .crop-handle, .relight-handle')) {
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     panStartRef.current = {
       clientX: e.clientX,
@@ -1585,6 +1611,20 @@ export default function Home() {
   };
 
   const handleStagePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (draggingRelight && stageWrapperRef.current) {
+      const rect = stageWrapperRef.current.getBoundingClientRect();
+      const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      const ny = Math.max(0.02, Math.min(0.98, (e.clientY - rect.top) / Math.max(1, rect.height)));
+      updateActivePhoto((p) => ({
+        ...p,
+        adjustments: {
+          ...p.adjustments,
+          relightX: Math.round(nx * 1000) / 1000,
+          relightY: Math.round(ny * 1000) / 1000,
+        },
+      }));
+      return;
+    }
     if (cropDrag && cropDragStartRef.current && activePhoto) {
       const start = cropDragStartRef.current;
       const dx = (e.clientX - start.clientX) / start.boxW;
@@ -1623,6 +1663,7 @@ export default function Home() {
   };
 
   const handleStagePointerUp = () => {
+    if (draggingRelight) setDraggingRelight(false);
     if (cropDrag) {
       setCropDrag(null);
       cropDragStartRef.current = null;
@@ -1633,7 +1674,7 @@ export default function Home() {
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (isCropMode) return;
-    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider')) return;
+    if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .relight-handle')) return;
     if (zoom > 1.05 || zoom < 0.95) {
       resetZoom();
     } else {
@@ -1840,7 +1881,10 @@ export default function Home() {
                   className="canvas-wrapper"
                   style={{
                     transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                    transition: panning || draggingSplit || cropDrag ? 'none' : 'transform 0.14s ease-out',
+                    transition:
+                      panning || draggingSplit || cropDrag || draggingRelight
+                        ? 'none'
+                        : 'transform 0.14s ease-out',
                   }}
                 >
                   <canvas ref={displayCanvasRef} className="stage-canvas" />
@@ -1860,6 +1904,44 @@ export default function Home() {
                       <canvas ref={originalCanvasRef} />
                     </div>
                   )}
+
+                  {/* Interactive Radial Relight Guide & Draggable Center Point */}
+                  {!isCropMode && !peekOriginal && adjustments.relightEnabled && showRelightGuide && (() => {
+                    const dims = getCroppedDimensions(activePhoto.width, activePhoto.height, activeCrop);
+                    const { rx, ry } = getRelightRadii(
+                      dims.width,
+                      dims.height,
+                      adjustments.relightSize,
+                      adjustments.relightShape,
+                    );
+                    const cxPct = `${(adjustments.relightX * 100).toFixed(2)}%`;
+                    const cyPct = `${(adjustments.relightY * 100).toFixed(2)}%`;
+                    return (
+                      <div className="relight-overlay" aria-hidden="false">
+                        <div
+                          className={`relight-ring ${draggingRelight ? 'dragging' : ''}`}
+                          style={{
+                            left: cxPct,
+                            top: cyPct,
+                            width: `${(rx * 200).toFixed(2)}%`,
+                            height: `${(ry * 200).toFixed(2)}%`,
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className={`relight-handle ${draggingRelight ? 'dragging' : ''}`}
+                          style={{ left: cxPct, top: cyPct }}
+                          aria-label="拖曳移動局部補光中心點"
+                          title="拖曳移動補光中心至人物或主體"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            setDraggingRelight(true);
+                          }}
+                        />
+                      </div>
+                    );
+                  })()}
 
                   {!isCropMode && splitMode && !peekOriginal && (
                     <button
@@ -2252,6 +2334,133 @@ export default function Home() {
                       </div>
                     );
                   })}
+                </div>
+
+                {/* Collapsible: Radial Relight (Subject Soft Light & Background Control) */}
+                <div className="accordion-card">
+                  <button
+                    type="button"
+                    className="accordion-head"
+                    aria-expanded={relightOpen}
+                    onClick={() => setRelightOpen((v) => !v)}
+                  >
+                    <span className="accordion-head-left">
+                      <span>局部補光（人物／主體）</span>
+                      {adjustments.relightEnabled && (
+                        <i className="accordion-dot" aria-label="已啟用" />
+                      )}
+                    </span>
+                    <span className={`accordion-chevron ${relightOpen ? 'open' : ''}`} aria-hidden="true">
+                      ▾
+                    </span>
+                  </button>
+                  {relightOpen && (
+                    <div className="accordion-body">
+                      <div className="toggle-row">
+                        <div className="toggle-row-info">
+                          <strong>開啟局部補光</strong>
+                          <span>可直接在畫布拖曳光圈中心至人物或主體</span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={adjustments.relightEnabled}
+                          className={`switch-btn ${adjustments.relightEnabled ? 'on' : ''}`}
+                          onClick={() =>
+                            updateActivePhoto((p) => ({
+                              ...p,
+                              adjustments: {
+                                ...p.adjustments,
+                                relightEnabled: !p.adjustments.relightEnabled,
+                              },
+                            }))
+                          }
+                        />
+                      </div>
+
+                      <div className="relight-actions-row">
+                        <button
+                          type="button"
+                          className={`transform-btn ${showRelightGuide ? 'active' : ''}`}
+                          disabled={!adjustments.relightEnabled}
+                          onClick={() => setShowRelightGuide((v) => !v)}
+                          title="顯示或隱藏畫布上的光圈輔助線"
+                        >
+                          {showRelightGuide ? '◎ 隱藏輔助線' : '◎ 顯示輔助線'}
+                        </button>
+                        <button
+                          type="button"
+                          className="transform-btn"
+                          disabled={
+                            !adjustments.relightEnabled ||
+                            (Math.abs(adjustments.relightX - 0.5) < 0.005 &&
+                              Math.abs(adjustments.relightY - 0.5) < 0.005)
+                          }
+                          onClick={() =>
+                            updateActivePhoto((p) => ({
+                              ...p,
+                              adjustments: { ...p.adjustments, relightX: 0.5, relightY: 0.5 },
+                            }))
+                          }
+                          title="將局部補光中心重設回畫面正中央"
+                        >
+                          ⌖ 置中重設
+                        </button>
+                      </div>
+
+                      <div className="relight-shape-row" role="group" aria-label="補光光圈形狀">
+                        {RELIGHT_SHAPES.map((shape) => (
+                          <button
+                            key={shape.id}
+                            type="button"
+                            className={`aspect-btn ${adjustments.relightShape === shape.id ? 'active' : ''}`}
+                            disabled={!adjustments.relightEnabled}
+                            onClick={() =>
+                              updateActivePhoto((p) => ({
+                                ...p,
+                                adjustments: { ...p.adjustments, relightShape: shape.id },
+                              }))
+                            }
+                          >
+                            {shape.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {RELIGHT_SLIDERS.map((s) => {
+                        const val = adjustments[s.key];
+                        const isChanged = val !== s.defaultVal;
+                        return (
+                          <label
+                            key={s.key}
+                            className="slider-row"
+                            onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
+                            title="雙擊恢復預設值"
+                          >
+                            <div className="slider-row-head">
+                              <span>{s.label}</span>
+                              <output className={`slider-val ${isChanged ? 'changed' : ''}`}>
+                                {s.key === 'relightWarmth'
+                                  ? `${val}%`
+                                  : val > 0 && s.min < 0
+                                    ? `+${val}`
+                                    : val}
+                              </output>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={s.min}
+                              max={s.max}
+                              value={val}
+                              disabled={!adjustments.relightEnabled}
+                              onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Collapsible: Details (Clarity & Sharpen) */}
