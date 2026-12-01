@@ -2315,3 +2315,452 @@ input:focus-visible {
 }
 
 
+
+/* ==================== Mode Switcher & Collage Studio ==================== */
+
+.header-left-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.mode-switcher {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.mode-switch-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 6px;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mode-switch-btn:hover {
+  color: var(--text-primary);
+}
+
+.mode-switch-btn.active {
+  background: var(--accent);
+  color: #111317;
+  box-shadow: 0 2px 8px rgba(245, 165, 36, 0.28);
+}
+
+.batch-mini-btn.collage-cta {
+  border-color: rgba(125, 211, 252, 0.42);
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+}
+
+.batch-mini-btn.collage-cta:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.24);
+  color: #ffffff;
+}
+
+.collage-canvas {
+  cursor: grab;
+  touch-action: none;
+}
+
+.collage-canvas:active {
+  cursor: grabbing;
+}
+
+.collage-stage-hint {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(12, 14, 18, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+
+.collage-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.collage-empty-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* Bottom Collage Photo Tray */
+.collage-tray {
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.collage-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.collage-tray-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.collage-tray-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+}
+
+.collage-thumb-card {
+  position: relative;
+  flex-shrink: 0;
+  width: 96px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1.5px solid var(--border);
+  background: #0d0f13;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.collage-thumb-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(245, 165, 36, 0.2);
+}
+
+.collage-thumb-canvas {
+  display: block;
+  width: 96px;
+  height: 64px;
+  object-fit: cover;
+}
+
+.collage-thumb-idx {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(10, 12, 16, 0.78);
+  color: #f3f4f6;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.collage-thumb-controls {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: #14171e;
+  border-top: 1px solid var(--border);
+}
+
+.collage-thumb-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+}
+
+.collage-thumb-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.collage-thumb-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.collage-thumb-btn:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+}
+
+/* Right Collage Inspector */
+.collage-mode-tabs {
+  grid-template-columns: repeat(2, 1fr) !important;
+}
+
+.collage-section {
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.collage-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.collage-style-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.collage-pill {
+  flex: 1;
+  min-width: 48px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+  transition: all 0.15s ease;
+}
+
+.collage-pill:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  color: var(--text-primary);
+}
+
+.collage-pill.active {
+  background: var(--accent-soft);
+  border-color: rgba(245, 165, 36, 0.55);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.collage-swatch-name {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.collage-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.collage-swatch {
+  aspect-ratio: 1;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.collage-swatch:hover {
+  transform: scale(1.1);
+}
+
+.collage-swatch.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(245, 165, 36, 0.35);
+  transform: scale(1.12);
+}
+
+.collage-layout-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.collage-layout-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.collage-layout-btn:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  color: var(--text-primary);
+}
+
+.collage-layout-btn.active {
+  background: var(--accent-soft);
+  border-color: rgba(245, 165, 36, 0.55);
+  color: var(--accent);
+}
+
+.collage-layout-svg {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.collage-random-btn {
+  width: 100%;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 165, 36, 0.45);
+  background: linear-gradient(135deg, rgba(245, 165, 36, 0.22), rgba(245, 165, 36, 0.08));
+  color: #fde68a;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: transform 0.12s ease, background 0.15s ease;
+}
+
+.collage-random-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(245, 165, 36, 0.34), rgba(245, 165, 36, 0.16));
+  transform: translateY(-1px);
+}
+
+.collage-random-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.collage-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.collage-switch {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.collage-switch.active {
+  background: var(--accent-soft);
+  border-color: rgba(245, 165, 36, 0.55);
+  color: var(--accent);
+}
+
+.collage-layer-card {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.collage-layer-name {
+  font-size: 11px;
+  color: var(--text-secondary);
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collage-shape-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.collage-shape-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 7px 4px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.collage-shape-btn.active {
+  background: var(--accent-soft);
+  border-color: rgba(245, 165, 36, 0.55);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.collage-shape-icon {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.collage-z-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.collage-export-box {
+  border-bottom: 0;
+  margin-bottom: 4px;
+}
+
+.collage-export-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 11px 14px;
+  font-size: 13.5px;
+}
+
+@media (max-width: 960px) {
+  .header-left-group {
+    gap: 8px;
+  }
+
+  .mode-switch-btn {
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+
+  /* In Collage Studio on mobile, mobile-quick-bar is hidden so stage sticks right below 52px header */
+  .canvas-stage.collage-stage {
+    top: 52px;
+    height: clamp(230px, 40dvh, 380px);
+  }
+
+  .collage-stage-hint {
+    bottom: 6px;
+    font-size: 10.5px;
+    padding: 3px 9px;
+  }
+}

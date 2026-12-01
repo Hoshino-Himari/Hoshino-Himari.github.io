@@ -1,0 +1,799 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  COLLAGE_ASPECTS,
+  COLLAGE_BG_SWATCHES,
+  COLLAGE_SHAPES,
+  GRID_LAYOUTS,
+  getCollageDimensions,
+  hitTestGridCell,
+  hitTestShapedLayer,
+  randomizeShapedCollage,
+  renderCollageCanvas,
+  type CollageConfig,
+  type CollageItem,
+  type CollageShapeId,
+  type GridLayoutSpec,
+} from './collage-engine';
+import { canvasToBlob } from './webgl-renderer';
+
+type CollageStudioProps = {
+  items: CollageItem[];
+  config: CollageConfig;
+  onItemsChange: React.Dispatch<React.SetStateAction<CollageItem[]>>;
+  onConfigChange: React.Dispatch<React.SetStateAction<CollageConfig>>;
+  onAddFiles: (files: FileList | File[]) => Promise<void>;
+  onSyncFromDarkroom: () => Promise<void>;
+  showToast: (msg: string, ms?: number) => void;
+};
+
+type DragState =
+  | { kind: 'grid-focus'; itemIndex: number; cellIndex: number; startX: number; startY: number; origFx: number; origFy: number; moved: boolean }
+  | { kind: 'shaped-move'; itemId: string; startX: number; startY: number; origX: number; origY: number; moved: boolean }
+  | { kind: 'pip-bg-focus'; startX: number; startY: number; origFx: number; origFy: number; moved: boolean };
+
+function LayoutMiniSvg({ layout }: { layout: GridLayoutSpec }) {
+  return (
+    <svg viewBox="0 0 36 36" className="collage-layout-svg" aria-hidden="true">
+      {layout.cells.map((c, idx) => (
+        <rect
+          key={idx}
+          x={c.x * 32 + 2 + (c.x > 0 ? 1 : 0)}
+          y={c.y * 32 + 2 + (c.y > 0 ? 1 : 0)}
+          width={Math.max(2, c.w * 32 - (c.x > 0 ? 1 : 0) - (c.x + c.w < 0.99 ? 1 : 0))}
+          height={Math.max(2, c.h * 32 - (c.y > 0 ? 1 : 0) - (c.y + c.h < 0.99 ? 1 : 0))}
+          rx="1.8"
+          fill="currentColor"
+          opacity="0.82"
+        />
+      ))}
+    </svg>
+  );
+}
+
+export function CollageStudio({
+  items,
+  config,
+  onItemsChange,
+  onConfigChange,
+  onAddFiles,
+  onSyncFromDarkroom,
+  showToast,
+}: CollageStudioProps) {
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const addInputRef = useRef<HTMLInputElement | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [swapSourceIndex, setSwapSourceIndex] = useState<number | null>(null);
+  const [exportFormat, setExportFormat] = useState<'image/jpeg' | 'image/png'>('image/jpeg');
+  const [exporting, setExporting] = useState(false);
+
+  // Resolve active shaped layer (defaults to top-most overlay item)
+  const overlayItems =
+    config.mode === 'shaped' && config.shapedStyle === 'pip'
+      ? items.length > 1
+        ? items.slice(1)
+        : items
+      : items;
+
+  const activeLayer =
+    overlayItems.find((it) => it.id === selectedId) ??
+    (overlayItems.length > 0 ? overlayItems[overlayItems.length - 1] : null);
+
+  // Render live preview canvas whenever items, config, selection, or swap state changes
+  useEffect(() => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    renderCollageCanvas(canvas, items, config, 1440, {
+      selectedId: config.mode === 'shaped' ? activeLayer?.id ?? null : null,
+      swapSourceIndex: config.mode === 'grid' ? swapSourceIndex : null,
+      showGuides: true,
+    });
+  }, [items, config, activeLayer?.id, swapSourceIndex]);
+
+  // Pointer interaction on Collage Canvas
+  const getNormPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return {
+      nx: (e.clientX - rect.left) / Math.max(1, rect.width),
+      ny: (e.clientY - rect.top) / Math.max(1, rect.height),
+      rectW: rect.width,
+      rectH: rect.height,
+    };
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (items.length === 0) return;
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const { nx, ny } = getNormPos(e);
+
+    if (config.mode === 'grid') {
+      const cellIdx = hitTestGridCell(nx, ny, canvas.width, canvas.height, config);
+      if (cellIdx < 0) return;
+      const itemIdx = cellIdx % items.length;
+      const item = items[itemIdx];
+      dragRef.current = {
+        kind: 'grid-focus',
+        itemIndex: itemIdx,
+        cellIndex: cellIdx,
+        startX: e.clientX,
+        startY: e.clientY,
+        origFx: item.focusX,
+        origFy: item.focusY,
+        moved: false,
+      };
+      return;
+    }
+
+    // Shaped mode
+    const hitId = hitTestShapedLayer(nx, ny, canvas.width, canvas.height, items, config);
+    if (hitId) {
+      setSelectedId(hitId);
+      const target = items.find((it) => it.id === hitId);
+      if (!target) return;
+      dragRef.current = {
+        kind: 'shaped-move',
+        itemId: hitId,
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: target.x,
+        origY: target.y,
+        moved: false,
+      };
+    } else if (config.shapedStyle === 'pip' && items[0]) {
+      dragRef.current = {
+        kind: 'pip-bg-focus',
+        startX: e.clientX,
+        startY: e.clientY,
+        origFx: items[0].focusX,
+        origFy: items[0].focusY,
+        moved: false,
+      };
+    }
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const st = dragRef.current;
+    if (!st) return;
+    const dx = e.clientX - st.startX;
+    const dy = e.clientY - st.startY;
+    if (!st.moved && Math.hypot(dx, dy) > 4) {
+      st.moved = true;
+    }
+    if (!st.moved) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const scaleX = 1 / Math.max(120, rect.width);
+    const scaleY = 1 / Math.max(120, rect.height);
+
+    if (st.kind === 'grid-focus') {
+      const nextFx = Math.max(-1, Math.min(1, st.origFx + dx * scaleX * 3.2));
+      const nextFy = Math.max(-1, Math.min(1, st.origFy + dy * scaleY * 3.2));
+      onItemsChange((prev) =>
+        prev.map((it, idx) => (idx === st.itemIndex ? { ...it, focusX: nextFx, focusY: nextFy } : it)),
+      );
+    } else if (st.kind === 'pip-bg-focus') {
+      const nextFx = Math.max(-1, Math.min(1, st.origFx + dx * scaleX * 2.5));
+      const nextFy = Math.max(-1, Math.min(1, st.origFy + dy * scaleY * 2.5));
+      onItemsChange((prev) =>
+        prev.map((it, idx) => (idx === 0 ? { ...it, focusX: nextFx, focusY: nextFy } : it)),
+      );
+    } else if (st.kind === 'shaped-move') {
+      const nextX = Math.max(0.06, Math.min(0.94, st.origX + dx * scaleX));
+      const nextY = Math.max(0.06, Math.min(0.94, st.origY + dy * scaleY));
+      onItemsChange((prev) =>
+        prev.map((it) => (it.id === st.itemId ? { ...it, x: nextX, y: nextY } : it)),
+      );
+    }
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const st = dragRef.current;
+    dragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (!st) return;
+
+    // In Grid mode, a quick click without dragging selects/swaps two cells
+    if (st.kind === 'grid-focus' && !st.moved) {
+      if (swapSourceIndex === null) {
+        setSwapSourceIndex(st.cellIndex);
+        showToast(`已選取第 ${st.cellIndex + 1} 格，再點另一格即可互換位置`, 2200);
+      } else if (swapSourceIndex === st.cellIndex) {
+        setSwapSourceIndex(null);
+      } else {
+        const idxA = swapSourceIndex % items.length;
+        const idxB = st.cellIndex % items.length;
+        if (idxA !== idxB) {
+          onItemsChange((prev) => {
+            const next = [...prev];
+            const tmp = next[idxA];
+            next[idxA] = next[idxB];
+            next[idxB] = tmp;
+            return next;
+          });
+          showToast('已互換兩格照片位置', 1600);
+        }
+        setSwapSourceIndex(null);
+      }
+    }
+  };
+
+  const updateActiveLayer = (patch: Partial<CollageItem>) => {
+    if (!activeLayer) return;
+    onItemsChange((prev) => prev.map((it) => (it.id === activeLayer.id ? { ...it, ...patch } : it)));
+  };
+
+  const moveItemOrder = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= items.length) return;
+    onItemsChange((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
+
+  const moveActiveLayerZ = (delta: -1 | 1) => {
+    if (!activeLayer) return;
+    const idx = items.findIndex((it) => it.id === activeLayer.id);
+    if (idx < 0) return;
+    const minIdx = config.mode === 'shaped' && config.shapedStyle === 'pip' && items.length > 1 ? 1 : 0;
+    const target = idx + delta;
+    if (target < minIdx || target >= items.length) return;
+    moveItemOrder(idx, delta);
+  };
+
+  const handleRemoveItem = (id: string) => {
+    onItemsChange((prev) => prev.filter((it) => it.id !== id));
+    if (selectedId === id) setSelectedId(null);
+    setSwapSourceIndex(null);
+  };
+
+  const handleRandomize = () => {
+    if (items.length === 0) return;
+    const res = randomizeShapedCollage(items, config.shapedStyle);
+    onItemsChange(res.items);
+    onConfigChange((prev) => ({ ...prev, bgColor: res.bgColor }));
+    showToast('已隨機套用全新造型與配色 ✨', 1800);
+  };
+
+  const handleExportCollage = async () => {
+    if (items.length === 0 || exporting) return;
+    setExporting(true);
+    try {
+      const exportCanvas = document.createElement('canvas');
+      // High-resolution export: long edge = 2400px (zero guide lines)
+      renderCollageCanvas(exportCanvas, items, config, 2400, { showGuides: false });
+      const blob = await canvasToBlob(exportCanvas, exportFormat, 0.95);
+      const ext = exportFormat === 'image/png' ? 'png' : 'jpg';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `filterroom_collage_${config.aspect.replace(':', 'x')}.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast(`已匯出高畫質拼貼（${exportCanvas.width}×${exportCanvas.height} ${ext.toUpperCase()}）`);
+    } catch {
+      showToast('拼貼匯出失敗，請再試一次', 4000);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const exportDims = getCollageDimensions(config.aspect, 2400);
+
+  return (
+    <div className="studio-body">
+      {/* ==================== Left/Top Collage Stage ==================== */}
+      <section className="stage-column">
+        <div className="canvas-stage collage-stage">
+          {items.length > 0 ? (
+            <>
+              <div className="stage-badge top-left">
+                {config.mode === 'grid' ? '經典網格拼貼' : '造型畫中畫拼貼'} · {config.aspect}
+              </div>
+              <div className="stage-badge top-right">
+                {exportDims.width} × {exportDims.height}px
+              </div>
+              <div className="canvas-wrapper">
+                <canvas
+                  ref={previewCanvasRef}
+                  className="stage-canvas collage-canvas"
+                  onPointerDown={handleCanvasPointerDown}
+                  onPointerMove={handleCanvasPointerMove}
+                  onPointerUp={handleCanvasPointerUp}
+                  onPointerCancel={handleCanvasPointerUp}
+                />
+              </div>
+              <div className="collage-stage-hint">
+                {config.mode === 'grid'
+                  ? swapSourceIndex !== null
+                    ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
+                    : '格內拖曳微調焦點 · 點兩格互換位置'
+                  : '拖曳造型小圖移動位置 · 點選切換圖層'}
+              </div>
+            </>
+          ) : (
+            <div className="collage-empty">
+              <p>尚未加入拼貼照片</p>
+              <div className="collage-empty-actions">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => addInputRef.current?.click()}
+                >
+                  ＋ 加入照片
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => void onSyncFromDarkroom()}
+                >
+                  帶入暗房目前照片
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Collage Photo Tray */}
+        <div className="collage-tray" aria-label="拼貼照片列表">
+          <input
+            ref={addInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="sr-only"
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                void onAddFiles(e.target.files);
+                e.target.value = '';
+              }
+            }}
+          />
+          <div className="collage-tray-head">
+            <span>拼貼素材（{items.length} 張）</span>
+            <div className="collage-tray-actions">
+              <button
+                type="button"
+                className="batch-mini-btn accent"
+                onClick={() => addInputRef.current?.click()}
+              >
+                ＋ 加入照片
+              </button>
+              <button
+                type="button"
+                className="batch-mini-btn"
+                onClick={() => void onSyncFromDarkroom()}
+                title="重新從暗房帶入最新調色後的已勾選照片"
+              >
+                ↻ 重新帶入暗房已修照
+              </button>
+            </div>
+          </div>
+          <div className="collage-tray-strip">
+            {items.map((item, idx) => {
+              const isBgPip = config.mode === 'shaped' && config.shapedStyle === 'pip' && idx === 0 && items.length > 1;
+              const isSelected = config.mode === 'shaped' && activeLayer?.id === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className={`collage-thumb-card ${isSelected ? 'active' : ''}`}
+                  onClick={() => {
+                    if (config.mode === 'shaped') setSelectedId(item.id);
+                  }}
+                >
+                  <CollageThumbCanvas canvas={item.canvas} />
+                  <span className="collage-thumb-idx">
+                    {isBgPip ? '主圖' : `#${idx + 1}`}
+                  </span>
+                  <div className="collage-thumb-controls">
+                    <button
+                      type="button"
+                      className="collage-thumb-btn"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        moveItemOrder(idx, -1);
+                      }}
+                      disabled={idx === 0}
+                      title="往前移"
+                      aria-label="往前移"
+                    >
+                      ‹
+                    </button>
+                    <button
+                      type="button"
+                      className="collage-thumb-btn"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        moveItemOrder(idx, 1);
+                      }}
+                      disabled={idx === items.length - 1}
+                      title="往後移"
+                      aria-label="往後移"
+                    >
+                      ›
+                    </button>
+                    <button
+                      type="button"
+                      className="collage-thumb-btn danger"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        handleRemoveItem(item.id);
+                      }}
+                      title="移除此張"
+                      aria-label="移除此張"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* ==================== Right Collage Inspector ==================== */}
+      <aside className="inspector">
+        <div className="inspector-tabs collage-mode-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={config.mode === 'grid'}
+            className={`insp-tab ${config.mode === 'grid' ? 'active' : ''}`}
+            onClick={() => {
+              setSwapSourceIndex(null);
+              onConfigChange((prev) => ({ ...prev, mode: 'grid' }));
+            }}
+          >
+            ⊞ 經典網格
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={config.mode === 'shaped'}
+            className={`insp-tab ${config.mode === 'shaped' ? 'active' : ''}`}
+            onClick={() => {
+              setSwapSourceIndex(null);
+              onConfigChange((prev) => ({ ...prev, mode: 'shaped' }));
+            }}
+          >
+            ✦ 造型畫中畫
+          </button>
+        </div>
+
+        <div className="inspector-scroll">
+          {/* Output Aspect Ratio */}
+          <div className="collage-section">
+            <span className="control-label">畫布比例</span>
+            <div className="collage-pill-row">
+              {COLLAGE_ASPECTS.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  className={`collage-pill ${config.aspect === a.id ? 'active' : ''}`}
+                  onClick={() => onConfigChange((prev) => ({ ...prev, aspect: a.id }))}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Background Color Swatches */}
+          <div className="collage-section">
+            <div className="slider-row-head">
+              <span className="control-label">背景色盤</span>
+              <span className="collage-swatch-name">
+                {COLLAGE_BG_SWATCHES.find((s) => s.color === config.bgColor)?.label ?? config.bgColor}
+              </span>
+            </div>
+            <div className="collage-swatch-grid">
+              {COLLAGE_BG_SWATCHES.map((sw) => (
+                <button
+                  key={sw.id}
+                  type="button"
+                  className={`collage-swatch ${config.bgColor === sw.color ? 'active' : ''}`}
+                  style={{ backgroundColor: sw.color }}
+                  title={sw.label}
+                  aria-label={sw.label}
+                  onClick={() => onConfigChange((prev) => ({ ...prev, bgColor: sw.color }))}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Mode-Specific Controls */}
+          {config.mode === 'grid' ? (
+            <>
+              <div className="collage-section">
+                <span className="control-label">經典版型（2～6 張）</span>
+                <div className="collage-layout-grid">
+                  {GRID_LAYOUTS.map((layout) => (
+                    <button
+                      key={layout.id}
+                      type="button"
+                      className={`collage-layout-btn ${config.gridLayoutId === layout.id ? 'active' : ''}`}
+                      onClick={() => {
+                        setSwapSourceIndex(null);
+                        onConfigChange((prev) => ({ ...prev, gridLayoutId: layout.id }));
+                      }}
+                    >
+                      <LayoutMiniSvg layout={layout} />
+                      <span>{layout.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="collage-section slider-group">
+                <label
+                  className="slider-row"
+                  onDoubleClick={() => onConfigChange((p) => ({ ...p, padding: 28 }))}
+                  title="雙擊恢復預設"
+                >
+                  <div className="slider-row-head">
+                    <span>外邊距 Padding</span>
+                    <output className="slider-val">{config.padding}</output>
+                  </div>
+                  <input
+                    type="range"
+                    className="slider-input"
+                    min={0}
+                    max={80}
+                    value={config.padding}
+                    onChange={(e) => onConfigChange((p) => ({ ...p, padding: Number(e.target.value) }))}
+                  />
+                </label>
+
+                <label
+                  className="slider-row"
+                  onDoubleClick={() => onConfigChange((p) => ({ ...p, gap: 18 }))}
+                  title="雙擊恢復預設"
+                >
+                  <div className="slider-row-head">
+                    <span>格間距 Gap</span>
+                    <output className="slider-val">{config.gap}</output>
+                  </div>
+                  <input
+                    type="range"
+                    className="slider-input"
+                    min={0}
+                    max={60}
+                    value={config.gap}
+                    onChange={(e) => onConfigChange((p) => ({ ...p, gap: Number(e.target.value) }))}
+                  />
+                </label>
+
+                <label
+                  className="slider-row"
+                  onDoubleClick={() => onConfigChange((p) => ({ ...p, radius: 10 }))}
+                  title="雙擊恢復預設"
+                >
+                  <div className="slider-row-head">
+                    <span>圓角 Radius</span>
+                    <output className="slider-val">{config.radius}</output>
+                  </div>
+                  <input
+                    type="range"
+                    className="slider-input"
+                    min={0}
+                    max={60}
+                    value={config.radius}
+                    onChange={(e) => onConfigChange((p) => ({ ...p, radius: Number(e.target.value) }))}
+                  />
+                </label>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="collage-section">
+                <span className="control-label">構圖方式</span>
+                <div className="collage-style-toggle">
+                  <button
+                    type="button"
+                    className={`collage-pill ${config.shapedStyle === 'pip' ? 'active' : ''}`}
+                    onClick={() => onConfigChange((p) => ({ ...p, shapedStyle: 'pip' }))}
+                  >
+                    主圖滿版 + 造型小圖
+                  </button>
+                  <button
+                    type="button"
+                    className={`collage-pill ${config.shapedStyle === 'freeform' ? 'active' : ''}`}
+                    onClick={() => onConfigChange((p) => ({ ...p, shapedStyle: 'freeform' }))}
+                  >
+                    多張造型自由疊放
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="collage-random-btn"
+                  onClick={handleRandomize}
+                  disabled={items.length === 0}
+                >
+                  🎲 隨機造型與配色
+                </button>
+              </div>
+
+              {/* White solid stroke border */}
+              <div className="collage-section">
+                <div className="collage-toggle-row">
+                  <span className="control-label">白色實線描邊框</span>
+                  <button
+                    type="button"
+                    className={`collage-switch ${config.strokeEnabled ? 'active' : ''}`}
+                    aria-pressed={config.strokeEnabled}
+                    onClick={() => onConfigChange((p) => ({ ...p, strokeEnabled: !p.strokeEnabled }))}
+                  >
+                    {config.strokeEnabled ? '已開啟' : '已關閉'}
+                  </button>
+                </div>
+                {config.strokeEnabled && (
+                  <label className="slider-row" style={{ marginTop: 8 }}>
+                    <div className="slider-row-head">
+                      <span>描邊粗細</span>
+                      <output className="slider-val">{config.strokeWidth}</output>
+                    </div>
+                    <input
+                      type="range"
+                      className="slider-input"
+                      min={2}
+                      max={24}
+                      value={config.strokeWidth}
+                      onChange={(e) => onConfigChange((p) => ({ ...p, strokeWidth: Number(e.target.value) }))}
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* Selected Shaped Layer Controls */}
+              {activeLayer && (
+                <div className="collage-section collage-layer-card">
+                  <div className="slider-row-head" style={{ marginBottom: 8 }}>
+                    <span className="control-label">目前選取造型圖層</span>
+                    <span className="collage-layer-name">{activeLayer.name}</span>
+                  </div>
+
+                  <div className="collage-shape-grid">
+                    {COLLAGE_SHAPES.map((sh) => (
+                      <button
+                        key={sh.id}
+                        type="button"
+                        className={`collage-shape-btn ${activeLayer.shape === sh.id ? 'active' : ''}`}
+                        onClick={() => updateActiveLayer({ shape: sh.id as CollageShapeId })}
+                      >
+                        <span className="collage-shape-icon">{sh.icon}</span>
+                        <span>{sh.label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="slider-group" style={{ marginTop: 10 }}>
+                    <label
+                      className="slider-row"
+                      onDoubleClick={() => updateActiveLayer({ size: 0.38 })}
+                      title="雙擊恢復預設"
+                    >
+                      <div className="slider-row-head">
+                        <span>造型大小 Size</span>
+                        <output className="slider-val">{Math.round(activeLayer.size * 100)}%</output>
+                      </div>
+                      <input
+                        type="range"
+                        className="slider-input"
+                        min={18}
+                        max={85}
+                        value={Math.round(activeLayer.size * 100)}
+                        onChange={(e) => updateActiveLayer({ size: Number(e.target.value) / 100 })}
+                      />
+                    </label>
+
+                    <label
+                      className="slider-row"
+                      onDoubleClick={() => updateActiveLayer({ rotation: 0 })}
+                      title="雙擊歸零"
+                    >
+                      <div className="slider-row-head">
+                        <span>傾斜角度 Rotation</span>
+                        <output className="slider-val">
+                          {activeLayer.rotation > 0 ? `+${activeLayer.rotation}°` : `${activeLayer.rotation}°`}
+                        </output>
+                      </div>
+                      <input
+                        type="range"
+                        className="slider-input"
+                        min={-25}
+                        max={25}
+                        value={activeLayer.rotation}
+                        onChange={(e) => updateActiveLayer({ rotation: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="collage-z-row">
+                    <button
+                      type="button"
+                      className="batch-mini-btn"
+                      onClick={() => moveActiveLayerZ(1)}
+                    >
+                      移至上層 ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-mini-btn"
+                      onClick={() => moveActiveLayerZ(-1)}
+                    >
+                      移至下層 ↓
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {/* High-Res Export */}
+          <div className="collage-section collage-export-box">
+            <span className="control-label">高畫質匯出（本機合成不上傳）</span>
+            <div className="collage-pill-row" style={{ marginBottom: 10 }}>
+              <button
+                type="button"
+                className={`collage-pill ${exportFormat === 'image/jpeg' ? 'active' : ''}`}
+                onClick={() => setExportFormat('image/jpeg')}
+              >
+                JPG 95%
+              </button>
+              <button
+                type="button"
+                className={`collage-pill ${exportFormat === 'image/png' ? 'active' : ''}`}
+                onClick={() => setExportFormat('image/png')}
+              >
+                PNG 無損
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn-primary collage-export-btn"
+              onClick={() => void handleExportCollage()}
+              disabled={items.length === 0 || exporting}
+            >
+              {exporting
+                ? '正在合成高畫質拼貼…'
+                : `匯出拼貼（${exportDims.width}×${exportDims.height}）↓`}
+            </button>
+          </div>
+
+          <div className="privacy-foot">
+            所有拼貼合成與向量遮罩皆在瀏覽器本機運算完成，照片絕不上傳伺服器。
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function CollageThumbCanvas({ canvas }: { canvas: HTMLCanvasElement }) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.width = 112;
+    el.height = 84;
+    const ctx = el.getContext('2d');
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const scale = Math.max(el.width / Math.max(1, canvas.width), el.height / Math.max(1, canvas.height));
+    const dw = canvas.width * scale;
+    const dh = canvas.height * scale;
+    ctx.drawImage(canvas, (el.width - dw) * 0.5, (el.height - dh) * 0.5, dw, dh);
+  }, [canvas]);
+  return <canvas ref={ref} className="collage-thumb-canvas" />;
+}
