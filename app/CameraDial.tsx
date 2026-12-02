@@ -186,9 +186,7 @@ export default function CameraDial({
 
   return (
     <div className={`camera-dial ${disabled ? 'is-disabled' : ''} ${isDragging ? 'is-dragging' : ''}`}>
-      <div className="camera-dial-head">
-        <span className="camera-dial-label">{label}</span>
-        <output className={`camera-dial-value ${!isDefault ? 'changed' : ''}`}>{formattedValue}</output>
+      <div className="camera-dial-row">
         <button
           type="button"
           className="camera-dial-reset"
@@ -198,43 +196,46 @@ export default function CameraDial({
         >
           歸零
         </button>
-      </div>
 
-      <div
-        ref={trackRef}
-        className="camera-dial-track"
-        role="slider"
-        tabIndex={disabled ? -1 : 0}
-        aria-label={label}
-        aria-valuemin={min}
-        aria-valuemax={max}
-        aria-valuenow={value}
-        aria-valuetext={formattedValue}
-        aria-disabled={disabled}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishDrag}
-        onPointerCancel={finishDrag}
-        onDoubleClick={handleReset}
-        onKeyDown={handleKeyDown}
-        title="左右滑動微調，雙擊快速歸零"
-      >
-        <div
-          className="camera-dial-ruler"
-          style={{
-            transform: `translate3d(${offsetPx}px, 0, 0)`,
-          }}
-        >
-          {ticks.map((t, idx) => (
-            <span
-              key={t.val}
-              className={`camera-dial-tick ${t.isMajor ? 'major' : 'minor'} ${t.isDefault ? 'is-default' : ''}`}
-              style={{ left: `${idx * tickSpacing}px` }}
-              aria-hidden="true"
-            />
-          ))}
+        <div className="camera-dial-main">
+          <output className={`camera-dial-value ${!isDefault ? 'changed' : ''}`}>{formattedValue}</output>
+          <div
+            ref={trackRef}
+            className="camera-dial-track"
+            role="slider"
+            tabIndex={disabled ? -1 : 0}
+            aria-label={label}
+            aria-valuemin={min}
+            aria-valuemax={max}
+            aria-valuenow={value}
+            aria-valuetext={formattedValue}
+            aria-disabled={disabled}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishDrag}
+            onPointerCancel={finishDrag}
+            onDoubleClick={handleReset}
+            onKeyDown={handleKeyDown}
+            title="左右滑動微調，雙擊快速歸零"
+          >
+            <div
+              className="camera-dial-ruler"
+              style={{
+                transform: `translate3d(${offsetPx}px, 0, 0)`,
+              }}
+            >
+              {ticks.map((t, idx) => (
+                <span
+                  key={t.val}
+                  className={`camera-dial-tick ${t.isMajor ? 'major' : 'minor'} ${t.isDefault ? 'is-default' : ''}`}
+                  style={{ left: `${idx * tickSpacing}px` }}
+                  aria-hidden="true"
+                />
+              ))}
+            </div>
+            <div className="camera-dial-needle" aria-hidden="true" />
+          </div>
         </div>
-        <div className="camera-dial-needle" aria-hidden="true" />
       </div>
     </div>
   );

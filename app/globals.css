@@ -2846,8 +2846,7 @@ input:focus-visible {
 .camera-dial {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 10px 4px;
+  padding: 2px 10px 4px;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -2857,31 +2856,31 @@ input:focus-visible {
   pointer-events: none;
 }
 
-.camera-dial-head {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
+.camera-dial-row {
+  display: flex;
+  align-items: flex-end;
   gap: 8px;
 }
 
-.camera-dial-label {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.camera-dial-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
 }
 
 .camera-dial-value {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
+  line-height: 1.15;
   color: var(--text-primary);
   letter-spacing: 0.02em;
   text-align: center;
-  min-width: 52px;
+  min-width: 44px;
 }
 
 .camera-dial-value.changed {
@@ -2889,15 +2888,16 @@ input:focus-visible {
 }
 
 .camera-dial-reset {
-  justify-self: end;
+  flex-shrink: 0;
+  height: 34px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.05);
   color: var(--text-secondary);
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.4;
+  border-radius: 9px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   touch-action: manipulation;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
@@ -2916,7 +2916,8 @@ input:focus-visible {
 
 .camera-dial-track {
   position: relative;
-  height: 36px;
+  width: 100%;
+  height: 34px;
   border-radius: 10px;
   background: #0d0f14;
   border: 1px solid rgba(255, 255, 255, 0.07);
