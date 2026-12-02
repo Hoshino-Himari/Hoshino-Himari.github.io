@@ -149,6 +149,8 @@ export type ShaderAdjustments = {
   grain: number;        // 0..100
   grainSize: number;    // 0..100 (0 = ultra-fine ISO 100, 35 = fine 35mm, 50 = ISO 400, 100 = coarse vintage)
   halation: number;     // 0..100
+  halationMode: HalationMode; // 'halation' (film red glow) | 'promist' (black pro-mist diffusion)
+  halationRadius: number;     // 20..100 (default 50)
   vignette: number;     // 0..100
   lightLeakStyle: LightLeakStyle;
   lightLeakIntensity: number; // 0..100
@@ -156,6 +158,8 @@ export type ShaderAdjustments = {
   lightLeakFlipV: boolean;
   lightLeakSeed: number;      // 0..1
 };
+
+export type HalationMode = 'halation' | 'promist';
 
 export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   lutIntensity: 85,
@@ -192,6 +196,8 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   grain: 0,
   grainSize: 35,
   halation: 0,
+  halationMode: 'halation',
+  halationRadius: 50,
   vignette: 0,
   lightLeakStyle: 'none',
   lightLeakIntensity: 0,

@@ -3,6 +3,7 @@
 import {
   ChangeEvent,
   DragEvent,
+  Fragment,
   PointerEvent,
   useCallback,
   useEffect,
@@ -3685,31 +3686,101 @@ export default function Home() {
             {inspectorTab === 'film' && (
               <>
                 <p className="section-desc">
-                  模擬真實底片的<strong>銀鹽顆粒</strong>、亮部暖紅<strong>光暈溢散（Halation）</strong>與鏡頭邊角暗角，全由 WebGL GPU 即時運算。
+                  模擬真實底片的<strong>銀鹽顆粒</strong>、<strong>底片紅光暈 / 黑柔濾鏡</strong>與鏡頭邊角暗角，全由 WebGL GPU 即時運算。
                 </p>
                 <div className="slider-group">
                   {FILM_SLIDERS.map((s) => {
                     const val = adjustments[s.key] ?? s.defaultVal;
                     return (
-                      <label
-                        key={s.key}
-                        className="slider-row"
-                        onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
-                        title="雙擊恢復預設值"
-                      >
-                        <div className="slider-row-head">
-                          <span>{s.label}</span>
-                          <output className={`slider-val ${val !== s.defaultVal ? 'changed' : ''}`}>{val}</output>
-                        </div>
-                        <input
-                          type="range"
-                          className="slider-input"
-                          min={s.min}
-                          max={s.max}
-                          value={val}
-                          onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
-                        />
-                      </label>
+                      <Fragment key={s.key}>
+                        {s.key === 'halation' && (
+                          <div className="halation-mode-block">
+                            <span className="control-label">光暈模式 Glow Mode</span>
+                            <div className="aspect-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+                              <button
+                                type="button"
+                                className={`aspect-btn ${(adjustments.halationMode ?? 'halation') === 'halation' ? 'active' : ''}`}
+                                onClick={() =>
+                                  updateActivePhoto((p) => ({
+                                    ...p,
+                                    adjustments: {
+                                      ...p.adjustments,
+                                      halationMode: 'halation',
+                                      halation: p.adjustments.halation === 0 ? 35 : p.adjustments.halation,
+                                    },
+                                  }))
+                                }
+                              >
+                                底片紅光暈 Halation
+                              </button>
+                              <button
+                                type="button"
+                                className={`aspect-btn ${adjustments.halationMode === 'promist' ? 'active' : ''}`}
+                                onClick={() =>
+                                  updateActivePhoto((p) => ({
+                                    ...p,
+                                    adjustments: {
+                                      ...p.adjustments,
+                                      halationMode: 'promist',
+                                      halation: p.adjustments.halation === 0 ? 35 : p.adjustments.halation,
+                                    },
+                                  }))
+                                }
+                              >
+                                黑柔濾鏡 Pro-Mist
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        <label
+                          className="slider-row"
+                          onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
+                          title="雙擊恢復預設值"
+                        >
+                          <div className="slider-row-head">
+                            <span>
+                              {s.key === 'halation'
+                                ? adjustments.halationMode === 'promist'
+                                  ? '黑柔強度 Pro-Mist'
+                                  : '紅光暈強度 Halation'
+                                : s.label}
+                            </span>
+                            <output className={`slider-val ${val !== s.defaultVal ? 'changed' : ''}`}>{val}</output>
+                          </div>
+                          <input
+                            type="range"
+                            className="slider-input"
+                            min={s.min}
+                            max={s.max}
+                            value={val}
+                            onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
+                          />
+                        </label>
+                        {s.key === 'halation' && (
+                          <label
+                            className="slider-row"
+                            onDoubleClick={() => handleSliderChange('halationRadius', 50)}
+                            title="雙擊恢復預設值 (50)"
+                          >
+                            <div className="slider-row-head">
+                              <span>擴散半徑 Radius</span>
+                              <output
+                                className={`slider-val ${(adjustments.halationRadius ?? 50) !== 50 ? 'changed' : ''}`}
+                              >
+                                {adjustments.halationRadius ?? 50}
+                              </output>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={20}
+                              max={100}
+                              value={adjustments.halationRadius ?? 50}
+                              onChange={(e) => handleSliderChange('halationRadius', Number(e.target.value))}
+                            />
+                          </label>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </div>
