@@ -142,7 +142,7 @@ export type ShaderAdjustments = {
   relightSubject: number;   // -50..100
   relightDepth: number;     // 0..100 (3D softbox sculpting & micro-contrast)
   relightBg: number;        // -60..30
-  relightWarmth: number;    // 0..10 (%)
+  relightWarmth: number;    // 0..100 (%)
   relightSize: number;      // 15..100
   relightShape: RelightShape;
   relightFeather: number;   // 20..100
@@ -195,7 +195,7 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   relightSubject: 35,
   relightDepth: 45,
   relightBg: -15,
-  relightWarmth: 2,
+  relightWarmth: 15,
   relightSize: 48,
   relightShape: 'portrait',
   relightFeather: 75,
@@ -664,7 +664,7 @@ export function applyAdjustmentsToRgb(
 
   // Temperature & Tint
   const temp = (adj.temperature / 100) * 0.16;
-  const tint = (adj.tint / 100) * 0.12;
+  const tint = (adj.tint / 100) * 0.20;
   r = clamp01(r + temp + tint * 0.45);
   g = clamp01(g - tint * 0.75);
   b = clamp01(b - temp + tint * 0.45);
@@ -686,8 +686,8 @@ export function applyAdjustmentsToRgb(
     g = clamp01(g + shDelta);
     b = clamp01(b + shDelta);
   }
-  const hiMask = lum * lum;
-  const hiDelta = (adj.highlights / 100) * 0.24 * hiMask;
+  const hiMask = smooth(0.32, 1.0, lum);
+  const hiDelta = (adj.highlights / 100) * 0.38 * hiMask;
   if (Math.abs(hiDelta) > 1e-4) {
     r = clamp01(r + hiDelta);
     g = clamp01(g + hiDelta);

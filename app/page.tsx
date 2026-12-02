@@ -216,7 +216,7 @@ const RELIGHT_SLIDERS: SliderSpec[] = [
   { key: 'relightSubject', label: '主體補光 Subject', min: -50, max: 100, defaultVal: 35 },
   { key: 'relightDepth', label: '立體感 Depth', min: 0, max: 100, defaultVal: 45 },
   { key: 'relightBg', label: '背景亮度 Background', min: -60, max: 30, defaultVal: -15 },
-  { key: 'relightWarmth', label: '氣色加暖 Warmth', min: 0, max: 10, defaultVal: 2 },
+  { key: 'relightWarmth', label: '氣色加暖 Warmth', min: 0, max: 100, defaultVal: 15 },
   { key: 'relightSize', label: '光圈大小 Size', min: 15, max: 100, defaultVal: 48 },
   { key: 'relightFeather', label: '邊緣羽化 Feather', min: 20, max: 100, defaultVal: 75 },
 ];

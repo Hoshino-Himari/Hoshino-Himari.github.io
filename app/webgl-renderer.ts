@@ -248,7 +248,7 @@ vec3 gradeColor(vec3 col) {
     float shDelta = uShadows * 0.28 * pow(max(1.0 - lum, 0.0001), 2.2);
     col = clamp(col + vec3(shDelta), 0.0, 1.0);
   }
-  float hiMask = lum * lum;
+  float hiMask = smoothstep(0.32, 1.0, lum);
   if (abs(uHighlights) > 0.0001) {
     col = clamp(col + vec3(uHighlights * hiMask), 0.0, 1.0);
   }
@@ -529,9 +529,9 @@ void main() {
       float wLum = getLuma(col);
       float midW = 4.0 * wLum * (1.0 - wLum);
       float wAmt = mask * warmth * midW;
-      col.r = clamp(col.r + wAmt * 0.55, 0.0, 1.0);
-      col.g = clamp(col.g + wAmt * 0.16, 0.0, 1.0);
-      col.b = clamp(col.b - wAmt * 0.48, 0.0, 1.0);
+      col.r = clamp(col.r + wAmt * 0.14, 0.0, 1.0);
+      col.g = clamp(col.g + wAmt * 0.042, 0.0, 1.0);
+      col.b = clamp(col.b - wAmt * 0.125, 0.0, 1.0);
     }
 
     if (abs(bg) > 0.001 && bgMask > 0.0005) {
@@ -549,47 +549,48 @@ void main() {
     }
   }
 
-  // 7b. Clarity (midtone local micro-contrast)
+  vec2 uvScale = aspectRatio >= 1.0 ? vec2(1.0 / aspectRatio, 1.0) : vec2(1.0, aspectRatio);
+
+  // 7b. Clarity (resolution-independent midtone local micro-contrast)
   if (abs(uClarity) > 0.001) {
     vec3 blurSum = vec3(0.0);
-    float cr1 = 4.5;
-    float cr2 = 10.0;
-    blurSum += texture2D(uImage, clamp(vUv + vec2( cr1,  0.0) * uTexelSize, 0.0, 1.0)).rgb;
-    blurSum += texture2D(uImage, clamp(vUv + vec2(-cr1,  0.0) * uTexelSize, 0.0, 1.0)).rgb;
-    blurSum += texture2D(uImage, clamp(vUv + vec2( 0.0,  cr1) * uTexelSize, 0.0, 1.0)).rgb;
-    blurSum += texture2D(uImage, clamp(vUv + vec2( 0.0, -cr1) * uTexelSize, 0.0, 1.0)).rgb;
-    blurSum += texture2D(uImage, clamp(vUv + vec2( cr2,  cr2) * uTexelSize, 0.0, 1.0)).rgb;
-    blurSum += texture2D(uImage, clamp(vUv + vec2(-cr2,  cr2) * uTexelSize, 0.0, 1.0)).rgb;
-    blurSum += texture2D(uImage, clamp(vUv + vec2( cr2, -cr2) * uTexelSize, 0.0, 1.0)).rgb;
-    blurSum += texture2D(uImage, clamp(vUv + vec2(-cr2, -cr2) * uTexelSize, 0.0, 1.0)).rgb;
+    vec2 cr1 = uvScale * 0.004;
+    vec2 cr2 = uvScale * 0.011;
+    blurSum += texture2D(uImage, clamp(sUv + vec2( cr1.x,  0.0), 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(sUv + vec2(-cr1.x,  0.0), 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(sUv + vec2( 0.0,  cr1.y), 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(sUv + vec2( 0.0, -cr1.y), 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(sUv + vec2( cr2.x,  cr2.y), 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(sUv + vec2(-cr2.x,  cr2.y), 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(sUv + vec2( cr2.x, -cr2.y), 0.0, 1.0)).rgb;
+    blurSum += texture2D(uImage, clamp(sUv + vec2(-cr2.x, -cr2.y), 0.0, 1.0)).rgb;
     vec3 localMean = blurSum * 0.125;
     float lDiff = getLuma(tex.rgb) - getLuma(localMean);
     float lum = getLuma(col);
     float midWeight = 4.0 * lum * (1.0 - lum);
-    col = clamp(col + vec3(lDiff * uClarity * 0.65 * midWeight), 0.0, 1.0);
+    col = clamp(col + vec3(lDiff * uClarity * 1.15 * midWeight), 0.0, 1.0);
   }
 
-  // 7c. Sharpen (edge-preserving Unsharp Mask)
+  // 7c. Sharpen (resolution-aware edge-preserving Unsharp Mask)
   if (uSharpen > 0.001) {
-    float sr = 1.15;
+    float shortEdgePx = 1.0 / max(max(uTexelSize.x, uTexelSize.y), 1e-6);
+    float sr = clamp(shortEdgePx / 1100.0, 1.15, 3.2);
     vec3 nSum =
-      texture2D(uImage, clamp(vUv + vec2( sr,  0.0) * uTexelSize, 0.0, 1.0)).rgb +
-      texture2D(uImage, clamp(vUv + vec2(-sr,  0.0) * uTexelSize, 0.0, 1.0)).rgb +
-      texture2D(uImage, clamp(vUv + vec2( 0.0,  sr) * uTexelSize, 0.0, 1.0)).rgb +
-      texture2D(uImage, clamp(vUv + vec2( 0.0, -sr) * uTexelSize, 0.0, 1.0)).rgb;
+      texture2D(uImage, clamp(sUv + vec2( sr,  0.0) * uTexelSize, 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(sUv + vec2(-sr,  0.0) * uTexelSize, 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(sUv + vec2( 0.0,  sr) * uTexelSize, 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(sUv + vec2( 0.0, -sr) * uTexelSize, 0.0, 1.0)).rgb;
     float hp = getLuma(tex.rgb) - getLuma(nSum * 0.25);
     float edgeMask = smoothstep(0.008, 0.045, abs(hp));
-    col = clamp(col + vec3(hp * uSharpen * 1.15 * edgeMask), 0.0, 1.0);
+    col = clamp(col + vec3(hp * uSharpen * 1.85 * edgeMask), 0.0, 1.0);
   }
 
   // 8. Dual-Mode Optical Glow: Film Red Halation (0) & Black Pro-Mist (1) with 3-ring staggered 24-tap gather
   if (uHalation > 0.001) {
-    float aspectRatio = uTexelSize.y / max(uTexelSize.x, 1e-6);
-    vec2 uvScale = aspectRatio >= 1.0 ? vec2(1.0 / aspectRatio, 1.0) : vec2(1.0, aspectRatio);
-    float baseSpan = 0.0045 + clamp(uHalationRadius, 0.2, 1.0) * 0.024;
+    float baseSpan = 0.008 + clamp(uHalationRadius, 0.2, 1.0) * 0.052;
     float isProMist = step(0.5, uHalationMode);
-    float thLow = mix(0.66, 0.55, isProMist);
-    float thHigh = mix(0.96, 0.94, isProMist);
+    float thLow = mix(0.50, 0.40, isProMist);
+    float thHigh = mix(0.88, 0.84, isProMist);
 
     vec3 ring1 = vec3(0.0);
     vec3 ring2 = vec3(0.0);
@@ -625,14 +626,14 @@ void main() {
       vec3 coreBloom = ring1 * vec3(1.24, 0.64, 0.30);
       vec3 redScatter = (ring2 * 0.64 + ring3 * 0.36) * vec3(1.38, 0.24, 0.11);
       vec3 halationGlow = coreBloom * 0.48 + redScatter * 0.58;
-      col = 1.0 - (1.0 - col) * (1.0 - clamp(halationGlow * uHalation * 0.92, 0.0, 0.72));
+      col = 1.0 - (1.0 - col) * (1.0 - clamp(halationGlow * uHalation * 1.45, 0.0, 0.85));
     } else {
-      // Black Pro-Mist 1/4: dreamy neutral-white highlight bloom preserving source color + subtle veil
+      // Black Pro-Mist 1/4: dreamy neutral-white highlight bloom preserving source color + soft veil
       vec3 mistRaw = ring1 * 0.46 + ring2 * 0.35 + ring3 * 0.19;
       vec3 mistNeutral = vec3(getLuma(mistRaw)) * vec3(1.02, 1.0, 0.97);
       vec3 mistBloom = mix(mistRaw, mistNeutral, 0.36);
-      col = 1.0 - (1.0 - col) * (1.0 - clamp(mistBloom * uHalation * 0.80, 0.0, 0.64));
-      col = clamp(col + vec3(0.014 * uHalation * (1.0 - getLuma(col))), 0.0, 1.0);
+      col = 1.0 - (1.0 - col) * (1.0 - clamp(mistBloom * uHalation * 1.35, 0.0, 0.78));
+      col = clamp(col + vec3(0.042 * uHalation * (1.0 - getLuma(col))), 0.0, 1.0);
     }
   }
 
@@ -935,10 +936,10 @@ export class WebGLLutRenderer {
     gl.uniform1f(this.uniforms.uExposure, (adj.exposure / 100) * 1.8);
     gl.uniform1f(this.uniforms.uBrightness, (adj.brightness ?? 0) / 100);
     gl.uniform1f(this.uniforms.uContrast, 1 + (adj.contrast / 100) * 0.65);
-    gl.uniform1f(this.uniforms.uHighlights, (adj.highlights / 100) * 0.24);
+    gl.uniform1f(this.uniforms.uHighlights, (adj.highlights / 100) * 0.38);
     gl.uniform1f(this.uniforms.uShadows, adj.shadows / 100);
     gl.uniform1f(this.uniforms.uTemperature, (adj.temperature / 100) * 0.16);
-    gl.uniform1f(this.uniforms.uTint, (adj.tint / 100) * 0.12);
+    gl.uniform1f(this.uniforms.uTint, (adj.tint / 100) * 0.20);
     gl.uniform1f(this.uniforms.uSaturation, 1 + (adj.saturation / 100) * 0.9);
     gl.uniform1f(this.uniforms.uFade, (adj.fade / 100) * 0.14);
     gl.uniform1f(this.uniforms.uClarity, (adj.clarity ?? 0) / 100);
@@ -1255,9 +1256,9 @@ function renderFallback2D(
         if (rWarmth > 0.0005 && mask > 0.0005) {
           const wLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
           const wAmt = mask * rWarmth * 4 * wLum * (1 - wLum);
-          r = Math.max(0, Math.min(1, r + wAmt * 0.55));
-          g = Math.max(0, Math.min(1, g + wAmt * 0.16));
-          b = Math.max(0, Math.min(1, b - wAmt * 0.48));
+          r = Math.max(0, Math.min(1, r + wAmt * 0.14));
+          g = Math.max(0, Math.min(1, g + wAmt * 0.042));
+          b = Math.max(0, Math.min(1, b - wAmt * 0.125));
         }
         if (Math.abs(rBg) > 0.001 && bgMask > 0.0005) {
           const bGamma = Math.exp(-rBg * 0.95 * bgMask);
@@ -1279,32 +1280,63 @@ function renderFallback2D(
         }
       }
       if (srcLuma) {
-        const y0 = Math.max(0, y - 1);
-        const y1 = Math.min(height - 1, y + 1);
-        const x0 = Math.max(0, x - 1);
-        const x1 = Math.min(width - 1, x + 1);
+        const minDim = Math.min(width, height);
         const centerL = srcLuma[y * width + x];
-        const avg4 =
-          (srcLuma[y * width + x0] +
-            srcLuma[y * width + x1] +
-            srcLuma[y0 * width + x] +
-            srcLuma[y1 * width + x]) *
-          0.25;
         let delta = 0;
         if (Math.abs(clarity) > 0.001) {
+          const c1 = Math.max(2, Math.round(minDim * 0.004));
+          const c2 = Math.max(4, Math.round(minDim * 0.011));
+          const cx0 = Math.max(0, x - c1);
+          const cx1 = Math.min(width - 1, x + c1);
+          const cy0 = Math.max(0, y - c1);
+          const cy1 = Math.min(height - 1, y + c1);
+          const dx0 = Math.max(0, x - c2);
+          const dx1 = Math.min(width - 1, x + c2);
+          const dy0 = Math.max(0, y - c2);
+          const dy1 = Math.min(height - 1, y + c2);
+          const avg8 =
+            (srcLuma[y * width + cx0] +
+              srcLuma[y * width + cx1] +
+              srcLuma[cy0 * width + x] +
+              srcLuma[cy1 * width + x] +
+              srcLuma[dy0 * width + dx0] +
+              srcLuma[dy0 * width + dx1] +
+              srcLuma[dy1 * width + dx0] +
+              srcLuma[dy1 * width + dx1]) *
+            0.125;
           const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
           const midW = 4 * lum * (1 - lum);
-          delta += (centerL - avg4) * clarity * 0.9 * midW;
+          delta += (centerL - avg8) * clarity * 1.15 * midW;
         }
         if (sharpen > 0.001) {
+          const sStep = Math.max(1, Math.round(Math.min(3.2, Math.max(1.15, minDim / 1100))));
+          const sx0 = Math.max(0, x - sStep);
+          const sx1 = Math.min(width - 1, x + sStep);
+          const sy0 = Math.max(0, y - sStep);
+          const sy1 = Math.min(height - 1, y + sStep);
+          const avg4 =
+            (srcLuma[y * width + sx0] +
+              srcLuma[y * width + sx1] +
+              srcLuma[sy0 * width + x] +
+              srcLuma[sy1 * width + x]) *
+            0.25;
           const hp = centerL - avg4;
-          if (Math.abs(hp) > 0.008) delta += hp * sharpen * 1.15;
+          const edgeMask = smoothstep(0.008, 0.045, Math.abs(hp));
+          delta += hp * sharpen * 1.85 * edgeMask;
         }
         if (delta !== 0) {
           r = Math.max(0, Math.min(1, r + delta));
           g = Math.max(0, Math.min(1, g + delta));
           b = Math.max(0, Math.min(1, b + delta));
         }
+      }
+      if (adj.halationMode === 'promist' && (adj.halation ?? 0) > 0.5) {
+        const halAmt = Math.min(1, adj.halation / 100);
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const veil = 0.042 * halAmt * (1 - lum);
+        r = Math.min(1, r + veil);
+        g = Math.min(1, g + veil);
+        b = Math.min(1, b + veil);
       }
       if (hasLeak) {
         const [lr, lg, lb] = computeLightLeakCpu(u, v, leakIdx, leakInt, flipH, flipV, seed);
@@ -1358,8 +1390,8 @@ function renderFallback2D(
       bCtx.drawImage(canvas, 0, 0, bw, bh);
       const bImg = bCtx.getImageData(0, 0, bw, bh);
       const bpx = bImg.data;
-      const thLow = isProMist ? 0.55 : 0.66;
-      const thHigh = isProMist ? 0.94 : 0.96;
+      const thLow = isProMist ? 0.40 : 0.50;
+      const thHigh = isProMist ? 0.84 : 0.88;
       for (let i = 0; i < bpx.length; i += 4) {
         const r = bpx[i] / 255;
         const g = bpx[i + 1] / 255;
@@ -1376,16 +1408,16 @@ function renderFallback2D(
           bpx[i + 1] = Math.min(255, Math.round((g * 0.64 + nw * 0.36) * m * 255));
           bpx[i + 2] = Math.min(255, Math.round((b * 0.64 + lum * 0.97 * 0.36) * m * 255));
         } else {
-          bpx[i] = Math.min(255, Math.round(r * 1.32 * m * 255));
+          bpx[i] = Math.min(255, Math.round(r * 1.38 * m * 255));
           bpx[i + 1] = Math.min(255, Math.round(g * 0.42 * m * 255));
           bpx[i + 2] = Math.min(255, Math.round(b * 0.18 * m * 255));
         }
       }
       bCtx.putImageData(bImg, 0, 0);
-      const blurPx = Math.max(3, Math.round(Math.max(width, height) * (0.005 + radiusNorm * 0.018)));
+      const blurPx = Math.max(4, Math.round(Math.min(width, height) * (0.008 + radiusNorm * 0.048)));
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
-      ctx.globalAlpha = halAmt * (isProMist ? 0.68 : 0.78);
+      ctx.globalAlpha = Math.min(isProMist ? 0.78 : 0.85, halAmt * (isProMist ? 0.92 : 0.95));
       ctx.filter = `blur(${blurPx}px)`;
       ctx.drawImage(bloomCanvas, 0, 0, width, height);
       ctx.restore();
