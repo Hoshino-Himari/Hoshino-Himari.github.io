@@ -1,7 +1,7 @@
 export type CollageMode = 'grid' | 'shaped';
 export type ShapedStyle = 'pip' | 'freeform';
 export type CollageAspect = '1:1' | '4:5' | '9:16' | '3:2' | '16:9';
-export type CollageShapeId = 'circle' | 'cloud' | 'heart' | 'scallop' | 'arch' | 'polaroid';
+export type CollageShapeId = 'original' | 'circle' | 'cloud' | 'heart' | 'scallop' | 'arch' | 'polaroid';
 
 export type CollageItem = {
   id: string;
@@ -67,6 +67,7 @@ export const COLLAGE_BG_SWATCHES: { id: string; label: string; color: string }[]
 ];
 
 export const COLLAGE_SHAPES: { id: CollageShapeId; label: string; icon: string }[] = [
+  { id: 'original', label: '原圖', icon: '▢' },
   { id: 'circle', label: '圓形', icon: '●' },
   { id: 'cloud', label: '雲朵', icon: '☁' },
   { id: 'heart', label: '愛心', icon: '♥' },
@@ -226,8 +227,20 @@ function traceRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w
   ctx.closePath();
 }
 
-export function traceVectorShapePath(ctx: CanvasRenderingContext2D, shape: CollageShapeId, r: number) {
+export function traceVectorShapePath(
+  ctx: CanvasRenderingContext2D,
+  shape: CollageShapeId,
+  r: number,
+  aspect = 1,
+) {
   ctx.beginPath();
+  if (shape === 'original') {
+    const a = Math.max(0.45, Math.min(2.2, aspect || 1));
+    const hw = a >= 1 ? r : r * a;
+    const hh = a >= 1 ? r / a : r;
+    traceRoundedRect(ctx, -hw, -hh, hw * 2, hh * 2, Math.min(hw, hh) * 0.06);
+    return;
+  }
   if (shape === 'circle') {
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.closePath();
@@ -464,6 +477,7 @@ export function renderCollageCanvas(
     const cx = item.x * width;
     const cy = item.y * height;
     const r = item.size * shortEdge * 0.5;
+    const itemAspect = item.canvas.width / Math.max(1, item.canvas.height);
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -471,7 +485,7 @@ export function renderCollageCanvas(
 
     // Elevation shadow behind the shaped cutout
     ctx.save();
-    traceVectorShapePath(ctx, item.shape, r);
+    traceVectorShapePath(ctx, item.shape, r, itemAspect);
     ctx.shadowColor = 'rgba(0, 0, 0, 0.34)';
     ctx.shadowBlur = 28 * scale;
     ctx.shadowOffsetX = 0;
@@ -504,10 +518,30 @@ export function renderCollageCanvas(
       ctx.clip();
       drawCoverImage(ctx, item.canvas, px, py, pw, ph, item.focusX, item.focusY);
       ctx.restore();
+    } else if (item.shape === 'original') {
+      const a = Math.max(0.45, Math.min(2.2, itemAspect || 1));
+      const hw = a >= 1 ? r : r * a;
+      const hh = a >= 1 ? r / a : r;
+      ctx.save();
+      traceVectorShapePath(ctx, 'original', r, itemAspect);
+      ctx.clip();
+      drawCoverImage(ctx, item.canvas, -hw, -hh, hw * 2, hh * 2, item.focusX, item.focusY);
+      ctx.restore();
+
+      if (strokePx > 0) {
+        ctx.save();
+        traceVectorShapePath(ctx, 'original', r, itemAspect);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = strokePx;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.restore();
+      }
     } else {
       // Clipped vector cutout
       ctx.save();
-      traceVectorShapePath(ctx, item.shape, r);
+      traceVectorShapePath(ctx, item.shape, r, itemAspect);
       ctx.clip();
       drawCoverImage(ctx, item.canvas, -r * 1.06, -r * 1.06, r * 2.12, r * 2.12, item.focusX, item.focusY);
       ctx.restore();
@@ -515,7 +549,7 @@ export function renderCollageCanvas(
       // Optional crisp white solid stroke outline
       if (strokePx > 0) {
         ctx.save();
-        traceVectorShapePath(ctx, item.shape, r);
+        traceVectorShapePath(ctx, item.shape, r, itemAspect);
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = strokePx;
         ctx.lineJoin = 'round';
@@ -528,7 +562,7 @@ export function renderCollageCanvas(
     // Subtle interactive selection indicator (preview only)
     if (opts.showGuides && opts.selectedId === item.id) {
       ctx.save();
-      traceVectorShapePath(ctx, item.shape, r + strokePx * 0.5 + 4 * scale);
+      traceVectorShapePath(ctx, item.shape, r + strokePx * 0.5 + 4 * scale, itemAspect);
       ctx.strokeStyle = '#f5a524';
       ctx.lineWidth = Math.max(2, 3.2 * scale);
       ctx.setLineDash([10 * scale, 7 * scale]);

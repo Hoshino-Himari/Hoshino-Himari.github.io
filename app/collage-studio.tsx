@@ -70,14 +70,21 @@ export function CollageStudio({
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  const layerDragRef = useRef<{ id: string; startX: number; moved: boolean } | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [swapSourceIndex, setSwapSourceIndex] = useState<number | null>(null);
   const [exportFormat, setExportFormat] = useState<'image/jpeg' | 'image/png'>('image/jpeg');
   const [exporting, setExporting] = useState(false);
+  const [collageZoom, setCollageZoom] = useState(1);
+  const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileCollageTab>('layout');
   const [mobileLayerDial, setMobileLayerDial] = useState<MobileLayerDialKey>('size');
   const [mobileStyleDial, setMobileStyleDial] = useState<MobileStyleDialKey>('padding');
+
+  const adjustCollageZoom = (delta: number) => {
+    setCollageZoom((prev) => Math.round(Math.max(0.75, Math.min(3, prev + delta)) * 100) / 100);
+  };
 
   // Resolve active shaped layer (defaults to top-most overlay item)
   const overlayItems =
@@ -302,7 +309,14 @@ export function CollageStudio({
     <div className="studio-body">
       {/* ==================== Left/Top Collage Stage ==================== */}
       <section className="stage-column">
-        <div className="canvas-stage collage-stage">
+        <div
+          className="canvas-stage collage-stage"
+          onWheel={(e) => {
+            if (e.ctrlKey || Math.abs(e.deltaY) > 0) {
+              adjustCollageZoom(e.deltaY < 0 ? 0.15 : -0.15);
+            }
+          }}
+        >
           {items.length > 0 ? (
             <>
               <div className="stage-badge top-left">
@@ -311,7 +325,13 @@ export function CollageStudio({
               <div className="stage-badge top-right">
                 {exportDims.width} × {exportDims.height}px
               </div>
-              <div className="canvas-wrapper">
+              <div
+                className="canvas-wrapper"
+                style={{
+                  transform: `scale(${collageZoom})`,
+                  transition: 'transform 0.14s ease-out',
+                }}
+              >
                 <canvas
                   ref={previewCanvasRef}
                   className="stage-canvas collage-canvas"
@@ -320,6 +340,34 @@ export function CollageStudio({
                   onPointerUp={handleCanvasPointerUp}
                   onPointerCancel={handleCanvasPointerUp}
                 />
+              </div>
+              <div className="collage-zoom-bar" role="group" aria-label="拼貼畫布縮放">
+                <button
+                  type="button"
+                  className="collage-zoom-btn"
+                  onClick={() => adjustCollageZoom(-0.25)}
+                  disabled={collageZoom <= 0.75}
+                  aria-label="縮小拼貼預覽"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  className="collage-zoom-readout"
+                  onClick={() => setCollageZoom(1)}
+                  title="重設為 100%"
+                >
+                  {Math.round(collageZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  className="collage-zoom-btn"
+                  onClick={() => adjustCollageZoom(0.25)}
+                  disabled={collageZoom >= 3}
+                  aria-label="放大拼貼預覽"
+                >
+                  ＋
+                </button>
               </div>
               <div className="collage-stage-hint">
                 {config.mode === 'grid'
@@ -882,13 +930,50 @@ export function CollageStudio({
                     return (
                       <div
                         key={item.id}
-                        className={`mobile-collage-photo-chip ${isSelected ? 'active' : ''}`}
-                        onClick={() => {
+                        data-layer-idx={idx}
+                        className={`mobile-collage-photo-chip ${isSelected ? 'active' : ''} ${draggingLayerId === item.id ? 'is-dragging' : ''}`}
+                        onPointerDown={(e) => {
+                          if ((e.target as HTMLElement).closest('button')) return;
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          layerDragRef.current = { id: item.id, startX: e.clientX, moved: false };
+                        }}
+                        onPointerMove={(e) => {
+                          const d = layerDragRef.current;
+                          if (!d || d.id !== item.id) return;
+                          if (!d.moved && Math.abs(e.clientX - d.startX) > 10) {
+                            d.moved = true;
+                            setDraggingLayerId(item.id);
+                          }
+                          if (!d.moved) return;
+                          const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-layer-idx]') as HTMLElement | null;
+                          if (!hit) return;
+                          const targetIdx = Number(hit.dataset.layerIdx);
+                          if (Number.isNaN(targetIdx)) return;
+                          onItemsChange((prev) => {
+                            const fromIdx = prev.findIndex((x) => x.id === item.id);
+                            if (fromIdx < 0 || fromIdx === targetIdx) return prev;
+                            const next = [...prev];
+                            const [movedItem] = next.splice(fromIdx, 1);
+                            next.splice(targetIdx, 0, movedItem);
+                            return next;
+                          });
+                        }}
+                        onPointerUp={(e) => {
+                          const d = layerDragRef.current;
+                          layerDragRef.current = null;
+                          setDraggingLayerId(null);
+                          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                            e.currentTarget.releasePointerCapture(e.pointerId);
+                          }
+                          if (d?.moved) {
+                            showToast('已調整圖層順序', 1400);
+                            return;
+                          }
                           if (config.mode === 'shaped') {
                             setSelectedId(item.id);
                           } else if (swapSourceIndex === null) {
                             setSwapSourceIndex(idx);
-                            showToast(`已選取 #${idx + 1}，再點另一張即可互換`, 1800);
+                            showToast(`已選取 #${idx + 1}，再點另一張或左右拖曳排序`, 1800);
                           } else if (swapSourceIndex === idx) {
                             setSwapSourceIndex(null);
                           } else {
@@ -902,6 +987,10 @@ export function CollageStudio({
                             setSwapSourceIndex(null);
                             showToast('已互換照片順序', 1500);
                           }
+                        }}
+                        onPointerCancel={() => {
+                          layerDragRef.current = null;
+                          setDraggingLayerId(null);
                         }}
                       >
                         <CollageThumbCanvas canvas={item.canvas} />
