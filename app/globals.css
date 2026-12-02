@@ -2878,7 +2878,7 @@ input:focus-visible {
   line-height: 1;
   color: var(--text-primary);
   letter-spacing: 0.02em;
-  text-align: right;
+  text-align: left;
   min-width: 42px;
 }
 

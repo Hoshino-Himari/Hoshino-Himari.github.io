@@ -187,15 +187,7 @@ export default function CameraDial({
   return (
     <div className={`camera-dial ${disabled ? 'is-disabled' : ''} ${isDragging ? 'is-dragging' : ''}`}>
       <div className="camera-dial-row">
-        <button
-          type="button"
-          className="camera-dial-reset"
-          onClick={handleReset}
-          disabled={disabled || isDefault}
-          aria-label={`恢復${label}預設值`}
-        >
-          預設
-        </button>
+        <output className={`camera-dial-value ${!isDefault ? 'changed' : ''}`}>{formattedValue}</output>
 
         <div className="camera-dial-main">
           <div
@@ -236,7 +228,15 @@ export default function CameraDial({
           </div>
         </div>
 
-        <output className={`camera-dial-value ${!isDefault ? 'changed' : ''}`}>{formattedValue}</output>
+        <button
+          type="button"
+          className="camera-dial-reset"
+          onClick={handleReset}
+          disabled={disabled || isDefault}
+          aria-label={`恢復${label}預設值`}
+        >
+          預設
+        </button>
       </div>
     </div>
   );
