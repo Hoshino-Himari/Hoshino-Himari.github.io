@@ -2838,8 +2838,7 @@ input:focus-visible {
 
 .mobile-darkroom-dock,
 .mobile-collage-dock,
-.mobile-batch-toggle-bar,
-.mobile-batch-backdrop {
+.mobile-batch-toggle-bar {
   display: none;
 }
 
@@ -3093,17 +3092,8 @@ input:focus-visible {
     touch-action: manipulation;
   }
 
-  .studio-shell.mode-darkroom .batch-strip-shell.mobile-collapsed {
+  .studio-shell.mode-darkroom .batch-strip-shell {
     display: none;
-  }
-
-  .studio-shell.mode-darkroom .batch-strip-shell.mobile-open {
-    display: flex;
-    flex-direction: column;
-    flex-shrink: 0;
-    padding: 6px 10px;
-    max-height: 112px;
-    border-bottom: 1px solid var(--border);
   }
 
   /* ==================== Mobile Darkroom Dock (Tool Tray + Bottom Nav) ==================== */
@@ -4021,102 +4011,203 @@ input:focus-visible {
 }
 
 @media (max-width: 960px) {
-  /* 1. Lock photo canvas to fixed height so switching tabs/frames NEVER resizes or shifts the photo */
+  /* 1. Canvas fills all remaining upper space; fixed 206px tool tray guarantees 100% identical canvas size across all 5 tabs */
   .studio-shell.mode-darkroom .studio-body {
-    flex: none;
-    overflow: visible;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
   .studio-shell.mode-darkroom .stage-column {
-    flex: none;
-    position: relative;
-    overflow: visible;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
   .studio-shell.mode-darkroom .canvas-stage {
-    flex: none;
-    height: 45dvh;
-    min-height: 210px;
-    max-height: 46dvh;
-  }
-
-  /* 2. Floating Overlay Batch Filmstrip Drawer (zero push/compression on canvas or tool tray) */
-  .studio-shell.mode-darkroom .mobile-batch-toggle-bar {
-    height: 30px;
-    position: relative;
-    z-index: 25;
-  }
-
-  .studio-shell.mode-darkroom .mobile-batch-backdrop {
-    display: block;
-    position: absolute;
-    inset: 0 0 30px 0;
-    z-index: 22;
-    background: rgba(0, 0, 0, 0.28);
-  }
-
-  .studio-shell.mode-darkroom .batch-strip-shell.mobile-open {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 30px;
-    z-index: 24;
-    max-height: 126px;
-    padding: 8px 10px;
-    background: rgba(16, 18, 24, 0.88);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border-top: 1px solid rgba(255, 255, 255, 0.14);
-    border-bottom: 1px solid var(--border);
-    box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.55);
-  }
-
-  /* 3. Bottom dock fills remaining space; tool tray aligns cleanly to top (flex-start) with zero black gap */
-  .studio-shell.mode-darkroom .mobile-darkroom-dock {
-    flex: 1;
-    min-height: 0;
-  }
-
-  .mobile-darkroom-dock .mobile-tool-tray {
     flex: 1;
     min-height: 0;
     height: auto;
+    max-height: none;
+  }
+
+  /* 2. Compact 30px batch toggle bar right above the tool dock (expands DOWN into the 206px tool tray) */
+  .studio-shell.mode-darkroom .mobile-batch-toggle-bar {
+    height: 30px;
+    flex: none;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    background: #13161c;
+  }
+
+  .studio-shell.mode-darkroom .mobile-batch-toggle-bar.open {
+    background: rgba(245, 166, 35, 0.08);
+    border-top-color: var(--accent-border);
+  }
+
+  .studio-shell.mode-darkroom .mobile-batch-toggle-bar.open .mobile-batch-toggle-btn {
+    color: var(--accent);
+  }
+
+  .mobile-batch-toggle-caret {
+    font-weight: 600;
+  }
+
+  /* 3. Bottom dock has fixed compact 206px tool tray: zero bottom whitespace & zero canvas jump */
+  .studio-shell.mode-darkroom .mobile-darkroom-dock {
+    flex: none;
+    flex-shrink: 0;
+  }
+
+  .mobile-darkroom-dock .mobile-tool-tray {
+    height: 206px;
+    flex: none;
     overflow-y: auto;
-    padding: 8px 0 6px;
+    padding: 6px 0 4px;
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
     box-sizing: border-box;
   }
 
-  /* Matching fixed-canvas + top-aligned tool tray for Collage Studio on mobile */
+  .mobile-darkroom-dock .mobile-tool-tray.is-batch-open {
+    overflow: hidden;
+    padding: 0;
+    background: #14171f;
+  }
+
+  /* In-tray Batch Filmstrip (occupies the 206px tool tray without touching or covering the photo canvas) */
+  .mobile-batch-tray {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px 6px;
+    box-sizing: border-box;
+  }
+
+  .mobile-batch-actions-scroll {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    flex-shrink: 0;
+    padding-bottom: 2px;
+  }
+
+  .mobile-batch-actions-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-batch-actions-scroll .batch-mini-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+    height: 28px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+
+  .mobile-batch-strip {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 2px;
+  }
+
+  .mobile-batch-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-batch-thumb-wrap {
+    flex-shrink: 0;
+  }
+
+  .mobile-batch-thumb {
+    width: 82px;
+    height: 82px;
+    border-radius: 9px;
+  }
+
+  .mobile-batch-add-btn {
+    width: 68px;
+    height: 82px;
+    flex-shrink: 0;
+    border-radius: 9px;
+    font-size: 22px;
+  }
+
+  .mobile-batch-foot-hint {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-muted);
+    padding-top: 2px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .mobile-batch-close-chip {
+    flex-shrink: 0;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-dim);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  /* Matching flex-1 canvas + compact fixed tool tray for Collage Studio on mobile */
   .studio-shell.mode-collage .studio-body {
     flex: 1;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
   .studio-shell.mode-collage .stage-column {
-    flex: none;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
   .studio-shell.mode-collage .canvas-stage.collage-stage {
-    flex: none;
-    height: 48dvh;
-    min-height: 220px;
-    max-height: 50dvh;
-  }
-
-  .studio-shell.mode-collage .mobile-collage-dock {
-    flex: 1;
-    min-height: 0;
-  }
-
-  .mobile-collage-dock .mobile-tool-tray {
     flex: 1;
     min-height: 0;
     height: auto;
+    max-height: none;
+  }
+
+  .studio-shell.mode-collage .mobile-collage-dock {
+    flex: none;
+    flex-shrink: 0;
+  }
+
+  .mobile-collage-dock .mobile-tool-tray {
+    height: 176px;
+    flex: none;
     overflow-y: auto;
-    padding: 8px 0 6px;
+    padding: 6px 0 4px;
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
