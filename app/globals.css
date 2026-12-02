@@ -1718,15 +1718,15 @@ input:focus-visible {
   position: absolute;
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  border: 1.5px dashed rgba(255, 224, 150, 0.36);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.28);
+  border: 1.5px dashed rgba(255, 224, 150, 0.52);
+  opacity: 0;
   pointer-events: none;
-  transition: border-color 0.14s ease, opacity 0.14s ease;
+  transition: border-color 0.14s ease, opacity 0.16s ease;
 }
 
 .relight-ring.dragging {
+  opacity: 1;
   border-color: rgba(245, 165, 36, 0.85);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 0 24px rgba(245, 165, 36, 0.12);
 }
 
 .relight-handle {
@@ -2880,7 +2880,7 @@ input:focus-visible {
 .camera-dial {
   display: flex;
   flex-direction: column;
-  padding: 2px 10px 4px;
+  padding: 2px 16px 4px;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -2893,7 +2893,7 @@ input:focus-visible {
 .camera-dial-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .camera-dial-main {
@@ -2905,6 +2905,12 @@ input:focus-visible {
 
 .camera-dial-value {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  min-width: 44px;
+  padding: 0 2px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 12.5px;
@@ -2912,8 +2918,7 @@ input:focus-visible {
   line-height: 1;
   color: var(--text-primary);
   letter-spacing: 0.02em;
-  text-align: left;
-  min-width: 42px;
+  text-align: center;
 }
 
 .camera-dial-value.changed {
@@ -2922,15 +2927,19 @@ input:focus-visible {
 
 .camera-dial-reset {
   flex-shrink: 0;
-  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.05);
   color: var(--text-secondary);
   border-radius: 9px;
-  padding: 0 10px;
+  padding: 0 11px;
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1;
+  box-sizing: border-box;
   cursor: pointer;
   touch-action: manipulation;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
@@ -2950,10 +2959,11 @@ input:focus-visible {
 .camera-dial-track {
   position: relative;
   width: 100%;
-  height: 34px;
-  border-radius: 10px;
+  height: 32px;
+  border-radius: 9px;
   background: #0d0f14;
   border: 1px solid rgba(255, 255, 255, 0.07);
+  box-sizing: border-box;
   overflow: hidden;
   touch-action: none;
   cursor: ew-resize;
@@ -2982,27 +2992,27 @@ input:focus-visible {
 
 .camera-dial-tick {
   position: absolute;
-  bottom: 7px;
+  top: 50%;
   width: 1.5px;
   border-radius: 1px;
-  transform: translateX(-50%);
+  transform: translate(-50%, -50%);
 }
 
 .camera-dial-tick.minor {
-  height: 9px;
-  background: rgba(255, 255, 255, 0.22);
+  height: 8px;
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .camera-dial-tick.major {
-  height: 16px;
-  background: rgba(255, 255, 255, 0.56);
+  height: 15px;
+  background: rgba(255, 255, 255, 0.58);
 }
 
 .camera-dial-tick.is-default::after {
   content: '';
   position: absolute;
   left: 50%;
-  bottom: -5px;
+  bottom: -6px;
   width: 4px;
   height: 4px;
   border-radius: 50%;
@@ -3012,8 +3022,8 @@ input:focus-visible {
 
 .camera-dial-needle {
   position: absolute;
-  top: 3px;
-  bottom: 3px;
+  top: 4px;
+  bottom: 4px;
   left: 50%;
   width: 2px;
   border-radius: 2px;

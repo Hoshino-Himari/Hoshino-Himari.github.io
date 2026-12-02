@@ -492,7 +492,8 @@ void main() {
         // Lit-plane priority: brighten cheekbones, nose bridge & lit surfaces while preserving deep eye/jaw/fold shadows
         litPlane = smoothstep(0.06, 0.36, sLum) * (1.0 - smoothstep(0.76, 0.98, sLum) * 0.65);
         float liftGain = 1.0 + subj * 0.85 * mask * litPlane;
-        col = filmicShoulder(col * liftGain);
+        vec3 lifted = max(col, filmicShoulder(col * liftGain));
+        col = mix(col, lifted, mask);
       } else {
         float sGamma = exp(-subj * 0.78 * mask);
         col = clamp(pow(max(col, vec3(0.0001)), vec3(sGamma)), 0.0, 1.0);
