@@ -1174,9 +1174,11 @@ export default function Home() {
   };
 
   // Handle uploading 1 or multiple photos + .cube files (memory-safe for large DSLR batches)
-  const handleFiles = async (fileList: FileList | File[]) => {
+  const handleFiles = async (fileList: FileList | File[], options?: { syncToCollage?: boolean }) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
+
+    const shouldSyncCollage = options?.syncToCollage || studioMode === 'collage';
 
     const cubeFiles = files.filter((f) => f.name.toLowerCase().endsWith('.cube'));
     const nonCubeFiles = files.filter((f) => !f.name.toLowerCase().endsWith('.cube'));
@@ -1226,6 +1228,8 @@ export default function Home() {
     }
 
     const loaded: PhotoItem[] = [];
+    const addedCollageItems: CollageItem[] = [];
+    const baseCollageIndex = collageItems.filter((item) => !item.id.startsWith('collage-sample-')).length;
     let tooLargeCount = 0;
     let decodeErrorCount = 0;
     const basePreset = selectedPreset;
@@ -1253,12 +1257,27 @@ export default function Home() {
         const previewEdge = imageFiles.length === 1 || loaded.length === 0 ? previewMaxEdge : BATCH_LIGHT_PREVIEW_EDGE;
         const preview = makeScaledCanvas(bitmap, width, height, previewEdge);
         const thumb = makeScaledCanvas(bitmap, width, height, THUMB_MAX_EDGE);
+        const photoId = `photo-${Date.now()}-${nextIdRef.current++}`;
+        const cleanName = file.name.replace(/\.[^.]+$/, '');
+
+        if (shouldSyncCollage) {
+          const itemCanvas = makeScaledCanvas(bitmap, width, height, 2400);
+          addedCollageItems.push(
+            createCollageItemFromCanvas(
+              `collage-${photoId}`,
+              cleanName,
+              itemCanvas,
+              baseCollageIndex + addedCollageItems.length,
+            ),
+          );
+        }
+
         // Immediately release full-resolution GPU/RAM bitmap; keep lightweight File handle for export
         bitmap.close();
 
         loaded.push({
-          id: `photo-${Date.now()}-${nextIdRef.current++}`,
-          name: file.name.replace(/\.[^.]+$/, ''),
+          id: photoId,
+          name: cleanName,
           file,
           width: effW,
           height: effH,
@@ -1290,8 +1309,23 @@ export default function Home() {
         return [...nonSample, ...loaded];
       });
       setActivePhotoId(loaded[0].id);
+
+      if (shouldSyncCollage && addedCollageItems.length > 0) {
+        setCollageItems((prev) => {
+          const nonSampleCollage = prev.filter((item) => !item.id.startsWith('collage-sample-'));
+          const next = [...nonSampleCollage, ...addedCollageItems];
+          setCollageConfig((cfg) => ({
+            ...cfg,
+            gridLayoutId: pickDefaultGridLayout(next.length),
+          }));
+          return next;
+        });
+      }
+
       if (reasons.length > 0) {
         showToast(`已載入 ${loaded.length} 張照片（${reasons.join('、')}）`, 6500);
+      } else if (shouldSyncCollage) {
+        showToast(`已加入 ${loaded.length} 張照片至拼貼並同步至修圖室`);
       } else if (loaded.length > 1) {
         showToast(`已載入 ${loaded.length} 張照片，每張皆可獨立調色與挑片`);
       } else {
@@ -1840,45 +1874,9 @@ export default function Home() {
     }
   };
 
-  // Add extra local image files directly inside Collage Studio
+  // Add extra local image files directly inside Collage Studio (also syncs to Darkroom photos)
   const handleAddCollageFiles = async (fileList: FileList | File[]) => {
-    const arr = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
-    if (arr.length === 0) return;
-    setBusyText(`正在加入 ${arr.length} 張拼貼照片…`);
-    try {
-      const added: CollageItem[] = [];
-      const baseIndex = collageItems.length;
-      for (let i = 0; i < arr.length; i++) {
-        const file = arr[i];
-        const { bitmap, width, height } = await loadImageFile(file);
-        try {
-          const itemCanvas = makeScaledCanvas(bitmap, width, height, 2400);
-          added.push(
-            createCollageItemFromCanvas(
-              `collage-add-${Date.now()}-${i}`,
-              file.name.replace(/\.[^.]+$/, ''),
-              itemCanvas,
-              baseIndex + i,
-            ),
-          );
-        } finally {
-          bitmap.close();
-        }
-      }
-      setCollageItems((prev) => {
-        const next = [...prev, ...added];
-        setCollageConfig((cfg) => ({
-          ...cfg,
-          gridLayoutId: pickDefaultGridLayout(next.length),
-        }));
-        return next;
-      });
-      showToast(`已加入 ${added.length} 張拼貼照片`, 2000);
-    } catch {
-      showToast('部分照片無法讀取，請確認為 JPG / PNG / WebP', 4000);
-    } finally {
-      setBusyText('');
-    }
+    await handleFiles(fileList, { syncToCollage: true });
   };
 
   // Export a single photo (defaults to currently viewed photo)
