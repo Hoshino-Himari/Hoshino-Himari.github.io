@@ -607,6 +607,26 @@ export default function Home() {
     };
   }, [loadSamplePhoto]);
 
+  const zoomRef = useRef(zoom);
+  const panRef = useRef(pan);
+  const pinchRef = useRef<{
+    dist0: number;
+    midX0: number;
+    midY0: number;
+    zoom0: number;
+    panX0: number;
+    panY0: number;
+  } | null>(null);
+  const [pinching, setPinching] = useState(false);
+
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
+
   const applyZoom = useCallback((nextZoom: number) => {
     const clamped = Math.round(Math.max(0.5, Math.min(4, nextZoom)) * 100) / 100;
     setZoom(clamped);
@@ -620,11 +640,12 @@ export default function Home() {
     setPan({ x: 0, y: 0 });
   }, []);
 
-  // Mouse wheel zoom on main canvas stage (re-attach whenever returning from Collage mode)
+  // Mouse wheel & two-finger touch pinch-to-zoom on main canvas stage
   useEffect(() => {
     if (studioMode !== 'darkroom') return;
     const el = stageRef.current;
     if (!el) return;
+
     const onWheel = (e: globalThis.WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -634,8 +655,80 @@ export default function Home() {
         return next;
       });
     };
+
+    const onTouchStart = (e: globalThis.TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      e.preventDefault();
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist0 = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      const midX0 = (t0.clientX + t1.clientX) * 0.5;
+      const midY0 = (t0.clientY + t1.clientY) * 0.5;
+      pinchRef.current = {
+        dist0,
+        midX0,
+        midY0,
+        zoom0: zoomRef.current,
+        panX0: panRef.current.x,
+        panY0: panRef.current.y,
+      };
+      setPinching(true);
+      setPanning(false);
+      setDraggingSplit(false);
+      setDraggingRelight(false);
+      setCropDrag(null);
+      cropDragStartRef.current = null;
+    };
+
+    const onTouchMove = (e: globalThis.TouchEvent) => {
+      const p = pinchRef.current;
+      if (!p || e.touches.length !== 2) return;
+      e.preventDefault();
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      const mx = (t0.clientX + t1.clientX) * 0.5;
+      const my = (t0.clientY + t1.clientY) * 0.5;
+      const nextZoom = Math.round(Math.max(0.5, Math.min(4, p.zoom0 * (dist / p.dist0))) * 100) / 100;
+      zoomRef.current = nextZoom;
+      setZoom(nextZoom);
+
+      if (nextZoom <= 1) {
+        panRef.current = { x: 0, y: 0 };
+        setPan({ x: 0, y: 0 });
+      } else {
+        const rect = el.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        const ratio = nextZoom / Math.max(0.01, p.zoom0);
+        const nextPan = {
+          x: mx - cx - (p.midX0 - cx - p.panX0) * ratio,
+          y: my - cy - (p.midY0 - cy - p.panY0) * ratio,
+        };
+        panRef.current = nextPan;
+        setPan(nextPan);
+      }
+    };
+
+    const onTouchEnd = (e: globalThis.TouchEvent) => {
+      if (e.touches.length < 2 && pinchRef.current) {
+        pinchRef.current = null;
+        setPinching(false);
+      }
+    };
+
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd);
+    el.addEventListener('touchcancel', onTouchEnd);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+    };
   }, [studioMode]);
 
   const isCropMode = inspectorTab === 'crop';
@@ -2254,7 +2347,7 @@ export default function Home() {
 
   // Split divider, crop box, radial relight handle, & zoom-pan pointer handlers
   const handleStagePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (zoom <= 1 || e.button !== 0 || draggingSplit || cropDrag || draggingRelight) return;
+    if (pinchRef.current || zoom <= 1 || e.button !== 0 || draggingSplit || cropDrag || draggingRelight) return;
     if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .crop-box, .crop-handle, .relight-handle')) {
       return;
     }
@@ -2269,6 +2362,7 @@ export default function Home() {
   };
 
   const handleStagePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (pinchRef.current) return;
     if (draggingRelight && stageWrapperRef.current) {
       const rect = stageWrapperRef.current.getBoundingClientRect();
       const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / Math.max(1, rect.width)));
@@ -2864,7 +2958,7 @@ export default function Home() {
                   style={{
                     transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
                     transition:
-                      panning || draggingSplit || cropDrag || draggingRelight
+                      panning || pinching || draggingSplit || cropDrag || draggingRelight
                         ? 'none'
                         : 'transform 0.14s ease-out',
                   }}

@@ -77,6 +77,7 @@ export function CollageStudio({
   onSyncFromDarkroom,
   showToast,
 }: CollageStudioProps) {
+  const collageStageRef = useRef<HTMLDivElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -86,6 +87,14 @@ export function CollageStudio({
     startY: number;
     origX: number;
     origY: number;
+  } | null>(null);
+  const collagePinchRef = useRef<{
+    dist0: number;
+    midX0: number;
+    midY0: number;
+    zoom0: number;
+    panX0: number;
+    panY0: number;
   } | null>(null);
   const layerDragRef = useRef<{ id: string; startX: number; moved: boolean } | null>(null);
 
@@ -97,11 +106,23 @@ export function CollageStudio({
   const [collageZoom, setCollageZoom] = useState(1);
   const [collagePan, setCollagePan] = useState({ x: 0, y: 0 });
   const [collagePanning, setCollagePanning] = useState(false);
+  const [collagePinching, setCollagePinching] = useState(false);
   const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileCollageTab>('layout');
   const [mobileLayerDial, setMobileLayerDial] = useState<MobileLayerDialKey>('size');
   const [mobileStripDial, setMobileStripDial] = useState<MobileStripDialKey>('rotation');
   const [mobileStyleDial, setMobileStyleDial] = useState<MobileStyleDialKey>('padding');
+
+  const collageZoomRef = useRef(collageZoom);
+  const collagePanRef = useRef(collagePan);
+
+  useEffect(() => {
+    collageZoomRef.current = collageZoom;
+  }, [collageZoom]);
+
+  useEffect(() => {
+    collagePanRef.current = collagePan;
+  }, [collagePan]);
 
   const adjustCollageZoom = (delta: number) => {
     setCollageZoom((prev) => {
@@ -118,21 +139,113 @@ export function CollageStudio({
     setCollagePan({ x: 0, y: 0 });
   };
 
+  // Native non-passive wheel & two-finger touch pinch-to-zoom on Collage Stage
+  useEffect(() => {
+    const el = collageStageRef.current;
+    if (!el) return;
+
+    const onWheel = (e: globalThis.WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      setCollageZoom((prev) => {
+        const next = Math.round(Math.max(0.75, Math.min(3, prev * factor)) * 100) / 100;
+        if (next <= 1) setCollagePan({ x: 0, y: 0 });
+        return next;
+      });
+    };
+
+    const onTouchStart = (e: globalThis.TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      e.preventDefault();
+      // Abort any active single-finger photo/strip drag or stage pan cleanly
+      dragRef.current = null;
+      stagePanRef.current = null;
+      setCollagePanning(false);
+
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist0 = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      const midX0 = (t0.clientX + t1.clientX) * 0.5;
+      const midY0 = (t0.clientY + t1.clientY) * 0.5;
+      collagePinchRef.current = {
+        dist0,
+        midX0,
+        midY0,
+        zoom0: collageZoomRef.current,
+        panX0: collagePanRef.current.x,
+        panY0: collagePanRef.current.y,
+      };
+      setCollagePinching(true);
+    };
+
+    const onTouchMove = (e: globalThis.TouchEvent) => {
+      const p = collagePinchRef.current;
+      if (!p || e.touches.length !== 2) return;
+      e.preventDefault();
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      const mx = (t0.clientX + t1.clientX) * 0.5;
+      const my = (t0.clientY + t1.clientY) * 0.5;
+      const nextZoom = Math.round(Math.max(0.75, Math.min(3, p.zoom0 * (dist / p.dist0))) * 100) / 100;
+      collageZoomRef.current = nextZoom;
+      setCollageZoom(nextZoom);
+
+      if (nextZoom <= 1) {
+        collagePanRef.current = { x: 0, y: 0 };
+        setCollagePan({ x: 0, y: 0 });
+      } else {
+        const rect = el.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        const ratio = nextZoom / Math.max(0.01, p.zoom0);
+        const nextPan = {
+          x: mx - cx - (p.midX0 - cx - p.panX0) * ratio,
+          y: my - cy - (p.midY0 - cy - p.panY0) * ratio,
+        };
+        collagePanRef.current = nextPan;
+        setCollagePan(nextPan);
+      }
+    };
+
+    const onTouchEnd = (e: globalThis.TouchEvent) => {
+      if (e.touches.length < 2 && collagePinchRef.current) {
+        collagePinchRef.current = null;
+        setCollagePinching(false);
+      }
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd);
+    el.addEventListener('touchcancel', onTouchEnd);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, []);
+
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (collageZoom <= 1) return;
+    if (collagePinchRef.current || items.length === 0) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if ((e.target as HTMLElement).closest('.collage-zoom-bar, .collage-empty')) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     stagePanRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      origX: collagePan.x,
-      origY: collagePan.y,
+      origX: collagePanRef.current.x,
+      origY: collagePanRef.current.y,
     };
     setCollagePanning(true);
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (collagePinchRef.current) return;
     const p = stagePanRef.current;
     if (!p || p.pointerId !== e.pointerId) return;
     setCollagePan({
@@ -283,17 +396,17 @@ export function CollageStudio({
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (items.length === 0) return;
-    // When zoomed in (> 100%), let the pointer bubble to the stage to pan the entire collage canvas
-    if (collageZoom > 1) return;
+    if (items.length === 0 || collagePinchRef.current) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
     const { nx, ny } = getNormPos(e);
 
     if (config.mode === 'contact') {
       const hit = hitTestFilmStrip(nx, ny, canvas.width, canvas.height, items, config);
-      if (!hit) return;
+      if (!hit) return; // Miss -> bubble to stage to pan the entire collage
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
       setSelectedStripId(hit.stripId);
       const target = filmStrips.find((s) => s.id === hit.stripId);
       if (!target) return;
@@ -311,7 +424,9 @@ export function CollageStudio({
 
     if (config.mode === 'grid') {
       const cellIdx = hitTestGridCell(nx, ny, canvas.width, canvas.height, config);
-      if (cellIdx < 0) return;
+      if (cellIdx < 0) return; // Miss (padding/gap) -> bubble to stage to pan entire collage
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
       const itemIdx = cellIdx % items.length;
       const item = items[itemIdx];
       dragRef.current = {
@@ -330,6 +445,8 @@ export function CollageStudio({
     // Shaped mode
     const hitId = hitTestShapedLayer(nx, ny, canvas.width, canvas.height, items, config);
     if (hitId) {
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
       setSelectedId(hitId);
       const target = items.find((it) => it.id === hitId);
       if (!target) return;
@@ -342,19 +459,30 @@ export function CollageStudio({
         origY: target.y,
         moved: false,
       };
-    } else if (config.shapedStyle === 'pip' && items[0]) {
-      dragRef.current = {
-        kind: 'pip-bg-focus',
-        startX: e.clientX,
-        startY: e.clientY,
-        origFx: items[0].focusX,
-        origFy: items[0].focusY,
-        moved: false,
-      };
+    } else if (config.shapedStyle === 'pip' && items[0] && collageZoomRef.current <= 1) {
+      // In PiP mode at 100%, dragging inside the hero photo rect adjusts hero focus; outside pans entire collage
+      const shortEdge = Math.min(canvas.width, canvas.height);
+      const pad = Math.min(config.padding, 36) * (shortEdge / 1000);
+      const px = nx * canvas.width;
+      const py = ny * canvas.height;
+      if (px >= pad && px <= canvas.width - pad && py >= pad && py <= canvas.height - pad) {
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        dragRef.current = {
+          kind: 'pip-bg-focus',
+          startX: e.clientX,
+          startY: e.clientY,
+          origFx: items[0].focusX,
+          origFy: items[0].focusY,
+          moved: false,
+        };
+      }
     }
+    // Otherwise (empty background / freeform empty space / zoomed PiP background): bubble to stage pan
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (collagePinchRef.current) return;
     const st = dragRef.current;
     if (!st) return;
     const dx = e.clientX - st.startX;
@@ -494,16 +622,12 @@ export function CollageStudio({
   const exportDims = getCollageDimensions(config.aspect, 2400);
 
   return (
-    <div className={`studio-body ${collagePanning ? 'is-collage-panning' : ''}`}>
+    <div className={`studio-body ${collagePanning || collagePinching ? 'is-collage-panning' : ''}`}>
       {/* ==================== Left/Top Collage Stage ==================== */}
       <section className="stage-column">
         <div
-          className={`canvas-stage collage-stage ${collageZoom > 1 ? (collagePanning ? 'is-panning' : 'can-pan') : ''}`}
-          onWheel={(e) => {
-            if (e.ctrlKey || Math.abs(e.deltaY) > 0) {
-              adjustCollageZoom(e.deltaY < 0 ? 0.15 : -0.15);
-            }
-          }}
+          ref={collageStageRef}
+          className={`canvas-stage collage-stage ${collagePanning ? 'is-panning' : 'can-pan'}`}
           onPointerDown={handleStagePointerDown}
           onPointerMove={handleStagePointerMove}
           onPointerUp={handleStagePointerUp}
@@ -527,7 +651,7 @@ export function CollageStudio({
                 className="canvas-wrapper"
                 style={{
                   transform: `translate3d(${collagePan.x}px, ${collagePan.y}px, 0) scale(${collageZoom})`,
-                  transition: collagePanning ? 'none' : 'transform 0.14s ease-out',
+                  transition: collagePanning || collagePinching ? 'none' : 'transform 0.14s ease-out',
                 }}
               >
                 <canvas
@@ -583,15 +707,13 @@ export function CollageStudio({
                 )}
               </div>
               <div className="collage-stage-hint">
-                {collageZoom > 1
-                  ? '放大檢視中 · 拖曳移動整個畫布 · 點「適配」恢復 100%'
-                  : config.mode === 'contact'
-                    ? '拖曳任一條底片自由移動 · 點選底片條獨立微調角度、縮放與格數'
-                    : config.mode === 'grid'
-                      ? swapSourceIndex !== null
-                        ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
-                        : '格內拖曳微調焦點 · 點兩格互換位置'
-                      : '拖曳造型小圖移動位置 · 點選切換圖層'}
+                {config.mode === 'contact'
+                  ? '點底片條可拖曳移動 · 點空白處可移動整體 · 雙指縮放畫布'
+                  : config.mode === 'grid'
+                    ? swapSourceIndex !== null
+                      ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
+                      : '點格內照片微調焦點 · 點框外移動整體 · 雙指縮放畫布'
+                    : '點造型小圖移動位置 · 點空白處移動整體 · 雙指縮放畫布'}
               </div>
             </>
           ) : (
