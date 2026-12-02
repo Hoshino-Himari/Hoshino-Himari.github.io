@@ -2829,3 +2829,757 @@ input:focus-visible {
     font-size: 16px;
   }
 }
+
+/* ==================== Mobile One-Screen Darkroom & Camera Dial (<= 960px) ==================== */
+
+.mobile-darkroom-dock,
+.mobile-batch-toggle-bar {
+  display: none;
+}
+
+/* Camera Dial (Precision Horizontal Ruler) */
+.camera-dial {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px 4px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.camera-dial.is-disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.camera-dial-head {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-dial-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.camera-dial-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: 0.02em;
+  text-align: center;
+  min-width: 52px;
+}
+
+.camera-dial-value.changed {
+  color: var(--accent);
+}
+
+.camera-dial-reset {
+  justify-self: end;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.camera-dial-reset:not(:disabled):active {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.camera-dial-reset:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.camera-dial-track {
+  position: relative;
+  height: 36px;
+  border-radius: 10px;
+  background: #0d0f14;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+  touch-action: none;
+  cursor: ew-resize;
+  outline: none;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 15%, #000 85%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 15%, #000 85%, transparent 100%);
+}
+
+.camera-dial.is-dragging .camera-dial-track {
+  cursor: grabbing;
+  border-color: rgba(245, 165, 36, 0.35);
+}
+
+.camera-dial-track:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.camera-dial-ruler {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.camera-dial-tick {
+  position: absolute;
+  bottom: 7px;
+  width: 1.5px;
+  border-radius: 1px;
+  transform: translateX(-50%);
+}
+
+.camera-dial-tick.minor {
+  height: 9px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.camera-dial-tick.major {
+  height: 16px;
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.camera-dial-tick.is-default::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translateX(-50%);
+}
+
+.camera-dial-needle {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 50%;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(245, 165, 36, 0.72);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.camera-dial-needle::before {
+  content: '';
+  position: absolute;
+  top: -2px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--accent);
+}
+
+@media (max-width: 960px) {
+  /* Lock Darkroom mode to 100dvh single-screen app layout (no page vertical scroll) */
+  .studio-shell.mode-darkroom {
+    height: 100dvh;
+    max-height: 100dvh;
+    min-height: 100dvh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .studio-shell.mode-darkroom .studio-header {
+    position: relative;
+    top: auto;
+    flex-shrink: 0;
+  }
+
+  .studio-shell.mode-darkroom .mobile-quick-bar {
+    position: relative;
+    top: auto;
+    height: 36px;
+    min-height: 36px;
+    flex-shrink: 0;
+  }
+
+  .studio-shell.mode-darkroom .mobile-quick-btn {
+    min-height: 32px;
+    font-size: 11.5px;
+  }
+
+  .studio-shell.mode-darkroom .studio-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .studio-shell.mode-darkroom .stage-column {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .studio-shell.mode-darkroom .canvas-stage {
+    position: relative;
+    top: auto;
+    z-index: 10;
+    flex: 1;
+    min-height: 0;
+    height: auto;
+    padding: 8px 10px;
+    box-shadow: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .studio-shell.mode-darkroom .stage-canvas {
+    max-width: calc(100cqw - 20px);
+    max-height: calc(100cqh - 16px);
+  }
+
+  /* Hide desktop LUT dock & desktop right inspector on <= 960px darkroom */
+  .studio-shell.mode-darkroom .lut-dock,
+  .studio-shell.mode-darkroom .inspector {
+    display: none;
+  }
+
+  /* Collapsible batch filmstrip bar right below canvas */
+  .studio-shell.mode-darkroom .mobile-batch-toggle-bar {
+    display: flex;
+    flex-shrink: 0;
+    background: #13161c;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .mobile-batch-toggle-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 12px;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .studio-shell.mode-darkroom .batch-strip-shell.mobile-collapsed {
+    display: none;
+  }
+
+  .studio-shell.mode-darkroom .batch-strip-shell.mobile-open {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    padding: 6px 10px;
+    max-height: 112px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  /* ==================== Mobile Darkroom Dock (Tool Tray + Bottom Nav) ==================== */
+  .mobile-darkroom-dock {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    background: #12141a;
+    border-top: 1px solid var(--border);
+    z-index: 40;
+  }
+
+  .mobile-tool-tray {
+    padding: 6px 0 4px;
+    background: #12141a;
+  }
+
+  /* Shared compact chip button & horizontal subbars */
+  .mobile-subbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px 4px;
+  }
+
+  .mobile-subbar-scroll {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mobile-subbar-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-chip-btn {
+    flex-shrink: 0;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .mobile-chip-btn.active {
+    background: var(--accent-dim);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .mobile-chip-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  /* ---- Tab 1: LUT Panel ---- */
+  .mobile-lut-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .mobile-lut-cat-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+  }
+
+  .mobile-lut-cat-scroll {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mobile-lut-cat-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-cat-pill {
+    flex-shrink: 0;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mobile-cat-pill.active {
+    background: var(--accent-dim);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .mobile-grid-btn {
+    flex-shrink: 0;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mobile-lut-strip {
+    display: flex;
+    align-items: stretch;
+    gap: 7px;
+    padding: 2px 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mobile-lut-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-lut-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    height: 76px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .mobile-lut-card-wrap {
+    position: relative;
+    flex-shrink: 0;
+    width: 68px;
+  }
+
+  .mobile-lut-fav {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    z-index: 3;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 0;
+    background: rgba(12, 14, 18, 0.68);
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 11px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mobile-lut-fav.favorited {
+    color: var(--accent);
+  }
+
+  .mobile-lut-card {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 8px;
+    border: 1.5px solid transparent;
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--text-secondary);
+    text-align: center;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mobile-lut-card.active {
+    border-color: var(--accent);
+    background: rgba(245, 165, 36, 0.1);
+    color: var(--accent);
+  }
+
+  .mobile-lut-thumb {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    border-radius: 5px;
+    overflow: hidden;
+    background: #0b0d11;
+  }
+
+  .mobile-lut-thumb canvas {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .mobile-lut-name {
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ---- Tab 2 & 3: Light & Film Circular Buttons + Dial ---- */
+  .mobile-dial-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .mobile-circle-strip {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 2px 12px 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mobile-circle-strip.centered {
+    justify-content: space-around;
+  }
+
+  .mobile-circle-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-circle-btn {
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 0;
+    min-width: 48px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mobile-circle-icon {
+    position: relative;
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    display: grid;
+    place-items: center;
+    transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  }
+
+  .mobile-circle-icon svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .mobile-circle-btn.active .mobile-circle-icon {
+    border-color: var(--accent);
+    background: rgba(245, 165, 36, 0.16);
+    color: var(--accent);
+    box-shadow: 0 0 12px rgba(245, 165, 36, 0.22);
+  }
+
+  .mobile-circle-btn.active .mobile-circle-label {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .mobile-circle-dot {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 6px rgba(245, 165, 36, 0.9);
+  }
+
+  .mobile-circle-label {
+    font-size: 11px;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
+  .mobile-leak-pill {
+    flex-shrink: 0;
+    height: 28px;
+    padding: 0 9px 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary);
+    font-size: 11px;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mobile-leak-pill.active {
+    border-color: var(--accent-border);
+    background: var(--accent-dim);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .mobile-leak-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    flex-shrink: 0;
+  }
+
+  /* ---- Tab 4: Crop Panel ---- */
+  .mobile-crop-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .mobile-crop-actions {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 5px;
+    padding: 0 10px;
+  }
+
+  .mobile-crop-actions .mobile-chip-btn {
+    padding: 0 4px;
+    font-size: 11px;
+  }
+
+  /* ---- Tab 5: Export Panel ---- */
+  .mobile-export-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 10px 6px;
+  }
+
+  .mobile-export-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .mobile-export-row::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-export-label {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .mobile-export-pills,
+  .mobile-export-toggles,
+  .mobile-export-formats {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .mobile-export-cta-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px;
+  }
+
+  .mobile-export-primary {
+    height: 36px;
+    justify-content: center;
+    font-size: 12.5px;
+    padding: 0 12px;
+  }
+
+  .mobile-export-cube {
+    height: 36px;
+    font-size: 12px;
+    padding: 0 12px;
+  }
+
+  /* ==================== Fixed 5-Tab Bottom Navigation Bar ==================== */
+  .mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    align-items: center;
+    background: #0d0f14;
+    border-top: 1px solid var(--border);
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
+    flex-shrink: 0;
+  }
+
+  .mobile-nav-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    height: 44px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: color 0.15s ease, background 0.15s ease;
+  }
+
+  .mobile-nav-btn.active {
+    color: var(--accent);
+    background: rgba(245, 165, 36, 0.08);
+  }
+
+  .mobile-nav-icon {
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+  }
+
+  .mobile-nav-icon svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .mobile-nav-label {
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.1;
+  }
+
+  .mobile-nav-btn.active .mobile-nav-label {
+    font-weight: 600;
+  }
+}
+

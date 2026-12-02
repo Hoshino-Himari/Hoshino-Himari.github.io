@@ -18,6 +18,7 @@ import {
   type CollageItem,
 } from './collage-engine';
 import { CollageStudio } from './collage-studio';
+import MobileDialDock, { type MobileTabId } from './MobileDialDock';
 import {
   ASPECT_PRESETS,
   computeCenteredAspectRect,
@@ -328,6 +329,8 @@ export default function Home() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mobileExportMenuOpen, setMobileExportMenuOpen] = useState(false);
   const [mobileMoreMenuOpen, setMobileMoreMenuOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileTabId>('lut');
+  const [mobileBatchOpen, setMobileBatchOpen] = useState(false);
   const [canPickDirectory, setCanPickDirectory] = useState(false);
   const [historyNav, setHistoryNav] = useState({ canUndo: false, canRedo: false });
 
@@ -360,6 +363,7 @@ export default function Home() {
   const glRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const mobileThumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const gridThumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const sampleCacheRef = useRef<Map<SampleCategory, PhotoItem>>(new Map());
   const sampleLoadingRef = useRef<Map<SampleCategory, Promise<PhotoItem | null>>>(new Map());
@@ -371,6 +375,8 @@ export default function Home() {
   const photoHistoryRef = useRef<Map<string, { stack: EditSnapshot[]; index: number }>>(new Map());
   const historyDebounceRef = useRef<number | null>(null);
   const isRestoringHistoryRef = useRef(false);
+  const isDialDraggingRef = useRef(false);
+  const latestSnapshotRef = useRef<EditSnapshot | null>(null);
 
   const allPresets = useMemo(() => [...BUILTIN_PRESETS, ...customPresets], [customPresets]);
 
@@ -711,12 +717,15 @@ export default function Home() {
       photoId,
       crop: { ...activeCrop, rect: { ...activeCrop.rect } },
     };
+    latestSnapshotRef.current = snap;
 
     const existing = photoHistoryRef.current.get(photoId);
     if (!existing || existing.stack.length === 0) {
       const raf = window.requestAnimationFrame(() => pushPhotoSnapshot(snap, photoId));
       return () => window.cancelAnimationFrame(raf);
     }
+
+    if (isDialDraggingRef.current) return;
 
     if (historyDebounceRef.current) window.clearTimeout(historyDebounceRef.current);
     historyDebounceRef.current = window.setTimeout(() => {
@@ -729,6 +738,36 @@ export default function Home() {
       }
     };
   }, [activePhoto, activeCrop, selectedPresetId, adjustments, pushPhotoSnapshot]);
+
+  const handleDialDragStart = useCallback(() => {
+    isDialDraggingRef.current = true;
+    if (historyDebounceRef.current) {
+      window.clearTimeout(historyDebounceRef.current);
+      historyDebounceRef.current = null;
+    }
+  }, []);
+
+  const handleDialCommit = useCallback(() => {
+    isDialDraggingRef.current = false;
+    if (historyDebounceRef.current) {
+      window.clearTimeout(historyDebounceRef.current);
+      historyDebounceRef.current = null;
+    }
+    window.requestAnimationFrame(() => {
+      const snap = latestSnapshotRef.current;
+      if (snap && !isRestoringHistoryRef.current) {
+        pushPhotoSnapshot(snap, snap.photoId);
+      }
+    });
+  }, [pushPhotoSnapshot]);
+
+  const handleSelectMobileTab = useCallback((tab: MobileTabId) => {
+    setMobileTab(tab);
+    if (tab === 'crop') setInspectorTab('crop');
+    else if (tab === 'film') setInspectorTab('film');
+    else if (tab === 'export') setInspectorTab('export');
+    else setInspectorTab('color');
+  }, []);
 
   // Global clipboard paste (Ctrl/Cmd + V) to load copied images / screenshots directly
   useEffect(() => {
@@ -939,7 +978,7 @@ export default function Home() {
     getEffectiveExifText,
   ]);
 
-  // Render live GPU thumbnails for visible presets in < 5ms (both strip & grid modal)
+  // Render live GPU thumbnails for visible presets in < 5ms (desktop strip, mobile strip & grid modal)
   useEffect(() => {
     if (!activePhoto || !thumbRendererRef.current) return;
     const renderer = thumbRendererRef.current;
@@ -947,8 +986,9 @@ export default function Home() {
     const raf = window.requestAnimationFrame(() => {
       for (const preset of visiblePresets) {
         const stripTarget = thumbCanvasMapRef.current.get(preset.id);
+        const mobileTarget = mobileTab === 'lut' ? mobileThumbCanvasMapRef.current.get(preset.id) : undefined;
         const gridTarget = lutGridOpen ? gridThumbCanvasMapRef.current.get(preset.id) : undefined;
-        if (!stripTarget && !gridTarget) continue;
+        if (!stripTarget && !mobileTarget && !gridTarget) continue;
         const sampleCat = getSampleCategoryForPreset(preset);
         const thumbSrc = activePhoto.isSample
           ? (sampleCacheRef.current.get(sampleCat)?.thumb ?? activePhoto.thumb)
@@ -970,6 +1010,12 @@ export default function Home() {
           const ctx = stripTarget.getContext('2d');
           if (ctx) ctx.drawImage(rendered, 0, 0);
         }
+        if (mobileTarget) {
+          mobileTarget.width = thumbSrc.width;
+          mobileTarget.height = thumbSrc.height;
+          const mCtx = mobileTarget.getContext('2d');
+          if (mCtx) mCtx.drawImage(rendered, 0, 0);
+        }
         if (gridTarget) {
           gridTarget.width = thumbSrc.width;
           gridTarget.height = thumbSrc.height;
@@ -979,7 +1025,7 @@ export default function Home() {
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activePhoto, visiblePresets, sampleCacheVersion, lutCacheVersion, lutGridOpen]);
+  }, [activePhoto, visiblePresets, sampleCacheVersion, lutCacheVersion, lutGridOpen, mobileTab]);
 
   // Select a LUT preset for the currently active photo only (switches matching category sample in sample mode)
   const handleSelectPreset = useCallback(
@@ -2074,7 +2120,7 @@ export default function Home() {
   const allSelected = photos.length > 0 && photos.every((p) => p.selected !== false);
 
   return (
-    <div className="studio-shell">
+    <div className={`studio-shell ${studioMode === 'darkroom' ? 'mode-darkroom' : 'mode-collage'}`}>
       {/* ==================== Top Header ==================== */}
       <header className="studio-header">
         <div className="header-left-group">
@@ -2704,7 +2750,22 @@ export default function Home() {
 
           {/* Batch Filmstrip (shown when >= 2 photos) */}
           {isBatchMode && (
-            <div className="batch-strip-shell" aria-label="批次修圖膠捲列">
+            <>
+              <div className="mobile-batch-toggle-bar">
+                <button
+                  type="button"
+                  className="mobile-batch-toggle-btn"
+                  aria-expanded={mobileBatchOpen}
+                  onClick={() => setMobileBatchOpen((v) => !v)}
+                >
+                  <span>🎞️ 批次膠捲（已挑 {selectedCount}/{photos.length} 張）</span>
+                  <span>{mobileBatchOpen ? '收合 ▾' : '展開 ▴'}</span>
+                </button>
+              </div>
+              <div
+                className={`batch-strip-shell ${mobileBatchOpen ? 'mobile-open' : 'mobile-collapsed'}`}
+                aria-label="批次修圖膠捲列"
+              >
               <div className="batch-meta">
                 <strong>
                   已挑 {selectedCount} / {photos.length} 張
@@ -2877,7 +2938,8 @@ export default function Home() {
                   </>
                 )}
               </div>
-            </div>
+              </div>
+            </>
           )}
 
           {/* Bottom LUT Preset Dock */}
@@ -3845,6 +3907,69 @@ export default function Home() {
           </div>
         </aside>
       </div>
+      )}
+
+      {studioMode === 'darkroom' && (
+        <MobileDialDock
+          mobileTab={mobileTab}
+          onSelectMobileTab={handleSelectMobileTab}
+          category={category}
+          onSelectCategory={setCategory}
+          visiblePresets={visiblePresets}
+          selectedPreset={selectedPreset}
+          favoriteIds={favoriteIds}
+          customPresetsCount={customPresets.length}
+          onSelectPreset={handleSelectPreset}
+          onToggleFavorite={toggleFavoritePreset}
+          onOpenLutGrid={() => setLutGridOpen(true)}
+          onOpenCubeImport={() => cubeInputRef.current?.click()}
+          mobileThumbCanvasMapRef={mobileThumbCanvasMapRef}
+          adjustments={adjustments}
+          onSliderChange={handleSliderChange}
+          onDialDragStart={handleDialDragStart}
+          onDialCommit={handleDialCommit}
+          onUpdateAdjustments={(updater) =>
+            updateActivePhoto((p) => ({
+              ...p,
+              adjustments: updater(p.adjustments),
+            }))
+          }
+          showRelightGuide={showRelightGuide}
+          onToggleRelightGuide={() => setShowRelightGuide((v) => !v)}
+          onSelectLightLeak={handleSelectLightLeak}
+          onRandomLightLeak={handleRandomLightLeak}
+          activeCrop={activeCrop}
+          hasActivePhoto={!!activePhoto}
+          onSelectAspect={handleSelectAspect}
+          onSwapAspect={handleSwapAspect}
+          onStraightenChange={handleStraightenChange}
+          onStraightenStart={() => {
+            setStraightening(true);
+            handleDialDragStart();
+          }}
+          onStraightenEnd={() => {
+            setStraightening(false);
+            handleDialCommit();
+          }}
+          onRotate90={handleRotate90}
+          onFlip={handleFlip}
+          onResetCrop={handleResetCrop}
+          frameStyle={frameStyle}
+          onSelectFrameStyle={setFrameStyle}
+          showExif={showExif}
+          onToggleShowExif={() => setShowExif((v) => !v)}
+          dateStamp={dateStamp}
+          onToggleDateStamp={() => setDateStamp((v) => !v)}
+          exportFormat={exportFormat}
+          onSelectExportFormat={setExportFormat}
+          isBatchMode={isBatchMode}
+          selectedCount={selectedCount}
+          busyText={busyText}
+          onExportPrimary={() =>
+            isBatchMode ? void handleExportBatchDirect() : void handleExportSingle()
+          }
+          onExportCube={() => void handleExportCube()}
+        />
       )}
 
       {/* LUT Grid Overview Modal */}
