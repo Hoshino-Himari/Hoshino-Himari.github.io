@@ -747,12 +747,13 @@ void main() {
     col = clamp(softMod, 0.0, 1.0);
   }
 
-  // 11. Optical Vignette
+  // 11. Optical Vignette (rich cinematic lens falloff with clear 0..100 dynamic range)
   if (uVignette > 0.001) {
-    vec2 d = (vUv - 0.5) * vec2(1.0, 1.0);
+    vec2 d = vUv - 0.5;
     float dist = length(d) * 1.4142;
-    float vig = smoothstep(0.45, 1.18, dist);
-    col *= (1.0 - vig * uVignette * 0.62);
+    float vig = smoothstep(0.28, 0.98, dist);
+    float vigCurve = mix(vig * vig, vig, 0.45);
+    col *= max(0.04, 1.0 - vigCurve * uVignette * 0.92);
   }
 
   gl_FragColor = vec4(col, tex.a);
@@ -1366,6 +1367,16 @@ function renderFallback2D(
         r = Math.max(0, Math.min(1, r * (1 + gr * strength * 1.45) + gr * strength * 0.28 * (1 - r)));
         g = Math.max(0, Math.min(1, g * (1 + gg * strength * 1.45) + gg * strength * 0.28 * (1 - g)));
         b = Math.max(0, Math.min(1, b * (1 + gb * strength * 1.45) + gb * strength * 0.28 * (1 - b)));
+      }
+      if ((adj.vignette ?? 0) > 0.1) {
+        const vigAmt = Math.min(1, (adj.vignette ?? 0) / 100);
+        const dist = Math.hypot(u - 0.5, v - 0.5) * 1.4142;
+        const vig = smoothstepCpu(0.28, 0.98, dist);
+        const vigCurve = vig * vig * 0.55 + vig * 0.45;
+        const mult = Math.max(0.04, 1 - vigCurve * vigAmt * 0.92);
+        r *= mult;
+        g *= mult;
+        b *= mult;
       }
       px[i] = Math.round(r * 255);
       px[i + 1] = Math.round(g * 255);
