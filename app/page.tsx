@@ -592,8 +592,9 @@ export default function Home() {
     setPan({ x: 0, y: 0 });
   }, []);
 
-  // Mouse wheel zoom on main canvas stage
+  // Mouse wheel zoom on main canvas stage (re-attach whenever returning from Collage mode)
   useEffect(() => {
+    if (studioMode !== 'darkroom') return;
     const el = stageRef.current;
     if (!el) return;
     const onWheel = (e: globalThis.WheelEvent) => {
@@ -607,7 +608,7 @@ export default function Home() {
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [studioMode]);
 
   const isCropMode = inspectorTab === 'crop';
   const activeCrop = activePhoto?.crop ?? DEFAULT_CROP_STATE;
@@ -4088,6 +4089,7 @@ export default function Home() {
                     }
                     return stripPhotos.map((photo) => {
                       const isChecked = photo.selected !== false;
+                      const isCurrent = photo.id === activePhoto?.id;
                       return (
                         <div key={photo.id} className="mobile-mini-thumb-wrap">
                           <button
@@ -4105,13 +4107,26 @@ export default function Home() {
                           </button>
                           <button
                             type="button"
-                            className={`mobile-mini-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
+                            className={`mobile-mini-thumb ${isCurrent ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
                             onClick={() => setActivePhotoId(photo.id)}
                             title={photo.name}
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
                             <img src={photo.thumbUrl} alt={photo.name} draggable={false} />
                           </button>
+                          {isCurrent && (
+                            <button
+                              type="button"
+                              className="mobile-mini-remove"
+                              aria-label={`移除 ${photo.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRemovePhoto(photo.id);
+                              }}
+                            >
+                              ×
+                            </button>
+                          )}
                         </div>
                       );
                     });
@@ -4229,6 +4244,19 @@ export default function Home() {
                           }}
                         >
                           <span>刪除目前照片</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="mobile-popover-item danger"
+                          disabled={!hasUserPhotos || !!busyText}
+                          onClick={() => {
+                            handleClearAllPhotos();
+                            setMobileBatchOpen(false);
+                          }}
+                        >
+                          <span>刪除全部照片</span>
+                          <small>{photos.length} 張</small>
                         </button>
                       </div>
                     </>
