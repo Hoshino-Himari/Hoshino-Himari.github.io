@@ -1,11 +1,89 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import CameraDial from './CameraDial';
 import { ASPECT_PRESETS, isCropDefault, type AspectPresetId, type CropState } from './crop-utils';
 import { LIGHT_LEAK_STYLES, type LightLeakStyle, type ShaderAdjustments } from './lut-engine';
 import { CATEGORY_LIST, type LutPreset, type PresetCategory } from './lut-presets';
 import type { FrameStyle } from './webgl-renderer';
+
+function MobileHScroll({
+  className,
+  wrapClassName = '',
+  role,
+  ariaLabel,
+  children,
+}: {
+  className: string;
+  wrapClassName?: string;
+  role?: string;
+  ariaLabel?: string;
+  children: React.ReactNode;
+}) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+
+  const updateEdges = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const raf = window.requestAnimationFrame(updateEdges);
+    const ro = new ResizeObserver(updateEdges);
+    ro.observe(el);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [updateEdges, children]);
+
+  const scrollStep = (dir: -1 | 1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const delta = Math.max(110, Math.round(el.clientWidth * 0.65));
+    el.scrollBy({ left: dir * delta, behavior: 'smooth' });
+  };
+
+  return (
+    <div className={`mobile-hscroll-wrap ${wrapClassName}`}>
+      <div
+        ref={scrollerRef}
+        className={className}
+        role={role}
+        aria-label={ariaLabel}
+        onScroll={updateEdges}
+      >
+        {children}
+      </div>
+      {edges.left && (
+        <button
+          type="button"
+          className="mobile-hscroll-hint left"
+          onClick={() => scrollStep(-1)}
+          aria-label="向左捲動查看更多"
+        >
+          ‹
+        </button>
+      )}
+      {edges.right && (
+        <button
+          type="button"
+          className="mobile-hscroll-hint right"
+          onClick={() => scrollStep(1)}
+          aria-label="向右捲動查看更多"
+        >
+          ›
+        </button>
+      )}
+    </div>
+  );
+}
 
 export type MobileTabId = 'lut' | 'light' | 'film' | 'crop' | 'export';
 type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
@@ -436,7 +514,12 @@ export default function MobileDialDock({
           <div className="mobile-lut-panel">
             {/* Layer 1: Category Pills + Grid Overview */}
             <div className="mobile-lut-cat-row">
-              <div className="mobile-lut-cat-scroll" role="tablist" aria-label="濾鏡分類">
+              <MobileHScroll
+                wrapClassName="flex-1"
+                className="mobile-lut-cat-scroll"
+                role="tablist"
+                ariaLabel="濾鏡分類"
+              >
                 {CATEGORY_LIST.map((cat) => (
                   <button
                     key={cat.id}
@@ -451,7 +534,7 @@ export default function MobileDialDock({
                     {cat.id === 'custom' && customPresetsCount > 0 ? ` (${customPresetsCount})` : ''}
                   </button>
                 ))}
-              </div>
+              </MobileHScroll>
               <button
                 type="button"
                 className="mobile-grid-btn"
@@ -464,7 +547,7 @@ export default function MobileDialDock({
             </div>
 
             {/* Layer 2: Horizontal Live Preview LUT Cards */}
-            <div className="mobile-lut-strip">
+            <MobileHScroll className="mobile-lut-strip">
               {visiblePresets.length === 0 ? (
                 <div className="mobile-lut-empty">
                   {category === 'favorites' ? (
@@ -518,7 +601,7 @@ export default function MobileDialDock({
                   );
                 })
               )}
-            </div>
+            </MobileHScroll>
 
             {/* Layer 3: LUT Intensity Camera Dial */}
             <CameraDial
@@ -539,7 +622,11 @@ export default function MobileDialDock({
         {mobileTab === 'light' && (
           <div className="mobile-dial-panel">
             {/* Circular Parameter Picker */}
-            <div className="mobile-circle-strip" role="tablist" aria-label="光影調整項目">
+            <MobileHScroll
+              className="mobile-circle-strip"
+              role="tablist"
+              ariaLabel="光影調整項目"
+            >
               {LIGHT_TOOLS.map((tool) => {
                 const isModified =
                   tool.id === 'relight'
@@ -566,7 +653,7 @@ export default function MobileDialDock({
                   </button>
                 );
               })}
-            </div>
+            </MobileHScroll>
 
             {/* Relight / HSL / Standard Light Dial */}
             {activeLightTool === 'relight' ? (
@@ -584,7 +671,7 @@ export default function MobileDialDock({
                   >
                     {adjustments.relightEnabled ? '● 補光開' : '○ 補光關'}
                   </button>
-                  <div className="mobile-subbar-scroll">
+                  <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll">
                     {RELIGHT_SUBS.map((sub) => (
                       <button
                         key={sub.key}
@@ -596,7 +683,7 @@ export default function MobileDialDock({
                         {sub.label}
                       </button>
                     ))}
-                  </div>
+                  </MobileHScroll>
                   <button
                     type="button"
                     className={`mobile-chip-btn ${showRelightGuide ? 'active' : ''}`}
@@ -626,7 +713,12 @@ export default function MobileDialDock({
             ) : activeLightTool === 'hsl' ? (
               <>
                 <div className="mobile-subbar">
-                  <div className="mobile-subbar-scroll" role="group" aria-label="分色色域">
+                  <MobileHScroll
+                    wrapClassName="flex-1"
+                    className="mobile-subbar-scroll"
+                    role="group"
+                    ariaLabel="分色色域"
+                  >
                     {HSL_BANDS.map((band) => {
                       const bandMod = adjustments[band.hueKey] !== 0 || adjustments[band.satKey] !== 0;
                       return (
@@ -644,7 +736,7 @@ export default function MobileDialDock({
                         </button>
                       );
                     })}
-                  </div>
+                  </MobileHScroll>
                   <button
                     type="button"
                     className={`mobile-chip-btn ${activeHslChannel === 'hue' ? 'active' : ''}`}
@@ -727,7 +819,7 @@ export default function MobileDialDock({
 
             {activeFilmTool === 'lightLeak' && (
               <div className="mobile-subbar">
-                <div className="mobile-subbar-scroll">
+                <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll">
                   {LIGHT_LEAK_STYLES.map((style) => (
                     <button
                       key={style.id}
@@ -746,7 +838,7 @@ export default function MobileDialDock({
                       <span>{style.label}</span>
                     </button>
                   ))}
-                </div>
+                </MobileHScroll>
                 <button
                   type="button"
                   className={`mobile-chip-btn ${adjustments.lightLeakFlipH ? 'active' : ''}`}
@@ -811,7 +903,12 @@ export default function MobileDialDock({
           <div className="mobile-crop-panel">
             {/* Aspect Ratio Pills */}
             <div className="mobile-subbar">
-              <div className="mobile-subbar-scroll" role="group" aria-label="裁切比例">
+              <MobileHScroll
+                wrapClassName="flex-1"
+                className="mobile-subbar-scroll"
+                role="group"
+                ariaLabel="裁切比例"
+              >
                 {ASPECT_PRESETS.map((a) => (
                   <button
                     key={a.id}
@@ -823,7 +920,7 @@ export default function MobileDialDock({
                     {a.label}
                   </button>
                 ))}
-              </div>
+              </MobileHScroll>
               <button
                 type="button"
                 className="mobile-chip-btn"

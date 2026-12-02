@@ -3581,5 +3581,49 @@ input:focus-visible {
   .mobile-nav-btn.active .mobile-nav-label {
     font-weight: 600;
   }
+
+  /* Horizontal scroll overflow hints (fade + clickable amber chevron) */
+  .mobile-hscroll-wrap {
+    position: relative;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .mobile-hscroll-wrap.flex-1 {
+    flex: 1;
+  }
+
+  .mobile-hscroll-hint {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 6;
+    width: 26px;
+    border: 0;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    color: var(--accent);
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mobile-hscroll-hint.left {
+    left: 0;
+    justify-content: flex-start;
+    padding-left: 3px;
+    background: linear-gradient(to right, #12141a 42%, rgba(18, 20, 26, 0.72) 72%, transparent 100%);
+  }
+
+  .mobile-hscroll-hint.right {
+    right: 0;
+    justify-content: flex-end;
+    padding-right: 3px;
+    background: linear-gradient(to left, #12141a 42%, rgba(18, 20, 26, 0.72) 72%, transparent 100%);
+  }
 }
+
 
