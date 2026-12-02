@@ -28,12 +28,49 @@ export function getRelightRadii(
   return { rx: rPx / w, ry: rPx / h };
 }
 
+export type WatermarkType = 'text' | 'image';
+export type WatermarkFont = 'sans' | 'serif' | 'mono';
+export type WatermarkColor = 'white' | 'black' | 'gold';
+export type WatermarkLayout = 'corner' | 'tiled';
+export type WatermarkPosition = 'br' | 'bl' | 'tr' | 'tl' | 'center';
+
+export type WatermarkSettings = {
+  enabled: boolean;
+  type: WatermarkType;
+  text: string;
+  font: WatermarkFont;
+  color: WatermarkColor;
+  imageCanvas?: HTMLCanvasElement | null;
+  imageName?: string;
+  layout: WatermarkLayout;
+  position: WatermarkPosition;
+  opacity: number; // 10..100
+  scale: number;   // 10..100
+  tileGap: number; // 20..100
+};
+
+export const DEFAULT_WATERMARK: WatermarkSettings = {
+  enabled: false,
+  type: 'text',
+  text: '@filterroom',
+  font: 'sans',
+  color: 'white',
+  imageCanvas: null,
+  imageName: '',
+  layout: 'corner',
+  position: 'br',
+  opacity: 65,
+  scale: 38,
+  tileGap: 50,
+};
+
 export type ExportFrameOptions = {
   frame: FrameStyle;
   dateStamp: boolean;
   caption?: string;
   dateText?: string;
   exifText?: string;
+  watermark?: WatermarkSettings;
 };
 
 export type HistogramData = {
@@ -1386,6 +1423,132 @@ function drawQuartz7SegmentDate(
   ctx.restore();
 }
 
+function drawWatermark(
+  ctx: CanvasRenderingContext2D,
+  photoX: number,
+  photoY: number,
+  photoW: number,
+  photoH: number,
+  wm: WatermarkSettings,
+  hasDateStamp: boolean,
+) {
+  if (!wm.enabled) return;
+  const isImage = wm.type === 'image' && wm.imageCanvas && wm.imageCanvas.width > 0 && wm.imageCanvas.height > 0;
+  const text = (wm.text || '').trim();
+  if (!isImage && !text) return;
+
+  const shortEdge = Math.min(photoW, photoH);
+  const alpha = Math.max(0.1, Math.min(1, (wm.opacity ?? 65) / 100));
+  const scaleNorm = Math.max(0.1, Math.min(1, (wm.scale ?? 38) / 100));
+  const gapNorm = Math.max(0.2, Math.min(1, (wm.tileGap ?? 50) / 100));
+
+  const fontSize = Math.max(12, Math.round(shortEdge * (0.018 + scaleNorm * 0.052)));
+  const fontCss =
+    wm.font === 'serif'
+      ? `500 ${fontSize}px Georgia, "Playfair Display", "Noto Serif TC", serif`
+      : wm.font === 'mono'
+        ? `600 ${fontSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`
+        : `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif`;
+
+  const fillColor =
+    wm.color === 'black' ? '#111216' : wm.color === 'gold' ? '#f2c777' : '#ffffff';
+  const shadowColor =
+    wm.color === 'black' ? 'rgba(255, 255, 255, 0.28)' : 'rgba(0, 0, 0, 0.42)';
+
+  let itemW = 0;
+  let itemH = 0;
+  if (isImage && wm.imageCanvas) {
+    const targetLong = Math.max(20, shortEdge * (0.07 + scaleNorm * 0.24));
+    const ratio = wm.imageCanvas.width / Math.max(1, wm.imageCanvas.height);
+    if (ratio >= 1) {
+      itemW = targetLong;
+      itemH = targetLong / ratio;
+    } else {
+      itemH = targetLong;
+      itemW = targetLong * ratio;
+    }
+  } else {
+    ctx.save();
+    ctx.font = fontCss;
+    itemW = Math.max(12, ctx.measureText(text).width);
+    itemH = fontSize * 1.15;
+    ctx.restore();
+  }
+
+  const drawSingleCentered = (cx: number, cy: number) => {
+    if (isImage && wm.imageCanvas) {
+      ctx.drawImage(wm.imageCanvas, cx - itemW * 0.5, cy - itemH * 0.5, itemW, itemH);
+    } else {
+      ctx.fillText(text, cx, cy);
+    }
+  };
+
+  ctx.save();
+  // Clip strictly inside the photo bounds so watermark never bleeds onto Polaroid/Gallery borders
+  ctx.beginPath();
+  ctx.rect(photoX, photoY, photoW, photoH);
+  ctx.clip();
+
+  ctx.globalAlpha = alpha;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  if (!isImage) {
+    ctx.font = fontCss;
+    ctx.fillStyle = fillColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = shadowColor;
+    ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.14));
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.max(1, Math.round(fontSize * 0.04));
+  }
+
+  if (wm.layout === 'tiled') {
+    const centerX = photoX + photoW * 0.5;
+    const centerY = photoY + photoH * 0.5;
+    const diag = Math.hypot(photoW, photoH) * 0.68;
+    const stepX = Math.max(itemW + shortEdge * (0.06 + gapNorm * 0.24), shortEdge * 0.18);
+    const stepY = Math.max(itemH + shortEdge * (0.08 + gapNorm * 0.22), shortEdge * 0.16);
+
+    ctx.translate(centerX, centerY);
+    ctx.rotate((-30 * Math.PI) / 180);
+
+    let rowIdx = 0;
+    for (let y = -diag; y <= diag; y += stepY) {
+      const stagger = rowIdx % 2 === 1 ? stepX * 0.5 : 0;
+      for (let x = -diag - stepX; x <= diag + stepX; x += stepX) {
+        drawSingleCentered(x + stagger, y);
+      }
+      rowIdx += 1;
+    }
+  } else {
+    const padX = Math.round(shortEdge * 0.04);
+    const padY = Math.round(shortEdge * 0.038);
+    const dateLift = hasDateStamp && wm.position === 'br' ? Math.round(shortEdge * 0.062) : 0;
+    let cx = photoX + photoW - padX - itemW * 0.5;
+    let cy = photoY + photoH - padY - dateLift - itemH * 0.5;
+
+    if (wm.position === 'bl') {
+      cx = photoX + padX + itemW * 0.5;
+      cy = photoY + photoH - padY - itemH * 0.5;
+    } else if (wm.position === 'tr') {
+      cx = photoX + photoW - padX - itemW * 0.5;
+      cy = photoY + padY + itemH * 0.5;
+    } else if (wm.position === 'tl') {
+      cx = photoX + padX + itemW * 0.5;
+      cy = photoY + padY + itemH * 0.5;
+    } else if (wm.position === 'center') {
+      cx = photoX + photoW * 0.5;
+      cy = photoY + photoH * 0.5;
+    }
+
+    drawSingleCentered(cx, cy);
+  }
+
+  ctx.restore();
+}
+
 export function composeFramedCanvas(
   gradedCanvas: HTMLCanvasElement,
   options: ExportFrameOptions,
@@ -1430,6 +1593,11 @@ export function composeFramedCanvas(
   }
 
   ctx.drawImage(gradedCanvas, padSide, padTop, w, h);
+
+  // Custom Watermark (Text or PNG/WebP Logo, Corner or -30° Tiled)
+  if (options.watermark?.enabled) {
+    drawWatermark(ctx, padSide, padTop, w, h, options.watermark, options.dateStamp);
+  }
 
   // Subtle inner hairline for light frames
   if (options.frame === 'gallery' || options.frame === 'polaroid') {

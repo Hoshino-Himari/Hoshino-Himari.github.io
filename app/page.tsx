@@ -66,12 +66,17 @@ import {
   canvasToBlob,
   composeFramedCanvas,
   computeHistogram,
+  DEFAULT_WATERMARK,
   formatQuartzDate,
   getRelightRadii,
   loadImageFile,
   WebGLLutRenderer,
   type FrameStyle,
   type HistogramData,
+  type WatermarkColor,
+  type WatermarkFont,
+  type WatermarkPosition,
+  type WatermarkSettings,
 } from './webgl-renderer';
 import { useHorizontalScroll } from './use-horizontal-scroll';
 import { buildZipBlob, type ZipEntry } from './zip-utils';
@@ -109,6 +114,7 @@ type PhotoFrameSettings = {
   captionText: string;
   /** Custom user-edited date text; empty string means auto-use EXIF date or today's quartz date */
   dateText: string;
+  watermark: WatermarkSettings;
 };
 
 const DEFAULT_PHOTO_FRAME: PhotoFrameSettings = {
@@ -117,6 +123,7 @@ const DEFAULT_PHOTO_FRAME: PhotoFrameSettings = {
   showExif: true,
   captionText: '',
   dateText: '',
+  watermark: { ...DEFAULT_WATERMARK },
 };
 
 type PhotoItem = {
@@ -359,6 +366,7 @@ export default function Home() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cubeInputRef = useRef<HTMLInputElement>(null);
+  const watermarkInputRef = useRef<HTMLInputElement>(null);
   const displayCanvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -615,6 +623,7 @@ export default function Home() {
   const activeCrop = activePhoto?.crop ?? DEFAULT_CROP_STATE;
   const activeFrame = activePhoto?.frame ?? DEFAULT_PHOTO_FRAME;
   const { frameStyle, dateStamp, showExif, captionText, dateText } = activeFrame;
+  const activeWatermark: WatermarkSettings = activeFrame.watermark ?? DEFAULT_WATERMARK;
 
   const updateActiveFrame = useCallback(
     (patch: Partial<PhotoFrameSettings>) => {
@@ -626,9 +635,53 @@ export default function Home() {
     [updateActivePhoto],
   );
 
+  const updateActiveWatermark = useCallback(
+    (patch: Partial<WatermarkSettings>) => {
+      updateActivePhoto((p) => {
+        const curFrame = p.frame ?? DEFAULT_PHOTO_FRAME;
+        const curWm = curFrame.watermark ?? DEFAULT_WATERMARK;
+        return {
+          ...p,
+          frame: {
+            ...curFrame,
+            watermark: { ...curWm, ...patch },
+          },
+        };
+      });
+    },
+    [updateActivePhoto],
+  );
+
+  const handleWatermarkImageChange = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const { bitmap, width, height } = await loadImageFile(file);
+        try {
+          const logoCanvas = makeScaledCanvas(bitmap, width, height, 1024);
+          updateActiveWatermark({
+            enabled: true,
+            type: 'image',
+            imageCanvas: logoCanvas,
+            imageName: file.name.replace(/\.[^.]+$/, ''),
+          });
+          showToast(`已載入圖片浮水印：${file.name}`, 2400);
+        } finally {
+          bitmap.close();
+        }
+      } catch {
+        showToast('無法讀取浮水印圖片，請確認為 PNG / WebP / JPG', 4000);
+      }
+    },
+    [updateActiveWatermark, showToast],
+  );
+
   const handleApplyFrameToSelected = useCallback(() => {
     if (!activePhoto) return;
     const src = activePhoto.frame ?? DEFAULT_PHOTO_FRAME;
+    const srcWm = src.watermark ?? DEFAULT_WATERMARK;
     let count = 0;
     setPhotos((prev) =>
       prev.map((p) => {
@@ -643,11 +696,12 @@ export default function Home() {
             showExif: src.showExif,
             captionText: src.captionText,
             dateText: src.dateText,
+            watermark: { ...srcWm },
           },
         };
       }),
     );
-    showToast(`已套用相框與印記設定至已勾選照片（${Math.max(1, count)} 張）`);
+    showToast(`已套用相框／浮水印到 ${Math.max(1, count)} 張照片`, 2800);
   }, [activePhoto, showToast]);
 
   const getEffectiveDateText = useCallback((photo: PhotoItem | null) => {
@@ -967,15 +1021,16 @@ export default function Home() {
       const effDate = getEffectiveDateText(activePhoto);
       const effExif = getEffectiveExifText(activePhoto);
 
-      // Compose frame & date stamp if enabled (paused during interactive crop mode)
+      // Compose frame, date stamp & custom watermark if enabled (paused during interactive crop mode)
       const finalPreview =
-        !isCropMode && (frameStyle !== 'none' || dateStamp)
+        !isCropMode && (frameStyle !== 'none' || dateStamp || activeWatermark.enabled)
           ? composeFramedCanvas(glCanvas, {
               frame: frameStyle,
               dateStamp,
               caption: captionText || selectedPreset.nameEn,
               dateText: effDate,
               exifText: effExif,
+              watermark: activeWatermark,
             })
           : glCanvas;
 
@@ -1025,6 +1080,7 @@ export default function Home() {
     frameStyle,
     dateStamp,
     captionText,
+    activeWatermark,
     lutCacheVersion,
     highResVersion,
     getEffectiveDateText,
@@ -1762,13 +1818,14 @@ export default function Home() {
       renderer.invalidateSource();
       renderer.render(source, outW, outH, lut, `${photoPreset.id}:export`, photo.adjustments);
       const pFrame = photo.frame ?? DEFAULT_PHOTO_FRAME;
-      if (pFrame.frameStyle !== 'none' || pFrame.dateStamp) {
+      if (pFrame.frameStyle !== 'none' || pFrame.dateStamp || pFrame.watermark?.enabled) {
         const framed = composeFramedCanvas(exportCanvas, {
           frame: pFrame.frameStyle,
           dateStamp: pFrame.dateStamp,
           caption: pFrame.captionText || photoPreset.nameEn,
           dateText: getEffectiveDateText(photo),
           exifText: getEffectiveExifText(photo),
+          watermark: pFrame.watermark,
         });
         return { canvas: framed, preset: photoPreset };
       }
@@ -1866,6 +1923,10 @@ export default function Home() {
       setCollageConfig((prev) => ({
         ...prev,
         gridLayoutId: pickDefaultGridLayout(nextItems.length),
+        contactFilmStock:
+          !prev.contactFilmStock || prev.contactFilmStock === 'FILTERROOM 400'
+            ? (selectedPreset.nameEn || 'FILTERROOM 400').toUpperCase()
+            : prev.contactFilmStock,
       }));
       setStudioMode('collage');
       showToast(`已帶入 ${nextItems.length} 張暗房修好色的照片至拼貼模式`, 2400);
@@ -3947,6 +4008,219 @@ export default function Home() {
                       placeholder="'26 11 29"
                     />
                   )}
+                </div>
+
+                {/* Custom Watermark (Text or Transparent PNG/WebP Logo, Corner or -30° Tiled) */}
+                <div className="control-block">
+                  <div className="toggle-row">
+                    <div className="toggle-row-info">
+                      <strong>自訂浮水印 Watermark</strong>
+                      <span>支援文字簽名或透明 PNG Logo（角落／滿版斜紋）</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={activeWatermark.enabled}
+                      className={`switch-btn ${activeWatermark.enabled ? 'on' : ''}`}
+                      onClick={() => updateActiveWatermark({ enabled: !activeWatermark.enabled })}
+                    />
+                  </div>
+
+                  {activeWatermark.enabled && (
+                    <div className="watermark-panel">
+                      <div className="aspect-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+                        <button
+                          type="button"
+                          className={`aspect-btn ${activeWatermark.type === 'text' ? 'active' : ''}`}
+                          onClick={() => updateActiveWatermark({ type: 'text' })}
+                        >
+                          文字浮水印
+                        </button>
+                        <button
+                          type="button"
+                          className={`aspect-btn ${activeWatermark.type === 'image' ? 'active' : ''}`}
+                          onClick={() => {
+                            if (!activeWatermark.imageCanvas) {
+                              watermarkInputRef.current?.click();
+                            } else {
+                              updateActiveWatermark({ type: 'image' });
+                            }
+                          }}
+                        >
+                          圖片 Logo
+                        </button>
+                      </div>
+
+                      {activeWatermark.type === 'text' ? (
+                        <>
+                          <input
+                            type="text"
+                            className="text-field"
+                            value={activeWatermark.text}
+                            onChange={(e) => updateActiveWatermark({ text: e.target.value })}
+                            placeholder="@yourname"
+                          />
+                          <div className="aspect-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+                            {(
+                              [
+                                ['sans', '無襯線'],
+                                ['serif', '攝影襯線'],
+                                ['mono', '等寬'],
+                              ] as [WatermarkFont, string][]
+                            ).map(([id, label]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                className={`aspect-btn ${activeWatermark.font === id ? 'active' : ''}`}
+                                onClick={() => updateActiveWatermark({ font: id })}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="aspect-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+                            {(
+                              [
+                                ['white', '純白'],
+                                ['black', '霧黑'],
+                                ['gold', '暖金'],
+                              ] as [WatermarkColor, string][]
+                            ).map(([id, label]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                className={`aspect-btn ${activeWatermark.color === id ? 'active' : ''}`}
+                                onClick={() => updateActiveWatermark({ color: id })}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="leak-actions-row">
+                          <button
+                            type="button"
+                            className="transform-btn active"
+                            onClick={() => watermarkInputRef.current?.click()}
+                          >
+                            ↑ {activeWatermark.imageName ? `更換：${activeWatermark.imageName}` : '上傳透明 PNG / WebP'}
+                          </button>
+                          {activeWatermark.imageCanvas && (
+                            <button
+                              type="button"
+                              className="transform-btn"
+                              onClick={() => updateActiveWatermark({ imageCanvas: null, imageName: '', type: 'text' })}
+                            >
+                              清除
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="aspect-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+                        <button
+                          type="button"
+                          className={`aspect-btn ${activeWatermark.layout === 'corner' ? 'active' : ''}`}
+                          onClick={() => updateActiveWatermark({ layout: 'corner' })}
+                        >
+                          角落定位
+                        </button>
+                        <button
+                          type="button"
+                          className={`aspect-btn ${activeWatermark.layout === 'tiled' ? 'active' : ''}`}
+                          onClick={() => updateActiveWatermark({ layout: 'tiled' })}
+                        >
+                          滿版斜紋（-30°）
+                        </button>
+                      </div>
+
+                      {activeWatermark.layout === 'corner' && (
+                        <div className="aspect-grid" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
+                          {(
+                            [
+                              ['br', '右下'],
+                              ['bl', '左下'],
+                              ['tr', '右上'],
+                              ['tl', '左上'],
+                              ['center', '置中'],
+                            ] as [WatermarkPosition, string][]
+                          ).map(([pos, label]) => (
+                            <button
+                              key={pos}
+                              type="button"
+                              className={`aspect-btn ${activeWatermark.position === pos ? 'active' : ''}`}
+                              onClick={() => updateActiveWatermark({ position: pos })}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="slider-group">
+                        <label
+                          className="slider-row"
+                          onDoubleClick={() => updateActiveWatermark({ opacity: 65 })}
+                          title="雙擊恢復預設 (65%)"
+                        >
+                          <div className="slider-row-head">
+                            <span>透明度 Opacity</span>
+                            <output className="slider-val">{activeWatermark.opacity}%</output>
+                          </div>
+                          <input
+                            type="range"
+                            className="slider-input"
+                            min={10}
+                            max={100}
+                            value={activeWatermark.opacity}
+                            onChange={(e) => updateActiveWatermark({ opacity: Number(e.target.value) })}
+                          />
+                        </label>
+
+                        <label
+                          className="slider-row"
+                          onDoubleClick={() => updateActiveWatermark({ scale: 38 })}
+                          title="雙擊恢復預設 (38)"
+                        >
+                          <div className="slider-row-head">
+                            <span>大小縮放 Scale</span>
+                            <output className="slider-val">{activeWatermark.scale}</output>
+                          </div>
+                          <input
+                            type="range"
+                            className="slider-input"
+                            min={10}
+                            max={100}
+                            value={activeWatermark.scale}
+                            onChange={(e) => updateActiveWatermark({ scale: Number(e.target.value) })}
+                          />
+                        </label>
+
+                        {activeWatermark.layout === 'tiled' && (
+                          <label
+                            className="slider-row"
+                            onDoubleClick={() => updateActiveWatermark({ tileGap: 50 })}
+                            title="雙擊恢復預設 (50)"
+                          >
+                            <div className="slider-row-head">
+                              <span>斜紋間距 Spacing</span>
+                              <output className="slider-val">{activeWatermark.tileGap}</output>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={20}
+                              max={100}
+                              value={activeWatermark.tileGap}
+                              onChange={(e) => updateActiveWatermark({ tileGap: Number(e.target.value) })}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {isBatchMode && selectedCount > 1 && (
                     <button
                       type="button"
@@ -3955,7 +4229,7 @@ export default function Home() {
                       onClick={handleApplyFrameToSelected}
                       disabled={!activePhoto}
                     >
-                      套用相框設定到已勾選（{selectedCount} 張）
+                      套用相框／浮水印到已勾選（{selectedCount} 張）
                     </button>
                   )}
                 </div>
@@ -4139,6 +4413,9 @@ export default function Home() {
           isBatchMode={isBatchMode}
           selectedCount={selectedCount}
           onApplyFrameToSelected={handleApplyFrameToSelected}
+          watermark={activeWatermark}
+          onUpdateWatermark={updateActiveWatermark}
+          onUploadWatermarkImage={() => watermarkInputRef.current?.click()}
           miniBatchBar={
             isBatchMode ? (
               <div className="mobile-mini-batch-bar" aria-label="手機迷你批次縮圖列">
@@ -4462,6 +4739,13 @@ export default function Home() {
         accept=".cube"
         multiple
         onChange={onCubeInputChange}
+      />
+      <input
+        ref={watermarkInputRef}
+        type="file"
+        accept="image/png,image/webp,image/*"
+        style={{ display: 'none' }}
+        onChange={(e) => void handleWatermarkImageChange(e)}
       />
     </div>
   );

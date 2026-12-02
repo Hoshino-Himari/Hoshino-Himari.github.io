@@ -5,7 +5,13 @@ import CameraDial from './CameraDial';
 import { ASPECT_PRESETS, isCropDefault, type AspectPresetId, type CropState } from './crop-utils';
 import { LIGHT_LEAK_STYLES, type LightLeakStyle, type ShaderAdjustments } from './lut-engine';
 import { CATEGORY_LIST, type LutPreset, type PresetCategory } from './lut-presets';
-import type { FrameStyle } from './webgl-renderer';
+import type {
+  FrameStyle,
+  WatermarkColor,
+  WatermarkFont,
+  WatermarkPosition,
+  WatermarkSettings,
+} from './webgl-renderer';
 
 export function MobileHScroll({
   className,
@@ -429,7 +435,11 @@ export type MobileDialDockProps = {
   isBatchMode: boolean;
   selectedCount: number;
   onApplyFrameToSelected: () => void;
-  // Permanent 48px mini batch filmstrip bar above the 206px tool tray
+  // Per-photo Custom Watermark
+  watermark: WatermarkSettings;
+  onUpdateWatermark: (patch: Partial<WatermarkSettings>) => void;
+  onUploadWatermarkImage: () => void;
+  // Permanent 54px mini batch filmstrip bar above the tool tray
   miniBatchBar?: React.ReactNode;
 };
 
@@ -479,6 +489,9 @@ export default function MobileDialDock({
   isBatchMode,
   selectedCount,
   onApplyFrameToSelected,
+  watermark,
+  onUpdateWatermark,
+  onUploadWatermarkImage,
   miniBatchBar = null,
 }: MobileDialDockProps) {
   const [activeLightTool, setActiveLightTool] = useState<LightToolId>('exposure');
@@ -487,6 +500,8 @@ export default function MobileDialDock({
   const [activeHslChannel, setActiveHslChannel] = useState<'hue' | 'sat'>('hue');
   const [activeFilmTool, setActiveFilmTool] = useState<FilmToolId>('grain');
   const [activeHalationSub, setActiveHalationSub] = useState<'intensity' | 'radius'>('intensity');
+  const [frameSubTab, setFrameSubTab] = useState<'frame' | 'watermark'>('frame');
+  const [wmDialParam, setWmDialParam] = useState<'opacity' | 'scale' | 'tileGap'>('opacity');
 
   const selectedLightSpec = LIGHT_TOOLS.find((t) => t.id === activeLightTool) ?? LIGHT_TOOLS[1];
   const selectedRelightSpec = RELIGHT_SUBS.find((s) => s.key === activeRelightSub) ?? RELIGHT_SUBS[0];
@@ -1094,46 +1109,22 @@ export default function MobileDialDock({
 
         {mobileTab === 'frame' && (
           <div className="mobile-export-panel">
-            {/* Row 1: Frame Styles */}
-            <div className="mobile-export-row">
-              <span className="mobile-export-label">相框</span>
-              <div className="mobile-export-pills">
-                {FRAME_SHORT_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className={`mobile-chip-btn ${frameStyle === opt.id ? 'active' : ''}`}
-                    onClick={() => onSelectFrameStyle(opt.id)}
-                    disabled={!hasActivePhoto}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Row 2: Toggles (Date Stamp, EXIF) + Apply to Selected in Batch Mode */}
+            {/* Sub-tab Switcher: 相框與印記 | 自訂浮水印 + Batch Sync */}
             <div className="mobile-export-row">
               <div className="mobile-export-toggles">
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={dateStamp}
-                  className={`mobile-chip-btn ${dateStamp ? 'active' : ''}`}
-                  onClick={onToggleDateStamp}
-                  disabled={!hasActivePhoto}
+                  className={`mobile-chip-btn ${frameSubTab === 'frame' ? 'active' : ''}`}
+                  onClick={() => setFrameSubTab('frame')}
                 >
-                  {dateStamp ? '● 日期印記' : '○ 日期印記'}
+                  相框與印記
                 </button>
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={showExif}
-                  className={`mobile-chip-btn ${showExif ? 'active' : ''}`}
-                  onClick={onToggleShowExif}
-                  disabled={!hasActivePhoto || (frameStyle !== 'gallery' && frameStyle !== 'polaroid')}
+                  className={`mobile-chip-btn ${frameSubTab === 'watermark' ? 'active' : ''}`}
+                  onClick={() => setFrameSubTab('watermark')}
                 >
-                  {showExif ? '● EXIF' : '○ EXIF'}
+                  {watermark.enabled ? '● 浮水印' : '浮水印'}
                 </button>
               </div>
               {isBatchMode && selectedCount > 1 && (
@@ -1148,25 +1139,268 @@ export default function MobileDialDock({
               )}
             </div>
 
-            {/* Row 3: Compact Caption & Custom Date Inputs (always visible for balanced layout) */}
-            <div className="mobile-frame-inputs">
-              <input
-                type="text"
-                className="mobile-frame-input"
-                placeholder={`相框標題（預設：${selectedPreset.nameEn}）`}
-                value={captionText}
-                onChange={(e) => onChangeCaptionText(e.target.value)}
-                disabled={!hasActivePhoto || frameStyle === 'none'}
-              />
-              <input
-                type="text"
-                className="mobile-frame-input date"
-                placeholder="'26 12 01"
-                value={effectiveDateText}
-                onChange={(e) => onChangeDateText(e.target.value)}
-                disabled={!hasActivePhoto || (!dateStamp && frameStyle !== 'polaroid')}
-              />
-            </div>
+            {frameSubTab === 'frame' ? (
+              <>
+                {/* Row 1: Frame Styles */}
+                <div className="mobile-export-row">
+                  <span className="mobile-export-label">相框</span>
+                  <div className="mobile-export-pills">
+                    {FRAME_SHORT_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`mobile-chip-btn ${frameStyle === opt.id ? 'active' : ''}`}
+                        onClick={() => onSelectFrameStyle(opt.id)}
+                        disabled={!hasActivePhoto}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Row 2: Toggles (Date Stamp, EXIF) */}
+                <div className="mobile-export-row">
+                  <div className="mobile-export-toggles">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={dateStamp}
+                      className={`mobile-chip-btn ${dateStamp ? 'active' : ''}`}
+                      onClick={onToggleDateStamp}
+                      disabled={!hasActivePhoto}
+                    >
+                      {dateStamp ? '● 日期印記' : '○ 日期印記'}
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={showExif}
+                      className={`mobile-chip-btn ${showExif ? 'active' : ''}`}
+                      onClick={onToggleShowExif}
+                      disabled={!hasActivePhoto || (frameStyle !== 'gallery' && frameStyle !== 'polaroid')}
+                    >
+                      {showExif ? '● EXIF' : '○ EXIF'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Row 3: Compact Caption & Custom Date Inputs */}
+                <div className="mobile-frame-inputs">
+                  <input
+                    type="text"
+                    className="mobile-frame-input"
+                    placeholder={`相框標題（預設：${selectedPreset.nameEn}）`}
+                    value={captionText}
+                    onChange={(e) => onChangeCaptionText(e.target.value)}
+                    disabled={!hasActivePhoto || frameStyle === 'none'}
+                  />
+                  <input
+                    type="text"
+                    className="mobile-frame-input date"
+                    placeholder="'26 12 01"
+                    value={effectiveDateText}
+                    onChange={(e) => onChangeDateText(e.target.value)}
+                    disabled={!hasActivePhoto || (!dateStamp && frameStyle !== 'polaroid')}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Watermark Row 1: Toggle + Source (Text / Image) + Layout (Corner / Tiled) */}
+                <div className="mobile-subbar">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={watermark.enabled}
+                    className={`mobile-chip-btn ${watermark.enabled ? 'active' : ''}`}
+                    disabled={!hasActivePhoto}
+                    onClick={() => onUpdateWatermark({ enabled: !watermark.enabled })}
+                  >
+                    {watermark.enabled ? '● 開' : '○ 關'}
+                  </button>
+                  <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="浮水印來源與排版">
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${watermark.type === 'text' ? 'active' : ''}`}
+                      disabled={!hasActivePhoto}
+                      onClick={() => onUpdateWatermark({ enabled: true, type: 'text' })}
+                    >
+                      文字
+                    </button>
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${watermark.type === 'image' ? 'active' : ''}`}
+                      disabled={!hasActivePhoto}
+                      onClick={() => {
+                        if (!watermark.imageCanvas) {
+                          onUploadWatermarkImage();
+                        } else {
+                          onUpdateWatermark({ enabled: true, type: 'image' });
+                        }
+                      }}
+                    >
+                      圖片 Logo
+                    </button>
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${watermark.layout === 'corner' ? 'active' : ''}`}
+                      disabled={!hasActivePhoto || !watermark.enabled}
+                      onClick={() => {
+                        onUpdateWatermark({ layout: 'corner' });
+                        if (wmDialParam === 'tileGap') setWmDialParam('opacity');
+                      }}
+                    >
+                      角落定位
+                    </button>
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${watermark.layout === 'tiled' ? 'active' : ''}`}
+                      disabled={!hasActivePhoto || !watermark.enabled}
+                      onClick={() => onUpdateWatermark({ layout: 'tiled' })}
+                    >
+                      滿版斜紋
+                    </button>
+                  </MobileHScroll>
+                </div>
+
+                {/* Watermark Row 2: Text input + font/color OR Logo upload */}
+                {watermark.type === 'text' ? (
+                  <div className="mobile-frame-inputs">
+                    <input
+                      type="text"
+                      className="mobile-frame-input"
+                      placeholder="@yourname"
+                      value={watermark.text}
+                      disabled={!hasActivePhoto || !watermark.enabled}
+                      onChange={(e) => onUpdateWatermark({ text: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="mobile-chip-btn"
+                      disabled={!hasActivePhoto || !watermark.enabled}
+                      onClick={() => {
+                        const order: WatermarkFont[] = ['sans', 'serif', 'mono'];
+                        const next = order[(order.indexOf(watermark.font) + 1) % order.length];
+                        onUpdateWatermark({ font: next });
+                      }}
+                    >
+                      {watermark.font === 'serif' ? '襯線' : watermark.font === 'mono' ? '等寬' : '無襯線'}
+                    </button>
+                    <button
+                      type="button"
+                      className="mobile-chip-btn"
+                      disabled={!hasActivePhoto || !watermark.enabled}
+                      onClick={() => {
+                        const order: WatermarkColor[] = ['white', 'black', 'gold'];
+                        const next = order[(order.indexOf(watermark.color) + 1) % order.length];
+                        onUpdateWatermark({ color: next });
+                      }}
+                    >
+                      {watermark.color === 'black' ? '黑' : watermark.color === 'gold' ? '暖金' : '白'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mobile-subbar">
+                    <button
+                      type="button"
+                      className="mobile-chip-btn active"
+                      disabled={!hasActivePhoto}
+                      onClick={onUploadWatermarkImage}
+                    >
+                      ↑ {watermark.imageName ? `更換：${watermark.imageName}` : '上傳透明 PNG / WebP Logo'}
+                    </button>
+                    {watermark.imageCanvas && (
+                      <button
+                        type="button"
+                        className="mobile-chip-btn"
+                        onClick={() => onUpdateWatermark({ imageCanvas: null, imageName: '', type: 'text' })}
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Watermark Row 3: Positions (corner) + Dial Param Switch */}
+                <div className="mobile-subbar">
+                  <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="浮水印位置與數值">
+                    {watermark.layout === 'corner' &&
+                      (
+                        [
+                          ['br', '右下'],
+                          ['bl', '左下'],
+                          ['tr', '右上'],
+                          ['tl', '左上'],
+                          ['center', '置中'],
+                        ] as [WatermarkPosition, string][]
+                      ).map(([pos, label]) => (
+                        <button
+                          key={pos}
+                          type="button"
+                          className={`mobile-chip-btn ${watermark.position === pos ? 'active' : ''}`}
+                          disabled={!hasActivePhoto || !watermark.enabled}
+                          onClick={() => onUpdateWatermark({ position: pos })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                  </MobileHScroll>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${wmDialParam === 'opacity' ? 'active' : ''}`}
+                    disabled={!hasActivePhoto || !watermark.enabled}
+                    onClick={() => setWmDialParam('opacity')}
+                  >
+                    透明
+                  </button>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${wmDialParam === 'scale' ? 'active' : ''}`}
+                    disabled={!hasActivePhoto || !watermark.enabled}
+                    onClick={() => setWmDialParam('scale')}
+                  >
+                    大小
+                  </button>
+                  {watermark.layout === 'tiled' && (
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${wmDialParam === 'tileGap' ? 'active' : ''}`}
+                      disabled={!hasActivePhoto || !watermark.enabled}
+                      onClick={() => setWmDialParam('tileGap')}
+                    >
+                      間距
+                    </button>
+                  )}
+                </div>
+
+                {/* Watermark Row 4: CameraDial */}
+                <CameraDial
+                  label={
+                    wmDialParam === 'opacity'
+                      ? '浮水印透明度'
+                      : wmDialParam === 'scale'
+                        ? '浮水印大小'
+                        : '斜紋排列間距'
+                  }
+                  value={
+                    wmDialParam === 'opacity'
+                      ? watermark.opacity
+                      : wmDialParam === 'scale'
+                        ? watermark.scale
+                        : watermark.tileGap
+                  }
+                  min={wmDialParam === 'tileGap' ? 20 : 10}
+                  max={100}
+                  defaultValue={wmDialParam === 'opacity' ? 65 : wmDialParam === 'scale' ? 38 : 50}
+                  unit={wmDialParam === 'opacity' ? '%' : ''}
+                  disabled={!hasActivePhoto || !watermark.enabled}
+                  onChange={(v) => onUpdateWatermark({ [wmDialParam]: v })}
+                  onDragStart={onDialDragStart}
+                  onCommit={onDialCommit}
+                />
+              </>
+            )}
           </div>
         )}
       </div>
