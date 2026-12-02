@@ -72,6 +72,13 @@ export function CollageStudio({
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  const stagePanRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
   const layerDragRef = useRef<{ id: string; startX: number; moved: boolean } | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -79,13 +86,59 @@ export function CollageStudio({
   const [exportFormat, setExportFormat] = useState<'image/jpeg' | 'image/png'>('image/jpeg');
   const [exporting, setExporting] = useState(false);
   const [collageZoom, setCollageZoom] = useState(1);
+  const [collagePan, setCollagePan] = useState({ x: 0, y: 0 });
+  const [collagePanning, setCollagePanning] = useState(false);
   const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileCollageTab>('layout');
   const [mobileLayerDial, setMobileLayerDial] = useState<MobileLayerDialKey>('size');
   const [mobileStyleDial, setMobileStyleDial] = useState<MobileStyleDialKey>('padding');
 
   const adjustCollageZoom = (delta: number) => {
-    setCollageZoom((prev) => Math.round(Math.max(0.75, Math.min(3, prev + delta)) * 100) / 100);
+    setCollageZoom((prev) => {
+      const next = Math.round(Math.max(0.75, Math.min(3, prev + delta)) * 100) / 100;
+      if (next <= 1) {
+        setCollagePan({ x: 0, y: 0 });
+      }
+      return next;
+    });
+  };
+
+  const resetCollageView = () => {
+    setCollageZoom(1);
+    setCollagePan({ x: 0, y: 0 });
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (collageZoom <= 1) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    stagePanRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: collagePan.x,
+      origY: collagePan.y,
+    };
+    setCollagePanning(true);
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const p = stagePanRef.current;
+    if (!p || p.pointerId !== e.pointerId) return;
+    setCollagePan({
+      x: p.origX + (e.clientX - p.startX),
+      y: p.origY + (e.clientY - p.startY),
+    });
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const p = stagePanRef.current;
+    if (!p || p.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    stagePanRef.current = null;
+    setCollagePanning(false);
   };
 
   // Resolve active shaped layer (defaults to top-most overlay item)
@@ -124,6 +177,8 @@ export function CollageStudio({
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (items.length === 0) return;
+    // When zoomed in (> 100%), let the pointer bubble to the stage to pan the entire collage canvas
+    if (collageZoom > 1) return;
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -308,16 +363,21 @@ export function CollageStudio({
   const exportDims = getCollageDimensions(config.aspect, 2400);
 
   return (
-    <div className="studio-body">
+    <div className={`studio-body ${collagePanning ? 'is-collage-panning' : ''}`}>
       {/* ==================== Left/Top Collage Stage ==================== */}
       <section className="stage-column">
         <div
-          className="canvas-stage collage-stage"
+          className={`canvas-stage collage-stage ${collageZoom > 1 ? (collagePanning ? 'is-panning' : 'can-pan') : ''}`}
           onWheel={(e) => {
             if (e.ctrlKey || Math.abs(e.deltaY) > 0) {
               adjustCollageZoom(e.deltaY < 0 ? 0.15 : -0.15);
             }
           }}
+          onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={handleStagePointerUp}
+          onPointerCancel={handleStagePointerUp}
+          onDoubleClick={resetCollageView}
         >
           {items.length > 0 ? (
             <>
@@ -330,8 +390,8 @@ export function CollageStudio({
               <div
                 className="canvas-wrapper"
                 style={{
-                  transform: `scale(${collageZoom})`,
-                  transition: 'transform 0.14s ease-out',
+                  transform: `translate3d(${collagePan.x}px, ${collagePan.y}px, 0) scale(${collageZoom})`,
+                  transition: collagePanning ? 'none' : 'transform 0.14s ease-out',
                 }}
               >
                 <canvas
@@ -343,7 +403,12 @@ export function CollageStudio({
                   onPointerCancel={handleCanvasPointerUp}
                 />
               </div>
-              <div className="collage-zoom-bar" role="group" aria-label="拼貼畫布縮放">
+              <div
+                className="collage-zoom-bar"
+                role="group"
+                aria-label="拼貼畫布縮放"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
                 <button
                   type="button"
                   className="collage-zoom-btn"
@@ -356,8 +421,8 @@ export function CollageStudio({
                 <button
                   type="button"
                   className="collage-zoom-readout"
-                  onClick={() => setCollageZoom(1)}
-                  title="重設為 100%"
+                  onClick={resetCollageView}
+                  title="重設為 100% 適配"
                 >
                   {Math.round(collageZoom * 100)}%
                 </button>
@@ -370,13 +435,25 @@ export function CollageStudio({
                 >
                   ＋
                 </button>
+                {(collageZoom !== 1 || collagePan.x !== 0 || collagePan.y !== 0) && (
+                  <button
+                    type="button"
+                    className="collage-zoom-readout"
+                    onClick={resetCollageView}
+                    title="恢復適配畫面"
+                  >
+                    適配
+                  </button>
+                )}
               </div>
               <div className="collage-stage-hint">
-                {config.mode === 'grid'
-                  ? swapSourceIndex !== null
-                    ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
-                    : '格內拖曳微調焦點 · 點兩格互換位置'
-                  : '拖曳造型小圖移動位置 · 點選切換圖層'}
+                {collageZoom > 1
+                  ? '放大檢視中 · 拖曳移動整個畫布 · 點「適配」恢復 100%'
+                  : config.mode === 'grid'
+                    ? swapSourceIndex !== null
+                      ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
+                      : '格內拖曳微調焦點 · 點兩格互換位置'
+                    : '拖曳造型小圖移動位置 · 點選切換圖層'}
               </div>
             </>
           ) : (

@@ -98,17 +98,17 @@ input:focus-visible {
   place-items: center;
   width: 32px;
   height: 32px;
-  border-radius: 8px;
-  background: #faf9f6;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  overflow: hidden;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  overflow: visible;
   flex-shrink: 0;
 }
 
 .brand-mark-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 
@@ -4449,6 +4449,11 @@ input:focus-visible {
     text-overflow: ellipsis;
   }
 
+  .studio-shell.mode-collage .canvas-stage.collage-stage.can-pan,
+  .studio-shell.mode-collage .canvas-stage.collage-stage.is-panning {
+    touch-action: none;
+  }
+
   .studio-shell.mode-collage .mobile-collage-dock {
     position: fixed;
     left: 0;
@@ -4461,6 +4466,12 @@ input:focus-visible {
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     border-top: 1px solid rgba(255, 255, 255, 0.10);
+    transition: opacity 0.18s ease;
+  }
+
+  .studio-shell.mode-collage .studio-body.is-collage-panning .mobile-collage-dock {
+    opacity: 0.2;
+    pointer-events: none;
   }
 
   .mobile-collage-dock .mobile-tool-tray {
