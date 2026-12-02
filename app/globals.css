@@ -4086,7 +4086,7 @@ input:focus-visible {
     overflow: visible;
   }
 
-  /* Full-screen canvas: zoom === 1 stays locked in safe viewport area; zoomed/panned photo extends edge-to-edge */
+  /* Full-screen canvas: zoom === 1 stays locked in one unified safe viewport area (never shifts even when adding batch photos) */
   .studio-shell.mode-darkroom .canvas-stage {
     position: fixed;
     inset: 0;
@@ -4097,20 +4097,12 @@ input:focus-visible {
     max-height: none;
     overflow: hidden;
     border-bottom: 0;
-    padding: 90px 10px calc(274px + env(safe-area-inset-bottom, 0px)) 10px;
-    box-sizing: border-box;
-  }
-
-  .studio-shell.mode-darkroom.is-batch-mode .canvas-stage {
     padding: 90px 10px calc(328px + env(safe-area-inset-bottom, 0px)) 10px;
+    box-sizing: border-box;
   }
 
   .studio-shell.mode-darkroom .stage-canvas {
     max-width: calc(100vw - 20px);
-    max-height: calc(100dvh - 364px - env(safe-area-inset-bottom, 0px));
-  }
-
-  .studio-shell.mode-darkroom.is-batch-mode .stage-canvas {
     max-height: calc(100dvh - 418px - env(safe-area-inset-bottom, 0px));
   }
 
@@ -4135,11 +4127,6 @@ input:focus-visible {
 
   .studio-shell.mode-darkroom .stage-badge.bottom-left,
   .studio-shell.mode-darkroom .stage-toast {
-    bottom: calc(280px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .studio-shell.mode-darkroom.is-batch-mode .stage-badge.bottom-left,
-  .studio-shell.mode-darkroom.is-batch-mode .stage-toast {
     bottom: calc(334px + env(safe-area-inset-bottom, 0px));
   }
 
