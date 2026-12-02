@@ -157,6 +157,12 @@ export type ShaderAdjustments = {
   lightLeakFlipH: boolean;
   lightLeakFlipV: boolean;
   lightLeakSeed: number;      // 0..1
+  // Portrait Beauty & HD Enhance (per-photo)
+  beautySlim: number;         // 0..100 (face slimming warp)
+  beautyEyes: number;         // 0..100 (eye enlargement warp)
+  beautySmooth: number;       // 0..100 (bilateral skin smoothing)
+  beautyBrightEyes: number;   // 0..100 (brighten eyes & under-eye area)
+  hdEnhance: number;          // 0..100 (lightweight denoise + multi-scale clarity/HD)
 };
 
 export type HalationMode = 'halation' | 'promist';
@@ -204,6 +210,11 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   lightLeakFlipH: false,
   lightLeakFlipV: false,
   lightLeakSeed: 0.35,
+  beautySlim: 0,
+  beautyEyes: 0,
+  beautySmooth: 0,
+  beautyBrightEyes: 0,
+  hdEnhance: 0,
 };
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);

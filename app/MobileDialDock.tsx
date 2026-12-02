@@ -91,7 +91,7 @@ export function MobileHScroll({
   );
 }
 
-export type MobileTabId = 'lut' | 'light' | 'film' | 'crop' | 'frame';
+export type MobileTabId = 'lut' | 'light' | 'beauty' | 'film' | 'crop' | 'frame';
 
 type NumericAdjustmentKey = {
   [K in keyof ShaderAdjustments]: ShaderAdjustments[K] extends number ? K : never;
@@ -122,6 +122,7 @@ type RelightSubKey =
   | 'relightFeather';
 type HslBandId = 'blue' | 'green' | 'orange' | 'red';
 type FilmToolId = 'grain' | 'grainSize' | 'halation' | 'vignette' | 'lightLeak';
+type BeautyToolId = 'beautySlim' | 'beautyEyes' | 'beautySmooth' | 'beautyBrightEyes' | 'hdEnhance';
 
 type DialToolSpec<T extends string> = {
   id: T;
@@ -189,6 +190,14 @@ const FILM_TOOLS: DialToolSpec<FilmToolId>[] = [
   { id: 'lightLeak', label: '漏光', key: 'lightLeakIntensity', min: 0, max: 100, defaultVal: 0, unit: '%' },
 ];
 
+const BEAUTY_TOOLS: DialToolSpec<BeautyToolId>[] = [
+  { id: 'beautySlim', label: '瘦臉', key: 'beautySlim', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautyEyes', label: '大眼', key: 'beautyEyes', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautySmooth', label: '磨皮', key: 'beautySmooth', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautyBrightEyes', label: '亮眼', key: 'beautyBrightEyes', min: 0, max: 100, defaultVal: 0 },
+  { id: 'hdEnhance', label: '畫質', key: 'hdEnhance', min: 0, max: 100, defaultVal: 0 },
+];
+
 const FRAME_SHORT_OPTIONS: { id: FrameStyle; label: string }[] = [
   { id: 'none', label: '無相框' },
   { id: 'gallery', label: '白邊' },
@@ -196,7 +205,7 @@ const FRAME_SHORT_OPTIONS: { id: FrameStyle; label: string }[] = [
   { id: 'cinema', label: '35mm' },
 ];
 
-function ToolIcon({ id }: { id: LightToolId | FilmToolId }) {
+function ToolIcon({ id }: { id: LightToolId | FilmToolId | BeautyToolId }) {
   switch (id) {
     case 'brightness':
       return (
@@ -341,6 +350,42 @@ function ToolIcon({ id }: { id: LightToolId | FilmToolId }) {
           <path d="M11 19 19 11" opacity="0.65" />
         </svg>
       );
+    case 'beautySlim':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6.5 9.5C6.5 6 9 4 12 4s5.5 2 5.5 5.5c0 4.5-2.3 9-5.5 10.5-3.2-1.5-5.5-6-5.5-10.5Z" />
+          <path d="M3.5 12h2M18.5 12h2" />
+        </svg>
+      );
+    case 'beautyEyes':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.5 12s3.5-5.5 9.5-5.5S21.5 12 21.5 12s-3.5 5.5-9.5 5.5S2.5 12 2.5 12Z" />
+          <circle cx="12" cy="12" r="2.8" />
+        </svg>
+      );
+    case 'beautySmooth':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="12" r="7.5" opacity="0.55" />
+          <path d="M8.5 13.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2" />
+          <path d="M17.5 4.5 18 6l1.5.5L18 7l-.5 1.5L17 7l-1.5-.5L17 6l.5-1.5Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'beautyBrightEyes':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M3 12s3.5-5 9-5 9 5 9 5-3.5 5-9 5-9-5-9-5Z" />
+          <path d="M12 9.5 12.8 11.2 14.5 12 12.8 12.8 12 14.5 11.2 12.8 9.5 12 11.2 11.2 12 9.5Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'hdEnhance':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3.5" y="5.5" width="17" height="13" rx="2.5" />
+          <path d="M7.5 9.5v5M11 9.5v5M7.5 12h3.5M14 9.5h1.5a2 2 0 0 1 0 5H14v-5Z" />
+        </svg>
+      );
   }
 }
 
@@ -358,6 +403,13 @@ function NavIcon({ id }: { id: MobileTabId }) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
           <circle cx="12" cy="12" r="4" />
           <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" />
+        </svg>
+      );
+    case 'beauty':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M7 10.5C7 6.8 9.2 4.5 12 4.5s5 2.3 5 6c0 4-2 7.8-5 9-3-1.2-5-5-5-9Z" />
+          <path d="M18.5 5 19 6.5l1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5.5-1.5Z" fill="currentColor" stroke="none" />
         </svg>
       );
     case 'film':
@@ -439,6 +491,9 @@ export type MobileDialDockProps = {
   watermark: WatermarkSettings;
   onUpdateWatermark: (patch: Partial<WatermarkSettings>) => void;
   onUploadWatermarkImage: () => void;
+  // Lazy-loaded Browser AI Face Detection for Beauty tab
+  faceStatus: 'idle' | 'loading' | 'detected' | 'no-face' | 'error';
+  onEnableFaceDetect: () => void;
   // Permanent 54px mini batch filmstrip bar above the tool tray
   miniBatchBar?: React.ReactNode;
 };
@@ -492,12 +547,15 @@ export default function MobileDialDock({
   watermark,
   onUpdateWatermark,
   onUploadWatermarkImage,
+  faceStatus,
+  onEnableFaceDetect,
   miniBatchBar = null,
 }: MobileDialDockProps) {
   const [activeLightTool, setActiveLightTool] = useState<LightToolId>('exposure');
   const [activeRelightSub, setActiveRelightSub] = useState<RelightSubKey>('relightSubject');
   const [activeHslBand, setActiveHslBand] = useState<HslBandId>('blue');
   const [activeHslChannel, setActiveHslChannel] = useState<'hue' | 'sat'>('hue');
+  const [activeBeautyTool, setActiveBeautyTool] = useState<BeautyToolId>('beautySlim');
   const [activeFilmTool, setActiveFilmTool] = useState<FilmToolId>('grain');
   const [activeHalationSub, setActiveHalationSub] = useState<'intensity' | 'radius'>('intensity');
   const [frameSubTab, setFrameSubTab] = useState<'frame' | 'watermark'>('frame');
@@ -507,6 +565,7 @@ export default function MobileDialDock({
   const selectedRelightSpec = RELIGHT_SUBS.find((s) => s.key === activeRelightSub) ?? RELIGHT_SUBS[0];
   const selectedHslBand = HSL_BANDS.find((b) => b.id === activeHslBand) ?? HSL_BANDS[0];
   const selectedHslKey = activeHslChannel === 'hue' ? selectedHslBand.hueKey : selectedHslBand.satKey;
+  const selectedBeautySpec = BEAUTY_TOOLS.find((t) => t.id === activeBeautyTool) ?? BEAUTY_TOOLS[0];
   const selectedFilmSpec = FILM_TOOLS.find((t) => t.id === activeFilmTool) ?? FILM_TOOLS[0];
 
   const getFilmDefault = (id: FilmToolId): number => {
@@ -520,6 +579,7 @@ export default function MobileDialDock({
   const navItems: { id: MobileTabId; label: string }[] = [
     { id: 'lut', label: '濾鏡' },
     { id: 'light', label: '光影' },
+    { id: 'beauty', label: '美顏' },
     { id: 'film', label: '質感' },
     { id: 'crop', label: '裁切' },
     { id: 'frame', label: '相框' },
@@ -824,6 +884,102 @@ export default function MobileDialDock({
                   onCommit={onDialCommit}
                 />
               )
+            )}
+          </div>
+        )}
+
+        {mobileTab === 'beauty' && (
+          <div className="mobile-dial-panel">
+            {/* Lazy-Load AI Face Detection Status / Notice Bar */}
+            <div className="mobile-beauty-banner">
+              {faceStatus === 'idle' && (
+                <>
+                  <span>初次使用需下載約 4MB 本機 AI 模型（不上傳照片）</span>
+                  <button
+                    type="button"
+                    className="mobile-chip-btn active"
+                    disabled={!hasActivePhoto}
+                    onClick={onEnableFaceDetect}
+                  >
+                    啟用 AI 偵測
+                  </button>
+                </>
+              )}
+              {faceStatus === 'loading' && (
+                <span className="accent">⏳ 正在下載並載入本機 AI 模型（約 4MB，載入後自動快取）…</span>
+              )}
+              {faceStatus === 'detected' && (
+                <span className="ok">✓ 已偵測到人臉（468 特徵點已對齊 · 本機處理）</span>
+              )}
+              {faceStatus === 'no-face' && (
+                <span>未偵測到正面人臉，瘦臉與大眼暫不套用（磨皮與畫質可用）</span>
+              )}
+              {faceStatus === 'error' && (
+                <>
+                  <span>AI 模型載入失敗，請檢查網路後重試</span>
+                  <button type="button" className="mobile-chip-btn active" onClick={onEnableFaceDetect}>
+                    重試
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* 5 Circular Beauty & HD Tool Buttons */}
+            <div className="mobile-circle-strip centered" role="tablist" aria-label="美顏與畫質項目">
+              {BEAUTY_TOOLS.map((tool) => {
+                const isModified = tool.key ? (adjustments[tool.key] ?? 0) > 0 : false;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeBeautyTool === tool.id}
+                    className={`mobile-circle-btn ${activeBeautyTool === tool.id ? 'active' : ''}`}
+                    onClick={() => setActiveBeautyTool(tool.id)}
+                  >
+                    <span className="mobile-circle-icon">
+                      <ToolIcon id={tool.id} />
+                      {isModified && <i className="mobile-circle-dot" aria-label="已調整" />}
+                    </span>
+                    <span className="mobile-circle-label">{tool.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedBeautySpec.key && (
+              <CameraDial
+                label={selectedBeautySpec.label}
+                value={adjustments[selectedBeautySpec.key] ?? 0}
+                min={selectedBeautySpec.min}
+                max={selectedBeautySpec.max}
+                defaultValue={0}
+                disabled={!hasActivePhoto}
+                onChange={(v) => {
+                  if (
+                    (selectedBeautySpec.id === 'beautySlim' ||
+                      selectedBeautySpec.id === 'beautyEyes' ||
+                      selectedBeautySpec.id === 'beautyBrightEyes') &&
+                    faceStatus === 'idle' &&
+                    v > 0
+                  ) {
+                    onEnableFaceDetect();
+                  }
+                  onSliderChange(selectedBeautySpec.key!, v);
+                }}
+                onDragStart={() => {
+                  if (
+                    (selectedBeautySpec.id === 'beautySlim' ||
+                      selectedBeautySpec.id === 'beautyEyes' ||
+                      selectedBeautySpec.id === 'beautyBrightEyes') &&
+                    faceStatus === 'idle'
+                  ) {
+                    onEnableFaceDetect();
+                  }
+                  onDialDragStart();
+                }}
+                onCommit={onDialCommit}
+              />
             )}
           </div>
         )}
@@ -1405,8 +1561,8 @@ export default function MobileDialDock({
         )}
       </div>
 
-      {/* ==================== Fixed Bottom 5-Tab Navigation Bar ==================== */}
-      <nav className="mobile-bottom-nav" role="tablist" aria-label="手機版主功能切換列">
+      {/* ==================== Fixed Bottom 6-Tab Navigation Bar ==================== */}
+      <nav className="mobile-bottom-nav nav-6-tabs" role="tablist" aria-label="手機版主功能切換列">
         {navItems.map((item) => (
           <button
             key={item.id}

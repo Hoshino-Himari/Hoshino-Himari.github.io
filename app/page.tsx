@@ -80,6 +80,12 @@ import {
 } from './webgl-renderer';
 import { useHorizontalScroll } from './use-horizontal-scroll';
 import { buildZipBlob, type ZipEntry } from './zip-utils';
+import {
+  detectFaceGeometry,
+  EMPTY_FACE_GEOMETRY,
+  isFaceModelLoaded,
+  type FaceGeometry,
+} from './face-beauty';
 
 const MAX_FILE_BYTES = 35 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
@@ -105,7 +111,7 @@ const SHORTCUT_ITEMS: { keys: string[]; desc: string }[] = [
 const SUPPORTED_IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 
 type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
-type InspectorTab = 'color' | 'crop' | 'film' | 'export';
+type InspectorTab = 'color' | 'beauty' | 'crop' | 'film' | 'export';
 
 type PhotoFrameSettings = {
   frameStyle: FrameStyle;
@@ -240,6 +246,14 @@ const FILM_SLIDERS: SliderSpec[] = [
   { key: 'vignette', label: '光學暗角 Vignette', min: 0, max: 100, defaultVal: 0 },
 ];
 
+const BEAUTY_SLIDERS: SliderSpec[] = [
+  { key: 'beautySlim', label: '自然瘦臉 Face Slim', min: 0, max: 100, defaultVal: 0 },
+  { key: 'beautyEyes', label: '自然大眼 Eye Enlarge', min: 0, max: 100, defaultVal: 0 },
+  { key: 'beautySmooth', label: '自然磨皮 Skin Smooth', min: 0, max: 100, defaultVal: 0 },
+  { key: 'beautyBrightEyes', label: '亮眼提氣色 Bright Eyes', min: 0, max: 100, defaultVal: 0 },
+  { key: 'hdEnhance', label: '畫質增強 HD Enhance', min: 0, max: 100, defaultVal: 0 },
+];
+
 const FRAME_OPTIONS: { id: FrameStyle; title: string; sub: string }[] = [
   { id: 'none', title: '無相框', sub: '滿版原圖匯出' },
   { id: 'gallery', title: '攝影集白邊', sub: '優雅展覽留白' },
@@ -363,10 +377,15 @@ export default function Home() {
   const [highResVersion, setHighResVersion] = useState(0);
   const [sampleCacheVersion, setSampleCacheVersion] = useState(0);
   const [lutCacheVersion, setLutCacheVersion] = useState(0);
+  const [faceAiEnabled, setFaceAiEnabled] = useState(false);
+  const [faceStatus, setFaceStatus] = useState<'idle' | 'loading' | 'detected' | 'no-face' | 'error'>('idle');
+  const [faceVersion, setFaceVersion] = useState(0);
+  const [exportUpscale2x, setExportUpscale2x] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cubeInputRef = useRef<HTMLInputElement>(null);
   const watermarkInputRef = useRef<HTMLInputElement>(null);
+  const faceCacheRef = useRef<Map<string, FaceGeometry>>(new Map());
   const displayCanvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -865,10 +884,62 @@ export default function Home() {
     });
   }, [pushPhotoSnapshot]);
 
+  const getCropCacheKey = useCallback((c: CropState) => {
+    return `${c.rotate90}:${c.flipH ? 1 : 0}:${c.flipV ? 1 : 0}:${c.straighten.toFixed(1)}:${c.rect.x.toFixed(3)},${c.rect.y.toFixed(3)},${c.rect.w.toFixed(3)},${c.rect.h.toFixed(3)}`;
+  }, []);
+
+  const detectAndCacheFace = useCallback(
+    async (photo: PhotoItem, silent = false): Promise<FaceGeometry> => {
+      const cacheKey = `${photo.id}:${getCropCacheKey(photo.crop)}`;
+      const cached = faceCacheRef.current.get(cacheKey);
+      if (cached) {
+        if (!silent) setFaceStatus(cached.detected ? 'detected' : 'no-face');
+        return cached;
+      }
+
+      if (!silent) {
+        setFaceStatus(isFaceModelLoaded() ? 'loading' : 'loading');
+      }
+      try {
+        const srcCanvas = !isCropDefault(photo.crop)
+          ? renderGeometryCanvas(photo.preview, photo.preview.width, photo.preview.height, photo.crop, true)
+          : photo.preview;
+        const geom = await detectFaceGeometry(srcCanvas);
+        faceCacheRef.current.set(cacheKey, geom);
+        setFaceVersion((v) => v + 1);
+        if (!silent) {
+          setFaceStatus(geom.detected ? 'detected' : 'no-face');
+        }
+        return geom;
+      } catch {
+        if (!silent) {
+          setFaceStatus('error');
+          showToast('本機 AI 人臉模型載入失敗，請確認網路連線後重試', 4500);
+        }
+        return EMPTY_FACE_GEOMETRY;
+      }
+    },
+    [getCropCacheKey, showToast],
+  );
+
+  const handleEnableFaceDetect = useCallback(() => {
+    setFaceAiEnabled(true);
+    if (activePhoto) {
+      void detectAndCacheFace(activePhoto, false);
+    }
+  }, [activePhoto, detectAndCacheFace]);
+
+  // Once user enables Beauty AI, automatically detect/update landmarks when switching photos or cropping
+  useEffect(() => {
+    if (!faceAiEnabled || !activePhoto || studioMode !== 'darkroom' || isCropMode) return;
+    void detectAndCacheFace(activePhoto, false);
+  }, [faceAiEnabled, activePhoto, activeCrop, studioMode, isCropMode, detectAndCacheFace]);
+
   const handleSelectMobileTab = useCallback((tab: MobileTabId) => {
     setMobileBatchOpen(false);
     setMobileTab(tab);
     if (tab === 'crop') setInspectorTab('crop');
+    else if (tab === 'beauty') setInspectorTab('beauty');
     else if (tab === 'film') setInspectorTab('film');
     else if (tab === 'frame') setInspectorTab('export');
     else setInspectorTab('color');
@@ -1006,6 +1077,10 @@ export default function Home() {
       const cachedLut = getCachedPresetLut(selectedPreset);
       const lut = cachedLut ?? getPresetLut(selectedPreset);
       const lutKey = `${selectedPreset.id}:${cachedLut ? 'ready' : 'loading'}`;
+      const activeFaceGeom = !isCropMode
+        ? (faceCacheRef.current.get(`${activePhoto.id}:${getCropCacheKey(activeCrop)}`) ?? EMPTY_FACE_GEOMETRY)
+        : EMPTY_FACE_GEOMETRY;
+
       renderer.render(
         sourceCanvas,
         sourceCanvas.width,
@@ -1013,6 +1088,7 @@ export default function Home() {
         lut,
         lutKey,
         adjustments,
+        activeFaceGeom,
       );
 
       // Update live histogram from graded image
@@ -1081,8 +1157,10 @@ export default function Home() {
     dateStamp,
     captionText,
     activeWatermark,
+    faceVersion,
     lutCacheVersion,
     highResVersion,
+    getCropCacheKey,
     getEffectiveDateText,
     getEffectiveExifText,
   ]);
@@ -1815,11 +1893,43 @@ export default function Home() {
         outW = geom.width;
         outH = geom.height;
       }
+      const needsFaceForExport =
+        (photo.adjustments.beautySlim ?? 0) > 0 ||
+        (photo.adjustments.beautyEyes ?? 0) > 0 ||
+        (photo.adjustments.beautyBrightEyes ?? 0) > 0 ||
+        (photo.adjustments.beautySmooth ?? 0) > 0;
+      const exportFaceGeom = needsFaceForExport
+        ? await detectAndCacheFace(photo, true)
+        : EMPTY_FACE_GEOMETRY;
+
       renderer.invalidateSource();
-      renderer.render(source, outW, outH, lut, `${photoPreset.id}:export`, photo.adjustments);
+      renderer.render(
+        source,
+        outW,
+        outH,
+        lut,
+        `${photoPreset.id}:export`,
+        photo.adjustments,
+        exportFaceGeom,
+      );
+
+      let outputCanvas: HTMLCanvasElement = exportCanvas;
+      if (exportUpscale2x && Math.max(outW, outH) < 1600) {
+        const upCanvas = document.createElement('canvas');
+        upCanvas.width = outW * 2;
+        upCanvas.height = outH * 2;
+        const uCtx = upCanvas.getContext('2d');
+        if (uCtx) {
+          uCtx.imageSmoothingEnabled = true;
+          uCtx.imageSmoothingQuality = 'high';
+          uCtx.drawImage(exportCanvas, 0, 0, upCanvas.width, upCanvas.height);
+          outputCanvas = upCanvas;
+        }
+      }
+
       const pFrame = photo.frame ?? DEFAULT_PHOTO_FRAME;
       if (pFrame.frameStyle !== 'none' || pFrame.dateStamp || pFrame.watermark?.enabled) {
-        const framed = composeFramedCanvas(exportCanvas, {
+        const framed = composeFramedCanvas(outputCanvas, {
           frame: pFrame.frameStyle,
           dateStamp: pFrame.dateStamp,
           caption: pFrame.captionText || photoPreset.nameEn,
@@ -1829,7 +1939,7 @@ export default function Home() {
         });
         return { canvas: framed, preset: photoPreset };
       }
-      return { canvas: exportCanvas, preset: photoPreset };
+      return { canvas: outputCanvas, preset: photoPreset };
     } finally {
       if (decodedBitmap) decodedBitmap.close();
     }
@@ -2482,6 +2592,22 @@ export default function Home() {
                     </button>
                   ))}
                 </div>
+                {activePhoto &&
+                  Math.max(
+                    getCroppedDimensions(activePhoto.width, activePhoto.height, activeCrop).width,
+                    getCroppedDimensions(activePhoto.width, activePhoto.height, activeCrop).height,
+                  ) < 1600 && (
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={exportUpscale2x}
+                      className={`mobile-popover-item ${exportUpscale2x ? 'accent' : ''}`}
+                      onClick={() => setExportUpscale2x((v) => !v)}
+                    >
+                      <span>{exportUpscale2x ? '✓ 2× 高清放大匯出' : '○ 2× 高清放大匯出'}</span>
+                      <small>長邊 &lt; 1600px</small>
+                    </button>
+                  )}
                 <button
                   type="button"
                   role="menuitem"
@@ -3272,7 +3398,7 @@ export default function Home() {
           </div>
 
           {/* Inspector Section Tabs */}
-          <div className="inspector-tabs" role="tablist">
+          <div className="inspector-tabs darkroom-5-tabs" role="tablist">
             <button
               type="button"
               role="tab"
@@ -3280,7 +3406,16 @@ export default function Home() {
               className={`insp-tab ${inspectorTab === 'color' ? 'active' : ''}`}
               onClick={() => setInspectorTab('color')}
             >
-              光影調色
+              光影
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === 'beauty'}
+              className={`insp-tab ${inspectorTab === 'beauty' ? 'active' : ''}`}
+              onClick={() => setInspectorTab('beauty')}
+            >
+              美顏
             </button>
             <button
               type="button"
@@ -3289,7 +3424,7 @@ export default function Home() {
               className={`insp-tab ${inspectorTab === 'film' ? 'active' : ''}`}
               onClick={() => setInspectorTab('film')}
             >
-              底片質感
+              質感
             </button>
             <button
               type="button"
@@ -3298,7 +3433,7 @@ export default function Home() {
               className={`insp-tab ${inspectorTab === 'crop' ? 'active' : ''}`}
               onClick={() => setInspectorTab('crop')}
             >
-              裁切構圖
+              裁切
             </button>
             <button
               type="button"
@@ -3307,7 +3442,7 @@ export default function Home() {
               className={`insp-tab ${inspectorTab === 'export' ? 'active' : ''}`}
               onClick={() => setInspectorTab('export')}
             >
-              相框匯出
+              相框
             </button>
           </div>
 
@@ -3740,6 +3875,78 @@ export default function Home() {
                   >
                     ↺ 重設構圖
                   </button>
+                </div>
+              </>
+            )}
+
+            {inspectorTab === 'beauty' && (
+              <>
+                <div className="beauty-notice-box">
+                  <strong>本機 AI 人像精修（100% 離線運算）</strong>
+                  <p>
+                    初次使用人像美顏需下載約 4MB 本機 AI 模型，載入約需數秒（載入後會自動快取加速；所有照片 100% 僅在你的裝置處理，絕不上傳）。
+                  </p>
+                  {faceStatus === 'idle' && (
+                    <button
+                      type="button"
+                      className="btn-primary btn-full"
+                      disabled={!activePhoto}
+                      onClick={handleEnableFaceDetect}
+                    >
+                      ✦ 啟用本機 AI 人臉偵測（瘦臉／大眼）
+                    </button>
+                  )}
+                  {faceStatus === 'loading' && (
+                    <div className="beauty-status-pill loading">⏳ 正在下載並初始化本機 AI 模型（約 4MB）…</div>
+                  )}
+                  {faceStatus === 'detected' && (
+                    <div className="beauty-status-pill ok">✓ 已偵測到人臉（468 特徵點已對齊）</div>
+                  )}
+                  {faceStatus === 'no-face' && (
+                    <div className="beauty-status-pill warn">
+                      未偵測到正面人臉，瘦臉與大眼暫不套用（自然磨皮與畫質增強仍可使用）
+                    </div>
+                  )}
+                  {faceStatus === 'error' && (
+                    <button type="button" className="btn-secondary btn-full" onClick={handleEnableFaceDetect}>
+                      載入失敗，點擊重試
+                    </button>
+                  )}
+                </div>
+
+                <div className="slider-group">
+                  {BEAUTY_SLIDERS.map((s) => {
+                    const val = adjustments[s.key] ?? s.defaultVal;
+                    const needsFace =
+                      s.key === 'beautySlim' || s.key === 'beautyEyes' || s.key === 'beautyBrightEyes';
+                    return (
+                      <label
+                        key={s.key}
+                        className="slider-row"
+                        onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
+                        title="雙擊恢復預設值 (0)"
+                      >
+                        <div className="slider-row-head">
+                          <span>{s.label}</span>
+                          <output className={`slider-val ${val !== s.defaultVal ? 'changed' : ''}`}>{val}</output>
+                        </div>
+                        <input
+                          type="range"
+                          className="slider-input"
+                          min={s.min}
+                          max={s.max}
+                          value={val}
+                          onChange={(e) => {
+                            const nextVal = Number(e.target.value);
+                            if (needsFace && faceStatus === 'idle' && nextVal > 0) {
+                              handleEnableFaceDetect();
+                            }
+                            handleSliderChange(s.key, nextVal);
+                          }}
+                        />
+                      </label>
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -4254,6 +4461,25 @@ export default function Home() {
                       </button>
                     ))}
                   </div>
+                  {activePhoto &&
+                    Math.max(
+                      getCroppedDimensions(activePhoto.width, activePhoto.height, activeCrop).width,
+                      getCroppedDimensions(activePhoto.width, activePhoto.height, activeCrop).height,
+                    ) < 1600 && (
+                      <div className="toggle-row" style={{ marginTop: 8 }}>
+                        <div className="toggle-row-info">
+                          <strong>2× 高清放大匯出</strong>
+                          <span>原圖長邊小於 1600px，匯出時以 2 倍解析度輸出</span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={exportUpscale2x}
+                          className={`switch-btn ${exportUpscale2x ? 'on' : ''}`}
+                          onClick={() => setExportUpscale2x((v) => !v)}
+                        />
+                      </div>
+                    )}
                 </div>
 
                 <div className="export-actions">
@@ -4416,6 +4642,8 @@ export default function Home() {
           watermark={activeWatermark}
           onUpdateWatermark={updateActiveWatermark}
           onUploadWatermarkImage={() => watermarkInputRef.current?.click()}
+          faceStatus={faceStatus}
+          onEnableFaceDetect={handleEnableFaceDetect}
           miniBatchBar={
             isBatchMode ? (
               <div className="mobile-mini-batch-bar" aria-label="手機迷你批次縮圖列">
