@@ -1,0 +1,1008 @@
+'use client';
+
+import React, { useState } from 'react';
+import CameraDial from './CameraDial';
+import { ASPECT_PRESETS, isCropDefault, type AspectPresetId, type CropState } from './crop-utils';
+import { LIGHT_LEAK_STYLES, type LightLeakStyle, type ShaderAdjustments } from './lut-engine';
+import { CATEGORY_LIST, type LutPreset, type PresetCategory } from './lut-presets';
+import type { FrameStyle } from './webgl-renderer';
+
+export type MobileTabId = 'lut' | 'light' | 'film' | 'crop' | 'export';
+type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
+
+type NumericAdjustmentKey = {
+  [K in keyof ShaderAdjustments]: ShaderAdjustments[K] extends number ? K : never;
+}[keyof ShaderAdjustments];
+
+type LightToolId =
+  | 'brightness'
+  | 'exposure'
+  | 'contrast'
+  | 'highlights'
+  | 'shadows'
+  | 'temperature'
+  | 'tint'
+  | 'saturation'
+  | 'fade'
+  | 'skinProtect'
+  | 'clarity'
+  | 'sharpen'
+  | 'relight'
+  | 'hsl';
+
+type RelightSubKey =
+  | 'relightSubject'
+  | 'relightBg'
+  | 'relightDepth'
+  | 'relightWarmth'
+  | 'relightSize'
+  | 'relightFeather';
+type HslBandId = 'blue' | 'green' | 'orange' | 'red';
+type FilmToolId = 'grain' | 'grainSize' | 'halation' | 'vignette' | 'lightLeak';
+
+type DialToolSpec<T extends string> = {
+  id: T;
+  label: string;
+  key?: NumericAdjustmentKey;
+  min: number;
+  max: number;
+  defaultVal: number;
+  signed?: boolean;
+  unit?: string;
+};
+
+const LIGHT_TOOLS: DialToolSpec<LightToolId>[] = [
+  { id: 'brightness', label: '亮度', key: 'brightness', min: -100, max: 100, defaultVal: 0, signed: true },
+  { id: 'exposure', label: '曝光', key: 'exposure', min: -100, max: 100, defaultVal: 0, signed: true },
+  { id: 'contrast', label: '對比', key: 'contrast', min: -100, max: 100, defaultVal: 0, signed: true },
+  { id: 'highlights', label: '高光', key: 'highlights', min: -100, max: 100, defaultVal: 0, signed: true },
+  { id: 'shadows', label: '陰影', key: 'shadows', min: -100, max: 100, defaultVal: 0, signed: true },
+  { id: 'temperature', label: '色溫', key: 'temperature', min: -100, max: 100, defaultVal: 0, signed: true },
+  { id: 'tint', label: '色調', key: 'tint', min: -100, max: 100, defaultVal: 0, signed: true },
+  { id: 'saturation', label: '飽和', key: 'saturation', min: -100, max: 100, defaultVal: 0, signed: true },
+  { id: 'fade', label: '淡化', key: 'fade', min: 0, max: 100, defaultVal: 0 },
+  { id: 'skinProtect', label: '膚色', key: 'skinProtect', min: 0, max: 100, defaultVal: 0 },
+  { id: 'clarity', label: '清晰', key: 'clarity', min: -50, max: 100, defaultVal: 0, signed: true },
+  { id: 'sharpen', label: '銳化', key: 'sharpen', min: 0, max: 100, defaultVal: 0 },
+  { id: 'relight', label: '補光', min: -50, max: 100, defaultVal: 35, signed: true },
+  { id: 'hsl', label: '分色', min: -100, max: 100, defaultVal: 0, signed: true },
+];
+
+const HSL_BANDS: {
+  id: HslBandId;
+  label: string;
+  color: string;
+  hueKey: NumericAdjustmentKey;
+  satKey: NumericAdjustmentKey;
+}[] = [
+  { id: 'blue', label: '藍', color: '#38bdf8', hueKey: 'hslBlueHue', satKey: 'hslBlueSat' },
+  { id: 'green', label: '綠', color: '#4ade80', hueKey: 'hslGreenHue', satKey: 'hslGreenSat' },
+  { id: 'orange', label: '橘', color: '#fb923c', hueKey: 'hslOrangeHue', satKey: 'hslOrangeSat' },
+  { id: 'red', label: '紅', color: '#f87171', hueKey: 'hslRedHue', satKey: 'hslRedSat' },
+];
+
+const RELIGHT_SUBS: {
+  key: RelightSubKey;
+  label: string;
+  min: number;
+  max: number;
+  defaultVal: number;
+  signed?: boolean;
+  unit?: string;
+}[] = [
+  { key: 'relightSubject', label: '主體', min: -50, max: 100, defaultVal: 35, signed: true },
+  { key: 'relightBg', label: '背景', min: -60, max: 30, defaultVal: -15, signed: true },
+  { key: 'relightDepth', label: '立體感', min: 0, max: 100, defaultVal: 45 },
+  { key: 'relightWarmth', label: '加暖', min: 0, max: 10, defaultVal: 2, unit: '%' },
+  { key: 'relightSize', label: '光圈', min: 15, max: 100, defaultVal: 48 },
+  { key: 'relightFeather', label: '羽化', min: 20, max: 100, defaultVal: 75 },
+];
+
+const FILM_TOOLS: DialToolSpec<FilmToolId>[] = [
+  { id: 'grain', label: '顆粒', key: 'grain', min: 0, max: 100, defaultVal: 0 },
+  { id: 'grainSize', label: '顆粒大小', key: 'grainSize', min: 0, max: 100, defaultVal: 35 },
+  { id: 'halation', label: '光暈', key: 'halation', min: 0, max: 100, defaultVal: 0 },
+  { id: 'vignette', label: '暗角', key: 'vignette', min: 0, max: 100, defaultVal: 0 },
+  { id: 'lightLeak', label: '漏光', key: 'lightLeakIntensity', min: 0, max: 100, defaultVal: 0, unit: '%' },
+];
+
+const FRAME_SHORT_OPTIONS: { id: FrameStyle; label: string }[] = [
+  { id: 'none', label: '無相框' },
+  { id: 'gallery', label: '白邊' },
+  { id: 'polaroid', label: '拍立得' },
+  { id: 'cinema', label: '35mm' },
+];
+
+function ToolIcon({ id }: { id: LightToolId | FilmToolId }) {
+  switch (id) {
+    case 'brightness':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" />
+        </svg>
+      );
+    case 'exposure':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M8.5 9.5h3M10 8v3M13 14.5h3" />
+        </svg>
+      );
+    case 'contrast':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'highlights':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M6.5 9.5h11M8 6.5h8" />
+        </svg>
+      );
+    case 'shadows':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M6.5 14.5h11M8 17.5h8" />
+        </svg>
+      );
+    case 'temperature':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M14 14.8V5a2 2 0 1 0-4 0v9.8a4 4 0 1 0 4 0Z" />
+          <circle cx="12" cy="17" r="1.5" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'tint':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M12 3.5 6.8 11.2a6.2 6.2 0 1 0 10.4 0L12 3.5Z" />
+        </svg>
+      );
+    case 'saturation':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <circle cx="9.5" cy="13.5" r="4.8" />
+          <circle cx="14.5" cy="13.5" r="4.8" />
+          <circle cx="12" cy="9.2" r="4.8" />
+        </svg>
+      );
+    case 'fade':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M4 17c4-8 10-10 16-10" />
+          <path d="M4 19h16" strokeDasharray="2 3" />
+        </svg>
+      );
+    case 'skinProtect':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="8.5" r="3.5" />
+          <path d="M5.5 19.5c1.2-3.4 3.6-5 6.5-5s5.3 1.6 6.5 5" />
+        </svg>
+      );
+    case 'clarity':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+          <path d="M12 3.5 20 12l-8 8.5L4 12l8-8.5Z" />
+          <circle cx="12" cy="12" r="2.2" />
+        </svg>
+      );
+    case 'sharpen':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+          <path d="M12 4.5 20 18.5H4L12 4.5Z" />
+        </svg>
+      );
+    case 'relight':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="12" r="3" />
+          <circle cx="12" cy="12" r="7.5" strokeDasharray="3 3" />
+        </svg>
+      );
+    case 'hsl':
+      return (
+        <svg viewBox="0 0 24 24" fill="none">
+          <circle cx="8.5" cy="8.5" r="3.2" fill="#38bdf8" />
+          <circle cx="15.5" cy="8.5" r="3.2" fill="#4ade80" />
+          <circle cx="8.5" cy="15.5" r="3.2" fill="#fb923c" />
+          <circle cx="15.5" cy="15.5" r="3.2" fill="#f87171" />
+        </svg>
+      );
+    case 'grain':
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="7" cy="7" r="1.4" />
+          <circle cx="13" cy="6.5" r="1.1" />
+          <circle cx="17.5" cy="9" r="1.5" />
+          <circle cx="9.5" cy="12" r="1.5" />
+          <circle cx="15" cy="13.5" r="1.2" />
+          <circle cx="6.5" cy="16.5" r="1.3" />
+          <circle cx="12.5" cy="17.5" r="1.5" />
+          <circle cx="17.5" cy="16.5" r="1.1" />
+        </svg>
+      );
+    case 'grainSize':
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="7" cy="14" r="1.4" />
+          <circle cx="12" cy="12" r="2.2" />
+          <circle cx="17.5" cy="10" r="3" />
+        </svg>
+      );
+    case 'halation':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="12" r="6.8" opacity="0.7" />
+          <circle cx="12" cy="12" r="9.5" opacity="0.35" />
+        </svg>
+      );
+    case 'vignette':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <rect x="4" y="4" width="16" height="16" rx="3" />
+          <circle cx="12" cy="12" r="4.5" strokeDasharray="2.5 2.5" />
+        </svg>
+      );
+    case 'lightLeak':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M5 19 19 5" />
+          <path d="M5 13 13 5" opacity="0.65" />
+          <path d="M11 19 19 11" opacity="0.65" />
+        </svg>
+      );
+  }
+}
+
+function NavIcon({ id }: { id: MobileTabId }) {
+  switch (id) {
+    case 'lut':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+          <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+          <path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4" />
+        </svg>
+      );
+    case 'light':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" />
+        </svg>
+      );
+    case 'film':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M12 3.5 14 9l5.5 2-5.5 2-2 5.5-2-5.5-5.5-2L10 9l2-5.5Z" />
+        </svg>
+      );
+    case 'crop':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M7 3.5V17h13.5" />
+          <path d="M3.5 7H17v13.5" />
+        </svg>
+      );
+    case 'export':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 4v11M8 11l4 4 4-4" />
+          <path d="M5 17.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-1.5" />
+        </svg>
+      );
+  }
+}
+
+export type MobileDialDockProps = {
+  mobileTab: MobileTabId;
+  onSelectMobileTab: (tab: MobileTabId) => void;
+  // LUT tab
+  category: PresetCategory;
+  onSelectCategory: (cat: PresetCategory) => void;
+  visiblePresets: LutPreset[];
+  selectedPreset: LutPreset;
+  favoriteIds: string[];
+  customPresetsCount: number;
+  onSelectPreset: (preset: LutPreset) => void;
+  onToggleFavorite: (presetId: string) => void;
+  onOpenLutGrid: () => void;
+  onOpenCubeImport: () => void;
+  mobileThumbCanvasMapRef: React.RefObject<Map<string, HTMLCanvasElement>>;
+  // Adjustments & Dial history
+  adjustments: ShaderAdjustments;
+  onSliderChange: (key: NumericAdjustmentKey, value: number) => void;
+  onDialDragStart: () => void;
+  onDialCommit: () => void;
+  onUpdateAdjustments: (updater: (prev: ShaderAdjustments) => ShaderAdjustments) => void;
+  showRelightGuide: boolean;
+  onToggleRelightGuide: () => void;
+  // Film / Light leaks
+  onSelectLightLeak: (style: LightLeakStyle) => void;
+  onRandomLightLeak: () => void;
+  // Crop
+  activeCrop: CropState;
+  hasActivePhoto: boolean;
+  onSelectAspect: (aspectId: AspectPresetId) => void;
+  onSwapAspect: () => void;
+  onStraightenChange: (deg: number) => void;
+  onStraightenStart: () => void;
+  onStraightenEnd: () => void;
+  onRotate90: (delta: 90 | -90) => void;
+  onFlip: (axis: 'h' | 'v') => void;
+  onResetCrop: () => void;
+  // Export
+  frameStyle: FrameStyle;
+  onSelectFrameStyle: (style: FrameStyle) => void;
+  showExif: boolean;
+  onToggleShowExif: () => void;
+  dateStamp: boolean;
+  onToggleDateStamp: () => void;
+  exportFormat: ExportFormat;
+  onSelectExportFormat: (fmt: ExportFormat) => void;
+  isBatchMode: boolean;
+  selectedCount: number;
+  busyText: string;
+  onExportPrimary: () => void;
+  onExportCube: () => void;
+};
+
+export default function MobileDialDock({
+  mobileTab,
+  onSelectMobileTab,
+  category,
+  onSelectCategory,
+  visiblePresets,
+  selectedPreset,
+  favoriteIds,
+  customPresetsCount,
+  onSelectPreset,
+  onToggleFavorite,
+  onOpenLutGrid,
+  onOpenCubeImport,
+  mobileThumbCanvasMapRef,
+  adjustments,
+  onSliderChange,
+  onDialDragStart,
+  onDialCommit,
+  onUpdateAdjustments,
+  showRelightGuide,
+  onToggleRelightGuide,
+  onSelectLightLeak,
+  onRandomLightLeak,
+  activeCrop,
+  hasActivePhoto,
+  onSelectAspect,
+  onSwapAspect,
+  onStraightenChange,
+  onStraightenStart,
+  onStraightenEnd,
+  onRotate90,
+  onFlip,
+  onResetCrop,
+  frameStyle,
+  onSelectFrameStyle,
+  showExif,
+  onToggleShowExif,
+  dateStamp,
+  onToggleDateStamp,
+  exportFormat,
+  onSelectExportFormat,
+  isBatchMode,
+  selectedCount,
+  busyText,
+  onExportPrimary,
+  onExportCube,
+}: MobileDialDockProps) {
+  const [activeLightTool, setActiveLightTool] = useState<LightToolId>('exposure');
+  const [activeRelightSub, setActiveRelightSub] = useState<RelightSubKey>('relightSubject');
+  const [activeHslBand, setActiveHslBand] = useState<HslBandId>('blue');
+  const [activeHslChannel, setActiveHslChannel] = useState<'hue' | 'sat'>('hue');
+  const [activeFilmTool, setActiveFilmTool] = useState<FilmToolId>('grain');
+
+  const selectedLightSpec = LIGHT_TOOLS.find((t) => t.id === activeLightTool) ?? LIGHT_TOOLS[1];
+  const selectedRelightSpec = RELIGHT_SUBS.find((s) => s.key === activeRelightSub) ?? RELIGHT_SUBS[0];
+  const selectedHslBand = HSL_BANDS.find((b) => b.id === activeHslBand) ?? HSL_BANDS[0];
+  const selectedHslKey = activeHslChannel === 'hue' ? selectedHslBand.hueKey : selectedHslBand.satKey;
+  const selectedFilmSpec = FILM_TOOLS.find((t) => t.id === activeFilmTool) ?? FILM_TOOLS[0];
+
+  const getFilmDefault = (id: FilmToolId): number => {
+    if (id === 'grain') return selectedPreset.defaultGrain ?? selectedPreset.recipe?.defaultGrain ?? 0;
+    if (id === 'grainSize') return 35;
+    if (id === 'halation') return selectedPreset.defaultHalation ?? selectedPreset.recipe?.defaultHalation ?? 0;
+    if (id === 'vignette') return selectedPreset.defaultVignette ?? selectedPreset.recipe?.defaultVignette ?? 0;
+    return 0;
+  };
+
+  const navItems: { id: MobileTabId; label: string }[] = [
+    { id: 'lut', label: '濾鏡' },
+    { id: 'light', label: '光影' },
+    { id: 'film', label: '質感' },
+    { id: 'crop', label: '裁切' },
+    { id: 'export', label: '匯出' },
+  ];
+
+  return (
+    <div className="mobile-darkroom-dock">
+      {/* ==================== Active Tool Tray ==================== */}
+      <div className="mobile-tool-tray" role="tabpanel" aria-label="手機修圖工具面板">
+        {mobileTab === 'lut' && (
+          <div className="mobile-lut-panel">
+            {/* Layer 1: Category Pills + Grid Overview */}
+            <div className="mobile-lut-cat-row">
+              <div className="mobile-lut-cat-scroll" role="tablist" aria-label="濾鏡分類">
+                {CATEGORY_LIST.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={category === cat.id}
+                    className={`mobile-cat-pill ${category === cat.id ? 'active' : ''}`}
+                    onClick={() => onSelectCategory(cat.id)}
+                  >
+                    {cat.label}
+                    {cat.id === 'favorites' && favoriteIds.length > 0 ? ` (${favoriteIds.length})` : ''}
+                    {cat.id === 'custom' && customPresetsCount > 0 ? ` (${customPresetsCount})` : ''}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="mobile-grid-btn"
+                onClick={onOpenLutGrid}
+                disabled={visiblePresets.length === 0}
+                aria-label="展開濾鏡總覽"
+              >
+                ⊞ 總覽
+              </button>
+            </div>
+
+            {/* Layer 2: Horizontal Live Preview LUT Cards */}
+            <div className="mobile-lut-strip">
+              {visiblePresets.length === 0 ? (
+                <div className="mobile-lut-empty">
+                  {category === 'favorites' ? (
+                    <>
+                      <span>點擊濾鏡右上角 ☆ 加入收藏</span>
+                      <button type="button" className="mobile-chip-btn" onClick={() => onSelectCategory('featured')}>
+                        前往精選
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span>尚未匯入自訂 .cube</span>
+                      <button type="button" className="mobile-chip-btn" onClick={onOpenCubeImport}>
+                        ＋ 匯入 .cube
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                visiblePresets.map((preset) => {
+                  const isFav = favoriteIds.includes(preset.id);
+                  return (
+                    <div key={preset.id} className="mobile-lut-card-wrap">
+                      <button
+                        type="button"
+                        className={`mobile-lut-fav ${isFav ? 'favorited' : ''}`}
+                        aria-label={isFav ? `取消收藏 ${preset.name}` : `收藏 ${preset.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleFavorite(preset.id);
+                        }}
+                      >
+                        {isFav ? '★' : '☆'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`mobile-lut-card ${selectedPreset.id === preset.id ? 'active' : ''}`}
+                        onClick={() => onSelectPreset(preset)}
+                      >
+                        <div className="mobile-lut-thumb">
+                          <canvas
+                            ref={(el) => {
+                              if (el) mobileThumbCanvasMapRef.current.set(preset.id, el);
+                              else mobileThumbCanvasMapRef.current.delete(preset.id);
+                            }}
+                          />
+                        </div>
+                        <span className="mobile-lut-name">{preset.name}</span>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Layer 3: LUT Intensity Camera Dial */}
+            <CameraDial
+              label="濾鏡強度"
+              value={adjustments.lutIntensity}
+              min={0}
+              max={100}
+              defaultValue={selectedPreset.defaultIntensity}
+              unit="%"
+              disabled={!hasActivePhoto}
+              onChange={(v) => onSliderChange('lutIntensity', v)}
+              onDragStart={onDialDragStart}
+              onCommit={onDialCommit}
+            />
+          </div>
+        )}
+
+        {mobileTab === 'light' && (
+          <div className="mobile-dial-panel">
+            {/* Circular Parameter Picker */}
+            <div className="mobile-circle-strip" role="tablist" aria-label="光影調整項目">
+              {LIGHT_TOOLS.map((tool) => {
+                const isModified =
+                  tool.id === 'relight'
+                    ? adjustments.relightEnabled
+                    : tool.id === 'hsl'
+                      ? HSL_BANDS.some((b) => adjustments[b.hueKey] !== 0 || adjustments[b.satKey] !== 0)
+                      : tool.key
+                        ? adjustments[tool.key] !== tool.defaultVal
+                        : false;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeLightTool === tool.id}
+                    className={`mobile-circle-btn ${activeLightTool === tool.id ? 'active' : ''}`}
+                    onClick={() => setActiveLightTool(tool.id)}
+                  >
+                    <span className="mobile-circle-icon">
+                      <ToolIcon id={tool.id} />
+                      {isModified && <i className="mobile-circle-dot" aria-label="已調整" />}
+                    </span>
+                    <span className="mobile-circle-label">{tool.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Relight / HSL / Standard Light Dial */}
+            {activeLightTool === 'relight' ? (
+              <>
+                <div className="mobile-subbar">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={adjustments.relightEnabled}
+                    className={`mobile-chip-btn ${adjustments.relightEnabled ? 'active' : ''}`}
+                    onClick={() => {
+                      onUpdateAdjustments((prev) => ({ ...prev, relightEnabled: !prev.relightEnabled }));
+                      onDialCommit();
+                    }}
+                  >
+                    {adjustments.relightEnabled ? '● 補光開' : '○ 補光關'}
+                  </button>
+                  <div className="mobile-subbar-scroll">
+                    {RELIGHT_SUBS.map((sub) => (
+                      <button
+                        key={sub.key}
+                        type="button"
+                        className={`mobile-chip-btn ${activeRelightSub === sub.key ? 'active' : ''}`}
+                        disabled={!adjustments.relightEnabled}
+                        onClick={() => setActiveRelightSub(sub.key)}
+                      >
+                        {sub.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${showRelightGuide ? 'active' : ''}`}
+                    disabled={!adjustments.relightEnabled}
+                    onClick={onToggleRelightGuide}
+                    title="顯示／隱藏畫布光圈輔助線"
+                    aria-label="顯示或隱藏畫布光圈輔助線"
+                  >
+                    ◎
+                  </button>
+                </div>
+
+                <CameraDial
+                  label={`局部補光 · ${selectedRelightSpec.label}`}
+                  value={adjustments[selectedRelightSpec.key]}
+                  min={selectedRelightSpec.min}
+                  max={selectedRelightSpec.max}
+                  defaultValue={selectedRelightSpec.defaultVal}
+                  signed={selectedRelightSpec.signed}
+                  unit={selectedRelightSpec.unit}
+                  disabled={!hasActivePhoto || !adjustments.relightEnabled}
+                  onChange={(v) => onSliderChange(selectedRelightSpec.key, v)}
+                  onDragStart={onDialDragStart}
+                  onCommit={onDialCommit}
+                />
+              </>
+            ) : activeLightTool === 'hsl' ? (
+              <>
+                <div className="mobile-subbar">
+                  <div className="mobile-subbar-scroll" role="group" aria-label="分色色域">
+                    {HSL_BANDS.map((band) => {
+                      const bandMod = adjustments[band.hueKey] !== 0 || adjustments[band.satKey] !== 0;
+                      return (
+                        <button
+                          key={band.id}
+                          type="button"
+                          className={`mobile-leak-pill ${activeHslBand === band.id ? 'active' : ''}`}
+                          onClick={() => setActiveHslBand(band.id)}
+                        >
+                          <span className="mobile-leak-dot" style={{ background: band.color }} aria-hidden="true" />
+                          <span>
+                            {band.label}
+                            {bandMod ? ' •' : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${activeHslChannel === 'hue' ? 'active' : ''}`}
+                    onClick={() => setActiveHslChannel('hue')}
+                  >
+                    色相
+                  </button>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${activeHslChannel === 'sat' ? 'active' : ''}`}
+                    onClick={() => setActiveHslChannel('sat')}
+                  >
+                    飽和
+                  </button>
+                </div>
+
+                <CameraDial
+                  label={`分色 ${selectedHslBand.label} · ${activeHslChannel === 'hue' ? '色相 Hue' : '飽和度 Sat'}`}
+                  value={adjustments[selectedHslKey]}
+                  min={-100}
+                  max={100}
+                  defaultValue={0}
+                  signed
+                  disabled={!hasActivePhoto}
+                  onChange={(v) => onSliderChange(selectedHslKey, v)}
+                  onDragStart={onDialDragStart}
+                  onCommit={onDialCommit}
+                />
+              </>
+            ) : (
+              selectedLightSpec.key && (
+                <CameraDial
+                  label={selectedLightSpec.label}
+                  value={adjustments[selectedLightSpec.key]}
+                  min={selectedLightSpec.min}
+                  max={selectedLightSpec.max}
+                  defaultValue={selectedLightSpec.defaultVal}
+                  signed={selectedLightSpec.signed}
+                  unit={selectedLightSpec.unit}
+                  disabled={!hasActivePhoto}
+                  onChange={(v) => onSliderChange(selectedLightSpec.key!, v)}
+                  onDragStart={onDialDragStart}
+                  onCommit={onDialCommit}
+                />
+              )
+            )}
+          </div>
+        )}
+
+        {mobileTab === 'film' && (
+          <div className="mobile-dial-panel">
+            <div className="mobile-circle-strip centered" role="tablist" aria-label="底片質感項目">
+              {FILM_TOOLS.map((tool) => {
+                const isModified =
+                  tool.id === 'lightLeak'
+                    ? adjustments.lightLeakStyle !== 'none' && adjustments.lightLeakIntensity > 0
+                    : tool.id === 'grainSize'
+                      ? adjustments.grainSize !== 35
+                      : tool.key
+                        ? adjustments[tool.key] > 0
+                        : false;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeFilmTool === tool.id}
+                    className={`mobile-circle-btn ${activeFilmTool === tool.id ? 'active' : ''}`}
+                    onClick={() => setActiveFilmTool(tool.id)}
+                  >
+                    <span className="mobile-circle-icon">
+                      <ToolIcon id={tool.id} />
+                      {isModified && <i className="mobile-circle-dot" aria-label="已調整" />}
+                    </span>
+                    <span className="mobile-circle-label">{tool.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeFilmTool === 'lightLeak' && (
+              <div className="mobile-subbar">
+                <div className="mobile-subbar-scroll">
+                  {LIGHT_LEAK_STYLES.map((style) => (
+                    <button
+                      key={style.id}
+                      type="button"
+                      className={`mobile-leak-pill ${adjustments.lightLeakStyle === style.id ? 'active' : ''}`}
+                      onClick={() => {
+                        onSelectLightLeak(style.id);
+                        onDialCommit();
+                      }}
+                    >
+                      <span
+                        className="mobile-leak-dot"
+                        style={{ background: style.previewGradient }}
+                        aria-hidden="true"
+                      />
+                      <span>{style.label}</span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className={`mobile-chip-btn ${adjustments.lightLeakFlipH ? 'active' : ''}`}
+                  disabled={adjustments.lightLeakStyle === 'none'}
+                  onClick={() => {
+                    onUpdateAdjustments((prev) => ({ ...prev, lightLeakFlipH: !prev.lightLeakFlipH }));
+                    onDialCommit();
+                  }}
+                  aria-label="左右翻轉漏光"
+                  title="左右翻轉"
+                >
+                  ⇆
+                </button>
+                <button
+                  type="button"
+                  className={`mobile-chip-btn ${adjustments.lightLeakFlipV ? 'active' : ''}`}
+                  disabled={adjustments.lightLeakStyle === 'none'}
+                  onClick={() => {
+                    onUpdateAdjustments((prev) => ({ ...prev, lightLeakFlipV: !prev.lightLeakFlipV }));
+                    onDialCommit();
+                  }}
+                  aria-label="上下翻轉漏光"
+                  title="上下翻轉"
+                >
+                  ⇅
+                </button>
+                <button
+                  type="button"
+                  className="mobile-chip-btn"
+                  onClick={() => {
+                    onRandomLightLeak();
+                    onDialCommit();
+                  }}
+                  aria-label="隨機漏光"
+                  title="隨機漏光"
+                >
+                  🎲
+                </button>
+              </div>
+            )}
+
+            {selectedFilmSpec.key && (
+              <CameraDial
+                label={activeFilmTool === 'lightLeak' ? '漏光強度' : selectedFilmSpec.label}
+                value={adjustments[selectedFilmSpec.key] ?? getFilmDefault(activeFilmTool)}
+                min={selectedFilmSpec.min}
+                max={selectedFilmSpec.max}
+                defaultValue={getFilmDefault(activeFilmTool)}
+                unit={selectedFilmSpec.unit}
+                disabled={
+                  !hasActivePhoto || (activeFilmTool === 'lightLeak' && adjustments.lightLeakStyle === 'none')
+                }
+                onChange={(v) => onSliderChange(selectedFilmSpec.key!, v)}
+                onDragStart={onDialDragStart}
+                onCommit={onDialCommit}
+              />
+            )}
+          </div>
+        )}
+
+        {mobileTab === 'crop' && (
+          <div className="mobile-crop-panel">
+            {/* Aspect Ratio Pills */}
+            <div className="mobile-subbar">
+              <div className="mobile-subbar-scroll" role="group" aria-label="裁切比例">
+                {ASPECT_PRESETS.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    className={`mobile-chip-btn ${activeCrop.aspectId === a.id ? 'active' : ''}`}
+                    onClick={() => onSelectAspect(a.id)}
+                    disabled={!hasActivePhoto}
+                  >
+                    {a.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="mobile-chip-btn"
+                onClick={onSwapAspect}
+                disabled={!hasActivePhoto}
+                title="橫直互換"
+              >
+                ⇄ 互換
+              </button>
+            </div>
+
+            {/* Rotate / Flip / Reset Row */}
+            <div className="mobile-crop-actions">
+              <button
+                type="button"
+                className="mobile-chip-btn"
+                onClick={() => onRotate90(-90)}
+                disabled={!hasActivePhoto}
+              >
+                ↺ 左轉
+              </button>
+              <button
+                type="button"
+                className="mobile-chip-btn"
+                onClick={() => onRotate90(90)}
+                disabled={!hasActivePhoto}
+              >
+                ↻ 右轉
+              </button>
+              <button
+                type="button"
+                className={`mobile-chip-btn ${activeCrop.flipH ? 'active' : ''}`}
+                onClick={() => onFlip('h')}
+                disabled={!hasActivePhoto}
+              >
+                ⇆ 水平
+              </button>
+              <button
+                type="button"
+                className={`mobile-chip-btn ${activeCrop.flipV ? 'active' : ''}`}
+                onClick={() => onFlip('v')}
+                disabled={!hasActivePhoto}
+              >
+                ⇅ 垂直
+              </button>
+              <button
+                type="button"
+                className="mobile-chip-btn"
+                onClick={onResetCrop}
+                disabled={!hasActivePhoto || isCropDefault(activeCrop)}
+              >
+                重設
+              </button>
+            </div>
+
+            {/* Straighten Precision Dial */}
+            <CameraDial
+              label="水平拉直"
+              value={activeCrop.straighten}
+              min={-45}
+              max={45}
+              step={0.1}
+              defaultValue={0}
+              unit="°"
+              signed
+              disabled={!hasActivePhoto}
+              onChange={onStraightenChange}
+              onDragStart={onStraightenStart}
+              onCommit={onStraightenEnd}
+            />
+          </div>
+        )}
+
+        {mobileTab === 'export' && (
+          <div className="mobile-export-panel">
+            {/* Row 1: Frame Styles */}
+            <div className="mobile-export-row">
+              <span className="mobile-export-label">相框</span>
+              <div className="mobile-export-pills">
+                {FRAME_SHORT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`mobile-chip-btn ${frameStyle === opt.id ? 'active' : ''}`}
+                    onClick={() => onSelectFrameStyle(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Row 2: Toggles (Date Stamp, EXIF) + Output Format */}
+            <div className="mobile-export-row">
+              <div className="mobile-export-toggles">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={dateStamp}
+                  className={`mobile-chip-btn ${dateStamp ? 'active' : ''}`}
+                  onClick={onToggleDateStamp}
+                >
+                  {dateStamp ? '● 日期印記' : '○ 日期印記'}
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showExif}
+                  className={`mobile-chip-btn ${showExif ? 'active' : ''}`}
+                  onClick={onToggleShowExif}
+                >
+                  {showExif ? '● EXIF' : '○ EXIF'}
+                </button>
+              </div>
+              <div className="mobile-export-formats" role="group" aria-label="輸出格式">
+                {(
+                  [
+                    ['image/jpeg', 'JPG'],
+                    ['image/png', 'PNG'],
+                    ['image/webp', 'WebP'],
+                  ] as const
+                ).map(([mime, label]) => (
+                  <button
+                    key={mime}
+                    type="button"
+                    className={`mobile-chip-btn ${exportFormat === mime ? 'active' : ''}`}
+                    onClick={() => onSelectExportFormat(mime)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Row 3: Primary Export & .cube Export */}
+            <div className="mobile-export-cta-row">
+              <button
+                type="button"
+                className="btn-primary mobile-export-primary"
+                onClick={onExportPrimary}
+                disabled={!hasActivePhoto || !!busyText || (isBatchMode && selectedCount === 0)}
+              >
+                {busyText
+                  ? busyText
+                  : isBatchMode && selectedCount > 1
+                    ? `逐張下載（${selectedCount} 張）↓`
+                    : '下載高畫質成品 ↓'}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary mobile-export-cube"
+                onClick={onExportCube}
+                disabled={!hasActivePhoto}
+              >
+                匯出 .cube
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ==================== Fixed Bottom 5-Tab Navigation Bar ==================== */}
+      <nav className="mobile-bottom-nav" role="tablist" aria-label="手機版主功能切換列">
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === item.id}
+            className={`mobile-nav-btn ${mobileTab === item.id ? 'active' : ''}`}
+            onClick={() => onSelectMobileTab(item.id)}
+          >
+            <span className="mobile-nav-icon" aria-hidden="true">
+              <NavIcon id={item.id} />
+            </span>
+            <span className="mobile-nav-label">{item.label}</span>
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}
