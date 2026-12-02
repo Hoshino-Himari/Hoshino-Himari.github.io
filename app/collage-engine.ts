@@ -129,7 +129,54 @@ export type GridLayoutSpec = {
   cells: GridCellSpec[];
 };
 
+export function buildAutoGridCells(count: number, isLandscape = false): GridCellSpec[] {
+  const n = Math.max(1, Math.floor(count));
+  if (n === 1) return [{ x: 0, y: 0, w: 1, h: 1 }];
+  const base = Math.ceil(Math.sqrt(n));
+  const rows = isLandscape ? Math.ceil(n / base) : base;
+  const basePerRow = Math.floor(n / rows);
+  const extra = n % rows;
+
+  const rowCounts: number[] = Array.from({ length: rows }, () => basePerRow);
+  // Distribute remainder rows starting from the middle for a balanced look
+  const mid = Math.floor(rows / 2);
+  for (let i = 0; i < extra; i++) {
+    const offset = i % 2 === 0 ? Math.floor(i / 2) : -Math.ceil(i / 2);
+    const idx = Math.max(0, Math.min(rows - 1, mid + offset));
+    rowCounts[idx] += 1;
+  }
+
+  const cells: GridCellSpec[] = [];
+  const rowH = 1 / rows;
+  rowCounts.forEach((cols, r) => {
+    const colW = 1 / cols;
+    for (let c = 0; c < cols; c++) {
+      cells.push({ x: c * colW, y: r * rowH, w: colW, h: rowH });
+    }
+  });
+  return cells;
+}
+
+function makeUniformGrid(cols: number, rows: number): GridCellSpec[] {
+  const cells: GridCellSpec[] = [];
+  const w = 1 / cols;
+  const h = 1 / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      cells.push({ x: c * w, y: r * h, w, h });
+    }
+  }
+  return cells;
+}
+
 export const GRID_LAYOUTS: GridLayoutSpec[] = [
+  {
+    id: 'auto-grid',
+    label: '自動依張數',
+    slotCount: 0,
+    cells: makeUniformGrid(3, 3),
+  },
+  // 2 張
   {
     id: 'split-h',
     label: '左右雙格',
@@ -149,18 +196,27 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
     ],
   },
   {
-    id: 'filmstrip-3',
-    label: '三格底片長條',
-    slotCount: 3,
+    id: 'asym-2-h',
+    label: '左大右小',
+    slotCount: 2,
     cells: [
-      { x: 0, y: 0, w: 1, h: 1 / 3 },
-      { x: 0, y: 1 / 3, w: 1, h: 1 / 3 },
-      { x: 0, y: 2 / 3, w: 1, h: 1 / 3 },
+      { x: 0, y: 0, w: 0.65, h: 1 },
+      { x: 0.65, y: 0, w: 0.35, h: 1 },
     ],
   },
   {
+    id: 'asym-2-v',
+    label: '上大下小',
+    slotCount: 2,
+    cells: [
+      { x: 0, y: 0, w: 1, h: 0.65 },
+      { x: 0, y: 0.65, w: 1, h: 0.35 },
+    ],
+  },
+  // 3 張
+  {
     id: 'hero-2',
-    label: '一大兩小',
+    label: '上大下二',
     slotCount: 3,
     cells: [
       { x: 0, y: 0, w: 1, h: 0.58 },
@@ -169,19 +225,37 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
     ],
   },
   {
-    id: 'grid-2x2',
-    label: '2×2 四格',
-    slotCount: 4,
+    id: 'left-hero-2',
+    label: '左大右二',
+    slotCount: 3,
     cells: [
-      { x: 0, y: 0, w: 0.5, h: 0.5 },
-      { x: 0.5, y: 0, w: 0.5, h: 0.5 },
-      { x: 0, y: 0.5, w: 0.5, h: 0.5 },
-      { x: 0.5, y: 0.5, w: 0.5, h: 0.5 },
+      { x: 0, y: 0, w: 0.58, h: 1 },
+      { x: 0.58, y: 0, w: 0.42, h: 0.5 },
+      { x: 0.58, y: 0.5, w: 0.42, h: 0.5 },
     ],
   },
   {
+    id: 'cols-3',
+    label: '三欄並列',
+    slotCount: 3,
+    cells: makeUniformGrid(3, 1),
+  },
+  {
+    id: 'filmstrip-3',
+    label: '三格長條',
+    slotCount: 3,
+    cells: makeUniformGrid(1, 3),
+  },
+  // 4 張
+  {
+    id: 'grid-2x2',
+    label: '2×2 四格',
+    slotCount: 4,
+    cells: makeUniformGrid(2, 2),
+  },
+  {
     id: 'hero-3',
-    label: '一大三小',
+    label: '上大下三',
     slotCount: 4,
     cells: [
       { x: 0, y: 0, w: 1, h: 0.62 },
@@ -191,17 +265,159 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
     ],
   },
   {
+    id: 'left-hero-3',
+    label: '左大右三',
+    slotCount: 4,
+    cells: [
+      { x: 0, y: 0, w: 0.62, h: 1 },
+      { x: 0.62, y: 0, w: 0.38, h: 1 / 3 },
+      { x: 0.62, y: 1 / 3, w: 0.38, h: 1 / 3 },
+      { x: 0.62, y: 2 / 3, w: 0.38, h: 1 / 3 },
+    ],
+  },
+  {
+    id: 'mosaic-4',
+    label: '雜誌錯落四格',
+    slotCount: 4,
+    cells: [
+      { x: 0, y: 0, w: 0.62, h: 0.5 },
+      { x: 0.62, y: 0, w: 0.38, h: 0.5 },
+      { x: 0, y: 0.5, w: 0.38, h: 0.5 },
+      { x: 0.38, y: 0.5, w: 0.62, h: 0.5 },
+    ],
+  },
+  {
+    id: 'strip-4-v',
+    label: '四格長條',
+    slotCount: 4,
+    cells: makeUniformGrid(1, 4),
+  },
+  // 5 張
+  {
+    id: 'editorial-5',
+    label: '上二下三',
+    slotCount: 5,
+    cells: [
+      { x: 0, y: 0, w: 0.5, h: 0.54 },
+      { x: 0.5, y: 0, w: 0.5, h: 0.54 },
+      { x: 0, y: 0.54, w: 1 / 3, h: 0.46 },
+      { x: 1 / 3, y: 0.54, w: 1 / 3, h: 0.46 },
+      { x: 2 / 3, y: 0.54, w: 1 / 3, h: 0.46 },
+    ],
+  },
+  {
+    id: 'hero-5-top',
+    label: '一大四小',
+    slotCount: 5,
+    cells: [
+      { x: 0, y: 0, w: 1, h: 0.52 },
+      { x: 0, y: 0.52, w: 0.5, h: 0.24 },
+      { x: 0.5, y: 0.52, w: 0.5, h: 0.24 },
+      { x: 0, y: 0.76, w: 0.5, h: 0.24 },
+      { x: 0.5, y: 0.76, w: 0.5, h: 0.24 },
+    ],
+  },
+  {
+    id: 'left-hero-4',
+    label: '左大右四',
+    slotCount: 5,
+    cells: [
+      { x: 0, y: 0, w: 0.52, h: 1 },
+      { x: 0.52, y: 0, w: 0.24, h: 0.5 },
+      { x: 0.76, y: 0, w: 0.24, h: 0.5 },
+      { x: 0.52, y: 0.5, w: 0.24, h: 0.5 },
+      { x: 0.76, y: 0.5, w: 0.24, h: 0.5 },
+    ],
+  },
+  // 6 張
+  {
     id: 'contact-2x3',
-    label: '2×3 六格印樣',
+    label: '2×3 六格',
     slotCount: 6,
+    cells: makeUniformGrid(2, 3),
+  },
+  {
+    id: 'contact-3x2',
+    label: '3×2 橫向六格',
+    slotCount: 6,
+    cells: makeUniformGrid(3, 2),
+  },
+  {
+    id: 'editorial-6',
+    label: '雜誌主圖六格',
+    slotCount: 6,
+    cells: [
+      { x: 0, y: 0, w: 2 / 3, h: 2 / 3 },
+      { x: 2 / 3, y: 0, w: 1 / 3, h: 1 / 3 },
+      { x: 2 / 3, y: 1 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 0, y: 2 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 1 / 3, y: 2 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 2 / 3, y: 2 / 3, w: 1 / 3, h: 1 / 3 },
+    ],
+  },
+  // 7 張
+  {
+    id: 'grid-7',
+    label: '2-3-2 七格',
+    slotCount: 7,
     cells: [
       { x: 0, y: 0, w: 0.5, h: 1 / 3 },
       { x: 0.5, y: 0, w: 0.5, h: 1 / 3 },
-      { x: 0, y: 1 / 3, w: 0.5, h: 1 / 3 },
-      { x: 0.5, y: 1 / 3, w: 0.5, h: 1 / 3 },
+      { x: 0, y: 1 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 1 / 3, y: 1 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 2 / 3, y: 1 / 3, w: 1 / 3, h: 1 / 3 },
       { x: 0, y: 2 / 3, w: 0.5, h: 1 / 3 },
       { x: 0.5, y: 2 / 3, w: 0.5, h: 1 / 3 },
     ],
+  },
+  // 8 張
+  {
+    id: 'grid-2x4',
+    label: '2×4 八格',
+    slotCount: 8,
+    cells: makeUniformGrid(2, 4),
+  },
+  {
+    id: 'grid-4x2',
+    label: '4×2 橫向八格',
+    slotCount: 8,
+    cells: makeUniformGrid(4, 2),
+  },
+  // 9 張
+  {
+    id: 'grid-3x3',
+    label: '3×3 九宮格',
+    slotCount: 9,
+    cells: makeUniformGrid(3, 3),
+  },
+  {
+    id: 'hero-9',
+    label: '一大八小九格',
+    slotCount: 9,
+    cells: [
+      { x: 0, y: 0, w: 1, h: 0.46 },
+      { x: 0, y: 0.46, w: 0.25, h: 0.27 },
+      { x: 0.25, y: 0.46, w: 0.25, h: 0.27 },
+      { x: 0.5, y: 0.46, w: 0.25, h: 0.27 },
+      { x: 0.75, y: 0.46, w: 0.25, h: 0.27 },
+      { x: 0, y: 0.73, w: 0.25, h: 0.27 },
+      { x: 0.25, y: 0.73, w: 0.25, h: 0.27 },
+      { x: 0.5, y: 0.73, w: 0.25, h: 0.27 },
+      { x: 0.75, y: 0.73, w: 0.25, h: 0.27 },
+    ],
+  },
+  // 12 張
+  {
+    id: 'grid-3x4',
+    label: '3×4 十二格',
+    slotCount: 12,
+    cells: makeUniformGrid(3, 4),
+  },
+  {
+    id: 'grid-4x3',
+    label: '4×3 橫向十二格',
+    slotCount: 12,
+    cells: makeUniformGrid(4, 3),
   },
 ];
 
@@ -209,7 +425,13 @@ export function pickDefaultGridLayout(count: number): string {
   if (count <= 2) return 'split-h';
   if (count === 3) return 'hero-2';
   if (count === 4) return 'grid-2x2';
-  return 'contact-2x3';
+  if (count === 5) return 'editorial-5';
+  if (count === 6) return 'contact-2x3';
+  if (count === 7) return 'grid-7';
+  if (count === 8) return 'grid-2x4';
+  if (count === 9) return 'grid-3x3';
+  if (count === 12) return 'grid-3x4';
+  return 'auto-grid';
 }
 
 export function getCollageDimensions(aspect: CollageAspect, longEdge: number): { width: number; height: number } {
@@ -402,15 +624,20 @@ export function computeGridCellRects(
   width: number,
   height: number,
   config: CollageConfig,
+  itemCount = 1,
 ): { x: number; y: number; w: number; h: number }[] {
   const layout = GRID_LAYOUTS.find((l) => l.id === config.gridLayoutId) ?? GRID_LAYOUTS[0];
+  const cells =
+    layout.id === 'auto-grid'
+      ? buildAutoGridCells(Math.max(1, itemCount), width > height)
+      : layout.cells;
   const scale = Math.min(width, height) / 1000;
   const pad = config.padding * scale;
   const gap = config.gap * scale;
   const innerW = Math.max(1, width - pad * 2);
   const innerH = Math.max(1, height - pad * 2);
 
-  return layout.cells.map((c) => {
+  return cells.map((c) => {
     const rawX = pad + c.x * innerW;
     const rawY = pad + c.y * innerH;
     const rawW = c.w * innerW;
@@ -468,7 +695,7 @@ export function renderCollageCanvas(
   const scale = shortEdge / 1000;
 
   if (config.mode === 'grid') {
-    const rects = computeGridCellRects(width, height, config);
+    const rects = computeGridCellRects(width, height, config, items.length);
     const rad = config.radius * scale;
 
     rects.forEach((rect, idx) => {
@@ -628,10 +855,11 @@ export function hitTestGridCell(
   width: number,
   height: number,
   config: CollageConfig,
+  itemCount = 1,
 ): number {
   const px = normX * width;
   const py = normY * height;
-  const rects = computeGridCellRects(width, height, config);
+  const rects = computeGridCellRects(width, height, config, itemCount);
   for (let i = 0; i < rects.length; i++) {
     const r = rects[i];
     if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {

@@ -11,7 +11,7 @@ export type AspectPresetId =
   | '3:4'
   | '3:2'
   | '16:9'
-  | '9:16';
+  | '21:9';
 
 export type CropRect = {
   /** Normalized [0..1] left offset in oriented image space */
@@ -45,7 +45,7 @@ export const ASPECT_PRESETS: { id: AspectPresetId; label: string; ratio: number 
   { id: '3:4', label: '3:4', ratio: 3 / 4 },
   { id: '3:2', label: '3:2', ratio: 3 / 2 },
   { id: '16:9', label: '16:9', ratio: 16 / 9 },
-  { id: '9:16', label: '9:16', ratio: 9 / 16 },
+  { id: '21:9', label: '21:9', ratio: 21 / 9 },
 ];
 
 export const DEFAULT_CROP_STATE: CropState = {
