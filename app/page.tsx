@@ -2096,7 +2096,8 @@ export default function Home() {
               className={`mode-switch-btn ${studioMode === 'darkroom' ? 'active' : ''}`}
               onClick={() => setStudioMode('darkroom')}
             >
-              暗房修圖
+              <span className="mode-label-full">暗房修圖</span>
+              <span className="mode-label-short">修圖</span>
             </button>
             <button
               type="button"
@@ -2111,7 +2112,8 @@ export default function Home() {
                 }
               }}
             >
-              照片拼貼
+              <span className="mode-label-full">照片拼貼</span>
+              <span className="mode-label-short">拼貼</span>
             </button>
           </div>
         </div>
