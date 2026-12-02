@@ -1592,7 +1592,7 @@ export default function Home() {
         };
       }),
     );
-    showToast(`已將這張的調色套用到已勾選的 ${targets.length} 張照片（保留各自裁切與補光位置）`, 4000);
+    showToast(`已套用調色到 ${targets.length} 張照片`, 2800);
   };
 
   // Non-destructive crop & geometry handlers (stored independently per photo)
