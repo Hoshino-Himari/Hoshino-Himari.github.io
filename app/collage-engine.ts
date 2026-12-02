@@ -1,5 +1,6 @@
-export type CollageMode = 'grid' | 'shaped';
+export type CollageMode = 'grid' | 'shaped' | 'contact';
 export type ShapedStyle = 'pip' | 'freeform';
+export type ContactSheetGridId = 'auto' | '2x2' | '2x3' | '3x3' | '3x4';
 export type CollageAspect =
   | '1:1'
   | '4:5'
@@ -45,7 +46,20 @@ export type CollageConfig = {
   radius: number;       // 0..60 (relative to 1000px base)
   strokeEnabled: boolean;
   strokeWidth: number;  // 2..24 (relative to 1000px base)
+  // Darkroom 35mm Contact Sheet options
+  contactGrid: ContactSheetGridId;
+  contactFilmStock: string;
+  contactTitle: string;
+  contactStartFrame: number; // 1..99
 };
+
+export const CONTACT_SHEET_GRIDS: { id: ContactSheetGridId; label: string }[] = [
+  { id: 'auto', label: '自動' },
+  { id: '2x2', label: '2×2' },
+  { id: '2x3', label: '2×3' },
+  { id: '3x3', label: '3×3' },
+  { id: '3x4', label: '3×4' },
+];
 
 export const DEFAULT_COLLAGE_CONFIG: CollageConfig = {
   mode: 'grid',
@@ -58,6 +72,10 @@ export const DEFAULT_COLLAGE_CONFIG: CollageConfig = {
   radius: 10,
   strokeEnabled: true,
   strokeWidth: 9,
+  contactGrid: 'auto',
+  contactFilmStock: 'FILTERROOM 400',
+  contactTitle: '',
+  contactStartFrame: 1,
 };
 
 export const COLLAGE_BASE_ASPECTS: {
@@ -428,6 +446,125 @@ export function computeGridCellRects(
   });
 }
 
+type ContactSheetRowMetrics = {
+  stripY: number;
+  stripH: number;
+  topRailH: number;
+  botRailH: number;
+  photoY: number;
+  photoH: number;
+};
+
+type ContactSheetLayout = {
+  cols: number;
+  rows: number;
+  stripX: number;
+  stripW: number;
+  headerH: number;
+  rowMetrics: ContactSheetRowMetrics[];
+  cells: { x: number; y: number; w: number; h: number; row: number; col: number; index: number }[];
+};
+
+export function computeContactSheetLayout(
+  width: number,
+  height: number,
+  itemCount: number,
+  config: CollageConfig,
+): ContactSheetLayout {
+  const isLandscape = width > height * 1.12;
+  let cols = 2;
+  let rows = 2;
+
+  const grid = config.contactGrid ?? 'auto';
+  if (grid === '2x2') {
+    cols = 2;
+    rows = 2;
+  } else if (grid === '2x3') {
+    cols = isLandscape ? 3 : 2;
+    rows = isLandscape ? 2 : 3;
+  } else if (grid === '3x3') {
+    cols = 3;
+    rows = 3;
+  } else if (grid === '3x4') {
+    cols = isLandscape ? 4 : 3;
+    rows = isLandscape ? 3 : 4;
+  } else {
+    // Auto-select clean 2..12 frame grid based on photo count & orientation
+    if (itemCount <= 2) {
+      cols = isLandscape ? 2 : 1;
+      rows = isLandscape ? 1 : 2;
+    } else if (itemCount <= 4) {
+      cols = 2;
+      rows = 2;
+    } else if (itemCount <= 6) {
+      cols = isLandscape ? 3 : 2;
+      rows = isLandscape ? 2 : 3;
+    } else if (itemCount <= 9) {
+      cols = 3;
+      rows = 3;
+    } else {
+      cols = isLandscape ? 4 : 3;
+      rows = isLandscape ? 3 : 4;
+    }
+  }
+
+  const shortEdge = Math.min(width, height);
+  const outerPadX = Math.round(shortEdge * 0.036);
+  const outerPadTop = Math.round(shortEdge * 0.032);
+  const outerPadBot = Math.round(shortEdge * 0.034);
+  const hasTitle = !!(config.contactTitle || '').trim();
+  const headerH = Math.round(shortEdge * (hasTitle ? 0.068 : 0.044));
+  const rowGap = Math.round(shortEdge * 0.022);
+
+  const stripX = outerPadX;
+  const stripW = Math.max(10, width - outerPadX * 2);
+  const availH = Math.max(40, height - outerPadTop - outerPadBot - headerH - rowGap * Math.max(0, rows - 1));
+  const stripH = availH / rows;
+
+  const topRailH = Math.max(14, stripH * 0.145);
+  const botRailH = Math.max(16, stripH * 0.165);
+  const photoH = Math.max(10, stripH - topRailH - botRailH);
+
+  const innerPadX = Math.max(10, stripW * 0.028);
+  const frameGapX = Math.max(8, stripW * 0.022);
+  const photoW = Math.max(10, (stripW - innerPadX * 2 - frameGapX * Math.max(0, cols - 1)) / cols);
+
+  const rowMetrics: ContactSheetRowMetrics[] = [];
+  const cells: ContactSheetLayout['cells'] = [];
+
+  for (let r = 0; r < rows; r += 1) {
+    const stripY = outerPadTop + headerH + r * (stripH + rowGap);
+    const photoY = stripY + topRailH;
+    rowMetrics.push({ stripY, stripH, topRailH, botRailH, photoY, photoH });
+    for (let c = 0; c < cols; c += 1) {
+      const idx = r * cols + c;
+      const x = stripX + innerPadX + c * (photoW + frameGapX);
+      cells.push({ x, y: photoY, w: photoW, h: photoH, row: r, col: c, index: idx });
+    }
+  }
+
+  return { cols, rows, stripX, stripW, headerH, rowMetrics, cells };
+}
+
+export function hitTestContactCell(
+  nx: number,
+  ny: number,
+  width: number,
+  height: number,
+  itemCount: number,
+  config: CollageConfig,
+): number {
+  const px = nx * width;
+  const py = ny * height;
+  const layout = computeContactSheetLayout(width, height, itemCount, config);
+  for (const cell of layout.cells) {
+    if (px >= cell.x && px <= cell.x + cell.w && py >= cell.y && py <= cell.y + cell.h) {
+      return cell.index;
+    }
+  }
+  return -1;
+}
+
 // ---------------------------------------------------------------------------
 // Main Collage Renderer (used for BOTH live preview & 2400px+ high-res export)
 // ---------------------------------------------------------------------------
@@ -456,8 +593,8 @@ export function renderCollageCanvas(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
-  // Background fill
-  ctx.fillStyle = config.bgColor;
+  // Background fill (Contact Sheet always uses authentic deep darkroom acetate black)
+  ctx.fillStyle = config.mode === 'contact' ? '#070709' : config.bgColor;
   ctx.fillRect(0, 0, width, height);
 
   if (items.length === 0) {
@@ -466,6 +603,168 @@ export function renderCollageCanvas(
 
   const shortEdge = Math.min(width, height);
   const scale = shortEdge / 1000;
+
+  // ==================== Mode 3: Darkroom 35mm Contact Sheet ====================
+  if (config.mode === 'contact') {
+    const layout = computeContactSheetLayout(width, height, items.length, config);
+    const filmStock = (config.contactFilmStock || 'FILTERROOM 400').trim().toUpperCase();
+    const sheetTitle = (config.contactTitle || '').trim();
+    const startNum = Math.max(1, Math.min(99, Math.round(config.contactStartFrame ?? 1)));
+
+    // Subtle darkroom paper vignette background
+    const bgGrad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.48,
+      shortEdge * 0.1,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.72,
+    );
+    bgGrad.addColorStop(0, '#0f1014');
+    bgGrad.addColorStop(1, '#060608');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, width, height);
+
+    // Top darkroom contact-sheet header
+    const headY = Math.round(shortEdge * 0.032) + layout.headerH * 0.46;
+    const headFs = Math.max(12, Math.round(shortEdge * 0.02));
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    if (sheetTitle) {
+      ctx.font = `600 ${Math.round(headFs * 1.15)}px ui-monospace, "SF Mono", Menlo, monospace`;
+      ctx.fillStyle = '#e7e4dc';
+      ctx.textAlign = 'left';
+      ctx.fillText(sheetTitle.toUpperCase(), layout.stripX, headY);
+    } else {
+      ctx.font = `600 ${headFs}px ui-monospace, "SF Mono", Menlo, monospace`;
+      ctx.fillStyle = 'rgba(232, 148, 58, 0.88)';
+      ctx.textAlign = 'left';
+      ctx.fillText(`CONTACT SHEET · 35MM · ${filmStock}`, layout.stripX, headY);
+    }
+    ctx.font = `500 ${Math.round(headFs * 0.9)}px ui-monospace, "SF Mono", Menlo, monospace`;
+    ctx.fillStyle = 'rgba(220, 216, 208, 0.52)';
+    ctx.textAlign = 'right';
+    const totalSlots = Math.min(items.length, layout.cells.length);
+    ctx.fillText(
+      sheetTitle ? `${filmStock}  ·  ${totalSlots} FRAMES` : `${layout.cols}×${layout.rows}  ·  ${totalSlots} FRAMES`,
+      layout.stripX + layout.stripW,
+      headY,
+    );
+    ctx.restore();
+
+    // Draw each horizontal 35mm film strip row
+    for (let r = 0; r < layout.rows; r += 1) {
+      const rm = layout.rowMetrics[r];
+      const stripRad = Math.max(3, Math.round(shortEdge * 0.006));
+
+      // Film strip acetate base
+      ctx.save();
+      traceRoundedRect(ctx, layout.stripX, rm.stripY, layout.stripW, rm.stripH, stripRad);
+      ctx.fillStyle = '#0d0e11';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.lineWidth = Math.max(1, 1.2 * scale);
+      ctx.stroke();
+      ctx.restore();
+
+      // Authentic 35mm rounded sprocket holes along top and bottom rails
+      const holeH = Math.max(5, rm.topRailH * 0.44);
+      const holeW = holeH * 0.76;
+      const holeR = Math.max(1.5, holeW * 0.24);
+      const holePitch = holeW * 2.18;
+      const holeCount = Math.max(6, Math.floor((layout.stripW - holeW * 1.4) / holePitch));
+      const totalHolesW = (holeCount - 1) * holePitch + holeW;
+      const startHoleX = layout.stripX + (layout.stripW - totalHolesW) * 0.5;
+      const topHoleY = rm.stripY + (rm.topRailH - holeH) * 0.48;
+      const botHoleY = rm.photoY + rm.photoH + (rm.botRailH - holeH) * 0.54;
+
+      ctx.save();
+      for (let hIdx = 0; hIdx < holeCount; hIdx += 1) {
+        const hx = startHoleX + hIdx * holePitch;
+        // Top sprocket perforation
+        traceRoundedRect(ctx, hx, topHoleY, holeW, holeH, holeR);
+        ctx.fillStyle = '#1b1d23';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+        ctx.lineWidth = Math.max(0.8, 1 * scale);
+        ctx.stroke();
+
+        // Bottom sprocket perforation
+        traceRoundedRect(ctx, hx, botHoleY, holeW, holeH, holeR);
+        ctx.fillStyle = '#1b1d23';
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Amber-orange Kodak/Fuji edge markings printed on the top rail between sprockets
+      const markFs = Math.max(8, Math.round(rm.topRailH * 0.34));
+      ctx.save();
+      ctx.font = `700 ${markFs}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+      ctx.fillStyle = 'rgba(235, 148, 52, 0.86)';
+      ctx.textBaseline = 'middle';
+      const topMarkY = rm.stripY + rm.topRailH * 0.5;
+      const botMarkY = rm.photoY + rm.photoH + rm.botRailH * 0.52;
+
+      // Print film stock code & directional arrows cleanly per frame column
+      for (let c = 0; c < layout.cols; c += 1) {
+        const cellIdx = r * layout.cols + c;
+        const cell = layout.cells[cellIdx];
+        if (!cell) continue;
+        const frameNum = String(startNum + cellIdx).padStart(2, '0');
+
+        // Top rail: film stock brand + arrow
+        ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(235, 148, 52, 0.78)';
+        ctx.fillText(
+          c % 2 === 0 ? `${filmStock}  ▸` : `SAFETY FILM  ${frameNum}`,
+          cell.x + Math.max(4, cell.w * 0.02),
+          topMarkY,
+        );
+
+        // Bottom rail: authentic frame number (01A, 02A...) + arrow
+        ctx.fillStyle = 'rgba(242, 162, 66, 0.94)';
+        ctx.textAlign = 'left';
+        ctx.fillText(`${frameNum}A  ▸`, cell.x + Math.max(4, cell.w * 0.02), botMarkY);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(235, 148, 52, 0.62)';
+        ctx.fillText(`${frameNum}`, cell.x + cell.w - Math.max(4, cell.w * 0.02), botMarkY);
+      }
+      ctx.restore();
+    }
+
+    // Draw photo frames inside each cell
+    layout.cells.forEach((cell) => {
+      const item = items[cell.index % items.length];
+      ctx.save();
+      // Subtle dark emulsion rebate frame
+      ctx.fillStyle = '#050506';
+      ctx.fillRect(cell.x - 1, cell.y - 1, cell.w + 2, cell.h + 2);
+      ctx.beginPath();
+      ctx.rect(cell.x, cell.y, cell.w, cell.h);
+      ctx.clip();
+      drawCoverImage(ctx, item.canvas, cell.x, cell.y, cell.w, cell.h, item.focusX, item.focusY);
+      ctx.restore();
+
+      // Subtle inner edge sheen
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+      ctx.lineWidth = Math.max(1, scale);
+      ctx.strokeRect(cell.x, cell.y, cell.w, cell.h);
+      ctx.restore();
+
+      // Active swap guide highlight
+      if (opts.showGuides && opts.swapSourceIndex === cell.index) {
+        ctx.save();
+        ctx.strokeStyle = '#f5a524';
+        ctx.lineWidth = Math.max(3, 5 * scale);
+        ctx.setLineDash([12 * scale, 8 * scale]);
+        ctx.strokeRect(cell.x + 2, cell.y + 2, cell.w - 4, cell.h - 4);
+        ctx.restore();
+      }
+    });
+    return;
+  }
 
   if (config.mode === 'grid') {
     const rects = computeGridCellRects(width, height, config);

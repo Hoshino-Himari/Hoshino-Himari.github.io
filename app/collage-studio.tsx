@@ -7,9 +7,11 @@ import {
   COLLAGE_BASE_ASPECTS,
   COLLAGE_BG_SWATCHES,
   COLLAGE_SHAPES,
+  CONTACT_SHEET_GRIDS,
   GRID_LAYOUTS,
   getCollageBaseAspect,
   getCollageDimensions,
+  hitTestContactCell,
   hitTestGridCell,
   hitTestShapedLayer,
   randomizeShapedCollage,
@@ -159,7 +161,7 @@ export function CollageStudio({
     if (!canvas) return;
     renderCollageCanvas(canvas, items, config, 1440, {
       selectedId: config.mode === 'shaped' ? activeLayer?.id ?? null : null,
-      swapSourceIndex: config.mode === 'grid' ? swapSourceIndex : null,
+      swapSourceIndex: config.mode !== 'shaped' ? swapSourceIndex : null,
       showGuides: true,
     });
   }, [items, config, activeLayer?.id, swapSourceIndex]);
@@ -184,8 +186,11 @@ export function CollageStudio({
     e.currentTarget.setPointerCapture(e.pointerId);
     const { nx, ny } = getNormPos(e);
 
-    if (config.mode === 'grid') {
-      const cellIdx = hitTestGridCell(nx, ny, canvas.width, canvas.height, config);
+    if (config.mode === 'grid' || config.mode === 'contact') {
+      const cellIdx =
+        config.mode === 'contact'
+          ? hitTestContactCell(nx, ny, canvas.width, canvas.height, items.length, config)
+          : hitTestGridCell(nx, ny, canvas.width, canvas.height, config);
       if (cellIdx < 0) return;
       const itemIdx = cellIdx % items.length;
       const item = items[itemIdx];
@@ -382,7 +387,12 @@ export function CollageStudio({
           {items.length > 0 ? (
             <>
               <div className="stage-badge top-left">
-                {config.mode === 'grid' ? '經典網格拼貼' : '造型畫中畫拼貼'} · {config.aspect}
+                {config.mode === 'grid'
+                  ? '經典網格拼貼'
+                  : config.mode === 'contact'
+                    ? '暗房底片印樣'
+                    : '造型畫中畫拼貼'}{' '}
+                · {config.aspect}
               </div>
               <div className="stage-badge top-right">
                 {exportDims.width} × {exportDims.height}px
@@ -449,7 +459,7 @@ export function CollageStudio({
               <div className="collage-stage-hint">
                 {collageZoom > 1
                   ? '放大檢視中 · 拖曳移動整個畫布 · 點「適配」恢復 100%'
-                  : config.mode === 'grid'
+                  : config.mode === 'grid' || config.mode === 'contact'
                     ? swapSourceIndex !== null
                       ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
                       : '格內拖曳微調焦點 · 點兩格互換位置'
@@ -602,7 +612,19 @@ export function CollageStudio({
               onConfigChange((prev) => ({ ...prev, mode: 'shaped' }));
             }}
           >
-            ✦ 造型畫中畫
+            ✦ 畫中畫
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={config.mode === 'contact'}
+            className={`insp-tab ${config.mode === 'contact' ? 'active' : ''}`}
+            onClick={() => {
+              setSwapSourceIndex(null);
+              onConfigChange((prev) => ({ ...prev, mode: 'contact' }));
+            }}
+          >
+            🎞️ 底片印樣
           </button>
         </div>
 
@@ -673,7 +695,73 @@ export function CollageStudio({
           </div>
 
           {/* Mode-Specific Controls */}
-          {config.mode === 'grid' ? (
+          {config.mode === 'contact' ? (
+            <>
+              <div className="collage-section">
+                <span className="control-label">暗房印樣排數（2～12 張）</span>
+                <div className="collage-pill-row">
+                  {CONTACT_SHEET_GRIDS.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      className={`collage-pill ${(config.contactGrid ?? 'auto') === g.id ? 'active' : ''}`}
+                      onClick={() => {
+                        setSwapSourceIndex(null);
+                        onConfigChange((prev) => ({ ...prev, contactGrid: g.id }));
+                      }}
+                    >
+                      {g.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="collage-section">
+                <span className="control-label">底片邊碼型號（齒孔旁橘字）</span>
+                <input
+                  type="text"
+                  className="text-field"
+                  value={config.contactFilmStock}
+                  onChange={(e) => onConfigChange((prev) => ({ ...prev, contactFilmStock: e.target.value }))}
+                  placeholder="FUJI CLASSIC CHROME"
+                />
+              </div>
+
+              <div className="collage-section">
+                <span className="control-label">頂部暗房抬頭（選填：地點／日期）</span>
+                <input
+                  type="text"
+                  className="text-field"
+                  value={config.contactTitle}
+                  onChange={(e) => onConfigChange((prev) => ({ ...prev, contactTitle: e.target.value }))}
+                  placeholder="例如：KYOTO · 2026.12"
+                />
+              </div>
+
+              <div className="collage-section slider-group">
+                <label
+                  className="slider-row"
+                  onDoubleClick={() => onConfigChange((p) => ({ ...p, contactStartFrame: 1 }))}
+                  title="雙擊恢復 01A"
+                >
+                  <div className="slider-row-head">
+                    <span>起始膠捲編號</span>
+                    <output className="slider-val">
+                      {String(config.contactStartFrame ?? 1).padStart(2, '0')}A
+                    </output>
+                  </div>
+                  <input
+                    type="range"
+                    className="slider-input"
+                    min={1}
+                    max={36}
+                    value={config.contactStartFrame ?? 1}
+                    onChange={(e) => onConfigChange((p) => ({ ...p, contactStartFrame: Number(e.target.value) }))}
+                  />
+                </label>
+              </div>
+            </>
+          ) : config.mode === 'grid' ? (
             <>
               <div className="collage-section">
                 <span className="control-label">經典版型（2～6 張）</span>
@@ -954,7 +1042,7 @@ export function CollageStudio({
                       onConfigChange((prev) => ({ ...prev, mode: 'grid' }));
                     }}
                   >
-                    ⊞ 經典網格
+                    ⊞ 網格
                   </button>
                   <button
                     type="button"
@@ -966,7 +1054,19 @@ export function CollageStudio({
                       onConfigChange((prev) => ({ ...prev, mode: 'shaped' }));
                     }}
                   >
-                    ✦ 造型畫中畫
+                    ✦ 畫中畫
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={config.mode === 'contact'}
+                    className={`mobile-chip-btn ${config.mode === 'contact' ? 'active' : ''}`}
+                    onClick={() => {
+                      setSwapSourceIndex(null);
+                      onConfigChange((prev) => ({ ...prev, mode: 'contact' }));
+                    }}
+                  >
+                    🎞️ 底片印樣
                   </button>
                 </div>
                 {config.mode === 'shaped' && (
@@ -976,7 +1076,7 @@ export function CollageStudio({
                     onClick={handleRandomize}
                     disabled={items.length === 0}
                   >
-                    🎲 隨機造型
+                    🎲 隨機
                   </button>
                 )}
               </div>
@@ -1021,7 +1121,57 @@ export function CollageStudio({
                 </button>
               </div>
 
-              {config.mode === 'grid' ? (
+              {config.mode === 'contact' ? (
+                <>
+                  <div className="mobile-subbar">
+                    <span className="mobile-export-label">排數</span>
+                    <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="底片印樣排數">
+                      {CONTACT_SHEET_GRIDS.map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          className={`mobile-chip-btn ${(config.contactGrid ?? 'auto') === g.id ? 'active' : ''}`}
+                          onClick={() => {
+                            setSwapSourceIndex(null);
+                            onConfigChange((prev) => ({ ...prev, contactGrid: g.id }));
+                          }}
+                        >
+                          {g.label}
+                        </button>
+                      ))}
+                    </MobileHScroll>
+                    <button
+                      type="button"
+                      className="mobile-chip-btn"
+                      onClick={() =>
+                        onConfigChange((prev) => ({
+                          ...prev,
+                          contactStartFrame: ((prev.contactStartFrame ?? 1) % 36) + 1,
+                        }))
+                      }
+                      title="切換起始膠捲編號"
+                    >
+                      #{String(config.contactStartFrame ?? 1).padStart(2, '0')}A
+                    </button>
+                  </div>
+                  <div className="mobile-frame-inputs">
+                    <input
+                      type="text"
+                      className="mobile-frame-input"
+                      placeholder="底片型號（如 FUJI 400）"
+                      value={config.contactFilmStock}
+                      onChange={(e) => onConfigChange((prev) => ({ ...prev, contactFilmStock: e.target.value }))}
+                    />
+                    <input
+                      type="text"
+                      className="mobile-frame-input"
+                      placeholder="抬頭（選填：地點／日期）"
+                      value={config.contactTitle}
+                      onChange={(e) => onConfigChange((prev) => ({ ...prev, contactTitle: e.target.value }))}
+                    />
+                  </div>
+                </>
+              ) : config.mode === 'grid' ? (
                 <MobileHScroll className="mobile-collage-layout-strip" ariaLabel="經典網格版型">
                   {GRID_LAYOUTS.map((layout) => (
                     <button
