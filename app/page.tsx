@@ -2128,10 +2128,6 @@ export default function Home() {
       setCollageConfig((prev) => ({
         ...prev,
         gridLayoutId: pickDefaultGridLayout(nextItems.length),
-        contactFilmStock:
-          !prev.contactFilmStock || prev.contactFilmStock === 'FILTERROOM 400'
-            ? (selectedPreset.nameEn || 'FILTERROOM 400').toUpperCase()
-            : prev.contactFilmStock,
       }));
       setStudioMode('collage');
       showToast(`已帶入 ${nextItems.length} 張暗房修好色的照片至拼貼模式`, 2400);

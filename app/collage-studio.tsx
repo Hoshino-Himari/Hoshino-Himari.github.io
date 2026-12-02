@@ -1,36 +1,29 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import CameraDial from './CameraDial';
 import { MobileHScroll } from './MobileDialDock';
 import {
   COLLAGE_BASE_ASPECTS,
   COLLAGE_BG_SWATCHES,
   COLLAGE_SHAPES,
-  FILM_FRAME_ASPECTS,
   GRID_LAYOUTS,
-  createNewFilmStrip,
-  ensureFilmStrips,
   getCollageBaseAspect,
   getCollageDimensions,
-  hitTestFilmStrip,
   hitTestGridCell,
   hitTestShapedLayer,
-  randomizeFilmStrips,
   randomizeShapedCollage,
   renderCollageCanvas,
   swapCollageAspect,
   type CollageConfig,
   type CollageItem,
   type CollageShapeId,
-  type FilmStripObj,
   type GridLayoutSpec,
 } from './collage-engine';
 import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
 
 type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
 type MobileLayerDialKey = 'size' | 'rotation';
-type MobileStripDialKey = 'rotation' | 'scale';
 type MobileStyleDialKey = 'padding' | 'gap' | 'radius' | 'strokeWidth';
 
 type CollageStudioProps = {
@@ -46,7 +39,6 @@ type CollageStudioProps = {
 type DragState =
   | { kind: 'grid-focus'; itemIndex: number; cellIndex: number; startX: number; startY: number; origFx: number; origFy: number; moved: boolean }
   | { kind: 'shaped-move'; itemId: string; startX: number; startY: number; origX: number; origY: number; moved: boolean }
-  | { kind: 'strip-move'; stripId: string; startX: number; startY: number; origX: number; origY: number; moved: boolean }
   | { kind: 'pip-bg-focus'; startX: number; startY: number; origFx: number; origFy: number; moved: boolean };
 
 function LayoutMiniSvg({ layout }: { layout: GridLayoutSpec }) {
@@ -96,10 +88,7 @@ export function CollageStudio({
     panX0: number;
     panY0: number;
   } | null>(null);
-  const layerDragRef = useRef<{ id: string; startX: number; moved: boolean } | null>(null);
-
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [selectedStripId, setSelectedStripId] = useState<string | null>(null);
   const [swapSourceIndex, setSwapSourceIndex] = useState<number | null>(null);
   const [exportFormat, setExportFormat] = useState<'image/jpeg' | 'image/png'>('image/jpeg');
   const [exporting, setExporting] = useState(false);
@@ -107,10 +96,9 @@ export function CollageStudio({
   const [collagePan, setCollagePan] = useState({ x: 0, y: 0 });
   const [collagePanning, setCollagePanning] = useState(false);
   const [collagePinching, setCollagePinching] = useState(false);
-  const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
+  const [isCanvasDragging, setIsCanvasDragging] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileCollageTab>('layout');
   const [mobileLayerDial, setMobileLayerDial] = useState<MobileLayerDialKey>('size');
-  const [mobileStripDial, setMobileStripDial] = useState<MobileStripDialKey>('rotation');
   const [mobileStyleDial, setMobileStyleDial] = useState<MobileStyleDialKey>('padding');
 
   const collageZoomRef = useRef(collageZoom);
@@ -276,113 +264,16 @@ export function CollageStudio({
     overlayItems.find((it) => it.id === selectedId) ??
     (overlayItems.length > 0 ? overlayItems[overlayItems.length - 1] : null);
 
-  // Resolve 35mm film strips & active strip (pure deterministic fallback if uninitialized)
-  const filmStrips = useMemo(
-    () => ensureFilmStrips(config.filmStrips, items),
-    [config.filmStrips, items],
-  );
-  const activeStrip =
-    filmStrips.find((s) => s.id === selectedStripId) ??
-    (filmStrips.length > 0 ? filmStrips[0] : null);
-
-  const mutateFilmStrips = (updater: (strips: FilmStripObj[]) => FilmStripObj[]) => {
-    onConfigChange((prev) => {
-      const base = ensureFilmStrips(prev.filmStrips, items);
-      return { ...prev, filmStrips: updater(base) };
-    });
-  };
-
-  const updateActiveStrip = (patch: Partial<FilmStripObj>) => {
-    if (!activeStrip) return;
-    const targetId = activeStrip.id;
-    mutateFilmStrips((strips) =>
-      strips.map((s) => (s.id === targetId ? { ...s, ...patch } : s)),
-    );
-  };
-
-  const handleAddFilmStrip = () => {
-    if (filmStrips.length >= 4) {
-      showToast('最多可同時放置 4 排底片條', 1800);
-      return;
-    }
-    const created = createNewFilmStrip(filmStrips, items);
-    mutateFilmStrips((strips) => [...strips, created]);
-    setSelectedStripId(created.id);
-    showToast(`已新增第 ${filmStrips.length + 1} 排底片`, 1500);
-  };
-
-  const handleRemoveActiveStrip = () => {
-    if (!activeStrip || filmStrips.length <= 1) {
-      showToast('至少需保留 1 排底片條', 1600);
-      return;
-    }
-    const targetId = activeStrip.id;
-    const remaining = filmStrips.filter((s) => s.id !== targetId);
-    mutateFilmStrips((strips) => strips.filter((s) => s.id !== targetId));
-    setSelectedStripId(remaining[0]?.id ?? null);
-    showToast('已刪除此排底片', 1500);
-  };
-
-  const handleChangeStripFrameCount = (delta: -1 | 1) => {
-    if (!activeStrip) return;
-    const nextCount = Math.max(2, Math.min(6, activeStrip.frameCount + delta));
-    if (nextCount === activeStrip.frameCount) return;
-    const nextIds = [...activeStrip.itemIds];
-    while (nextIds.length < nextCount && items.length > 0) {
-      nextIds.push(items[nextIds.length % items.length].id);
-    }
-    updateActiveStrip({
-      frameCount: nextCount,
-      itemIds: nextIds.slice(0, nextCount),
-    });
-  };
-
-  const handleCycleSlotPhoto = (slotIdx: number) => {
-    if (!activeStrip || items.length < 2) return;
-    const nextIds = [...activeStrip.itemIds];
-    while (nextIds.length < activeStrip.frameCount) {
-      nextIds.push(items[nextIds.length % items.length].id);
-    }
-    const curId = nextIds[slotIdx];
-    const curItemIdx = items.findIndex((it) => it.id === curId);
-    const nextItem = items[(curItemIdx + 1) % items.length];
-    nextIds[slotIdx] = nextItem.id;
-    updateActiveStrip({ itemIds: nextIds });
-  };
-
-  const handleRemoveSlotFromStrip = (slotIdx: number) => {
-    if (!activeStrip || activeStrip.frameCount <= 2) {
-      showToast('每排至少保留 2 格照片', 1500);
-      return;
-    }
-    const nextIds = [...activeStrip.itemIds];
-    while (nextIds.length < activeStrip.frameCount && items.length > 0) {
-      nextIds.push(items[nextIds.length % items.length].id);
-    }
-    nextIds.splice(slotIdx, 1);
-    updateActiveStrip({
-      frameCount: Math.max(2, activeStrip.frameCount - 1),
-      itemIds: nextIds,
-    });
-  };
-
-  const handleRandomizeFilmStrips = () => {
-    if (items.length === 0) return;
-    mutateFilmStrips((strips) => randomizeFilmStrips(strips));
-    showToast('已隨機交錯排列底片條 🎲', 1600);
-  };
-
-  // Render live preview canvas whenever items, config, selection, or swap state changes
+  // Render live preview canvas (use lightweight 840px while actively dragging for 60fps on mobile, crisp 1440px at rest)
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
-    renderCollageCanvas(canvas, items, config, 1440, {
+    renderCollageCanvas(canvas, items, config, isCanvasDragging ? 840 : 1440, {
       selectedId: config.mode === 'shaped' ? activeLayer?.id ?? null : null,
-      selectedStripId: config.mode === 'contact' ? activeStrip?.id ?? null : null,
       swapSourceIndex: config.mode === 'grid' ? swapSourceIndex : null,
       showGuides: true,
     });
-  }, [items, config, activeLayer?.id, activeStrip?.id, swapSourceIndex]);
+  }, [items, config, activeLayer?.id, swapSourceIndex, isCanvasDragging]);
 
   // Pointer interaction on Collage Canvas
   const getNormPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -401,26 +292,6 @@ export function CollageStudio({
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     const { nx, ny } = getNormPos(e);
-
-    if (config.mode === 'contact') {
-      const hit = hitTestFilmStrip(nx, ny, canvas.width, canvas.height, items, config);
-      if (!hit) return; // Miss -> bubble to stage to pan the entire collage
-      e.stopPropagation();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      setSelectedStripId(hit.stripId);
-      const target = filmStrips.find((s) => s.id === hit.stripId);
-      if (!target) return;
-      dragRef.current = {
-        kind: 'strip-move',
-        stripId: hit.stripId,
-        startX: e.clientX,
-        startY: e.clientY,
-        origX: target.x,
-        origY: target.y,
-        moved: false,
-      };
-      return;
-    }
 
     if (config.mode === 'grid') {
       const cellIdx = hitTestGridCell(nx, ny, canvas.width, canvas.height, config);
@@ -489,6 +360,7 @@ export function CollageStudio({
     const dy = e.clientY - st.startY;
     if (!st.moved && Math.hypot(dx, dy) > 4) {
       st.moved = true;
+      setIsCanvasDragging(true);
     }
     if (!st.moved) return;
 
@@ -514,18 +386,13 @@ export function CollageStudio({
       onItemsChange((prev) =>
         prev.map((it) => (it.id === st.itemId ? { ...it, x: nextX, y: nextY } : it)),
       );
-    } else if (st.kind === 'strip-move') {
-      const nextX = Math.max(0.05, Math.min(0.95, st.origX + dx * scaleX));
-      const nextY = Math.max(0.05, Math.min(0.95, st.origY + dy * scaleY));
-      mutateFilmStrips((strips) =>
-        strips.map((s) => (s.id === st.stripId ? { ...s, x: nextX, y: nextY } : s)),
-      );
     }
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const st = dragRef.current;
     dragRef.current = null;
+    setIsCanvasDragging(false);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
@@ -637,12 +504,7 @@ export function CollageStudio({
           {items.length > 0 ? (
             <>
               <div className="stage-badge top-left">
-                {config.mode === 'grid'
-                  ? '經典網格拼貼'
-                  : config.mode === 'contact'
-                    ? `35mm 自由底片條 · ${config.filmFrameAspect ?? '3:2'}`
-                    : '造型畫中畫拼貼'}{' '}
-                · {config.aspect}
+                {config.mode === 'grid' ? '經典網格拼貼' : '造型畫中畫拼貼'} · {config.aspect}
               </div>
               <div className="stage-badge top-right">
                 {exportDims.width} × {exportDims.height}px
@@ -707,13 +569,11 @@ export function CollageStudio({
                 )}
               </div>
               <div className="collage-stage-hint">
-                {config.mode === 'contact'
-                  ? '點底片條可拖曳移動 · 點空白處可移動整體 · 雙指縮放畫布'
-                  : config.mode === 'grid'
-                    ? swapSourceIndex !== null
-                      ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
-                      : '點格內照片微調焦點 · 點框外移動整體 · 雙指縮放畫布'
-                    : '點造型小圖移動位置 · 點空白處移動整體 · 雙指縮放畫布'}
+                {config.mode === 'grid'
+                  ? swapSourceIndex !== null
+                    ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
+                    : '點格內照片微調焦點 · 點框外移動整體 · 雙指縮放畫布'
+                  : '點造型小圖移動位置 · 點空白處移動整體 · 雙指縮放畫布'}
               </div>
             </>
           ) : (
@@ -864,18 +724,6 @@ export function CollageStudio({
           >
             ✦ 畫中畫
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={config.mode === 'contact'}
-            className={`insp-tab ${config.mode === 'contact' ? 'active' : ''}`}
-            onClick={() => {
-              setSwapSourceIndex(null);
-              onConfigChange((prev) => ({ ...prev, mode: 'contact' }));
-            }}
-          >
-            🎞️ 底片條
-          </button>
         </div>
 
         <div className="inspector-scroll">
@@ -945,234 +793,7 @@ export function CollageStudio({
           </div>
 
           {/* Mode-Specific Controls */}
-          {config.mode === 'contact' ? (
-            <>
-              {/* Film Strip List + Add / Remove / Randomize */}
-              <div className="collage-section">
-                <div className="slider-row-head">
-                  <span className="control-label">35mm 底片條管理（{filmStrips.length}/4 排）</span>
-                </div>
-                <div className="collage-pill-row" style={{ marginBottom: 8 }}>
-                  {filmStrips.map((strip, idx) => (
-                    <button
-                      key={strip.id}
-                      type="button"
-                      className={`collage-pill ${activeStrip?.id === strip.id ? 'active' : ''}`}
-                      onClick={() => setSelectedStripId(strip.id)}
-                    >
-                      第 {idx + 1} 排（{strip.frameCount}格）
-                    </button>
-                  ))}
-                </div>
-                <div className="collage-z-row" style={{ marginBottom: 8 }}>
-                  <button
-                    type="button"
-                    className="batch-mini-btn accent"
-                    onClick={handleAddFilmStrip}
-                    disabled={filmStrips.length >= 4 || items.length === 0}
-                  >
-                    ＋ 新增一排底片
-                  </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn"
-                    onClick={handleRemoveActiveStrip}
-                    disabled={filmStrips.length <= 1}
-                  >
-                    刪除此排底片
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  className="collage-random-btn"
-                  onClick={handleRandomizeFilmStrips}
-                  disabled={items.length === 0}
-                >
-                  🎲 隨機交錯排版
-                </button>
-              </div>
-
-              {/* Selected Film Strip Independent Controls */}
-              {activeStrip && (
-                <div className="collage-section collage-layer-card">
-                  <div className="slider-row-head" style={{ marginBottom: 8 }}>
-                    <span className="control-label">
-                      第 {filmStrips.findIndex((s) => s.id === activeStrip.id) + 1} 排獨立設定
-                    </span>
-                    <div className="film-count-stepper">
-                      <button
-                        type="button"
-                        className="batch-mini-btn"
-                        onClick={() => handleChangeStripFrameCount(-1)}
-                        disabled={activeStrip.frameCount <= 2}
-                        aria-label="減少格數"
-                      >
-                        −
-                      </button>
-                      <span className="film-count-val">{activeStrip.frameCount} 格</span>
-                      <button
-                        type="button"
-                        className="batch-mini-btn"
-                        onClick={() => handleChangeStripFrameCount(1)}
-                        disabled={activeStrip.frameCount >= 6}
-                        aria-label="增加格數"
-                      >
-                        ＋
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="slider-group">
-                    <label
-                      className="slider-row"
-                      onDoubleClick={() => updateActiveStrip({ rotation: 0 })}
-                      title="雙擊歸零"
-                    >
-                      <div className="slider-row-head">
-                        <span>傾斜角度 Rotation</span>
-                        <output className={`slider-val ${activeStrip.rotation !== 0 ? 'changed' : ''}`}>
-                          {activeStrip.rotation > 0 ? `+${activeStrip.rotation}°` : `${activeStrip.rotation}°`}
-                        </output>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
-                        min={-35}
-                        max={35}
-                        value={activeStrip.rotation}
-                        onChange={(e) => updateActiveStrip({ rotation: Number(e.target.value) })}
-                      />
-                    </label>
-
-                    <label
-                      className="slider-row"
-                      onDoubleClick={() => updateActiveStrip({ scale: 0.9 })}
-                      title="雙擊恢復 90%"
-                    >
-                      <div className="slider-row-head">
-                        <span>底片縮放 Scale</span>
-                        <output className="slider-val">{Math.round(activeStrip.scale * 100)}%</output>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
-                        min={45}
-                        max={140}
-                        value={Math.round(activeStrip.scale * 100)}
-                        onChange={(e) => updateActiveStrip({ scale: Number(e.target.value) / 100 })}
-                      />
-                    </label>
-                  </div>
-
-                  {/* Per-Strip Frame Slot Photo Manager */}
-                  <div className="film-slots-head">
-                    <span className="control-label">本排照片（點縮圖可換照）</span>
-                    <button
-                      type="button"
-                      className="batch-mini-btn"
-                      onClick={() => addInputRef.current?.click()}
-                    >
-                      ＋ 加入照片
-                    </button>
-                  </div>
-                  <div className="film-slots-grid">
-                    {Array.from({ length: activeStrip.frameCount }).map((_, fIdx) => {
-                      const assignedId = activeStrip.itemIds[fIdx];
-                      const slotItem =
-                        items.find((it) => it.id === assignedId) ??
-                        (items.length > 0 ? items[fIdx % items.length] : null);
-                      return (
-                        <div
-                          key={fIdx}
-                          className="film-slot-thumb"
-                          onClick={() => handleCycleSlotPhoto(fIdx)}
-                          title={items.length > 1 ? '點擊替換為下一張素材照片' : '目前僅 1 張素材照片'}
-                        >
-                          {slotItem && <CollageThumbCanvas canvas={slotItem.canvas} />}
-                          <span className="film-slot-badge">#{fIdx + 1}</span>
-                          {activeStrip.frameCount > 2 && (
-                            <button
-                              type="button"
-                              className="film-slot-del"
-                              aria-label="移除此格"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                handleRemoveSlotFromStrip(fIdx);
-                              }}
-                            >
-                              ×
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Locked Frame Aspect (3:2 / 4:3) */}
-              <div className="collage-section">
-                <span className="control-label">底片格鎖定畫幅（不隨畫布變形）</span>
-                <div className="collage-pill-row">
-                  {FILM_FRAME_ASPECTS.map((fa) => (
-                    <button
-                      key={fa.id}
-                      type="button"
-                      className={`collage-pill ${(config.filmFrameAspect ?? '3:2') === fa.id ? 'active' : ''}`}
-                      onClick={() => onConfigChange((prev) => ({ ...prev, filmFrameAspect: fa.id }))}
-                    >
-                      {fa.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="collage-section">
-                <span className="control-label">底片邊碼型號（齒孔上方橘字）</span>
-                <input
-                  type="text"
-                  className="text-field"
-                  value={config.contactFilmStock}
-                  onChange={(e) => onConfigChange((prev) => ({ ...prev, contactFilmStock: e.target.value }))}
-                  placeholder="FUJI ASTIA SOFT"
-                />
-              </div>
-
-              <div className="collage-section">
-                <span className="control-label">畫布頂部抬頭（選填：地點／日期）</span>
-                <input
-                  type="text"
-                  className="text-field"
-                  value={config.contactTitle}
-                  onChange={(e) => onConfigChange((prev) => ({ ...prev, contactTitle: e.target.value }))}
-                  placeholder="例如：KYOTO · 2026.12"
-                />
-              </div>
-
-              <div className="collage-section slider-group">
-                <label
-                  className="slider-row"
-                  onDoubleClick={() => onConfigChange((p) => ({ ...p, contactStartFrame: 1 }))}
-                  title="雙擊恢復 01A"
-                >
-                  <div className="slider-row-head">
-                    <span>起始膠捲編號</span>
-                    <output className="slider-val">
-                      {String(config.contactStartFrame ?? 1).padStart(2, '0')}A
-                    </output>
-                  </div>
-                  <input
-                    type="range"
-                    className="slider-input"
-                    min={1}
-                    max={36}
-                    value={config.contactStartFrame ?? 1}
-                    onChange={(e) => onConfigChange((p) => ({ ...p, contactStartFrame: Number(e.target.value) }))}
-                  />
-                </label>
-              </div>
-            </>
-          ) : config.mode === 'grid' ? (
+          {config.mode === 'grid' ? (
             <>
               <div className="collage-section">
                 <span className="control-label">經典版型（2～6 張）</span>
@@ -1467,24 +1088,12 @@ export function CollageStudio({
                   >
                     ✦ 畫中畫
                   </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={config.mode === 'contact'}
-                    className={`mobile-chip-btn ${config.mode === 'contact' ? 'active' : ''}`}
-                    onClick={() => {
-                      setSwapSourceIndex(null);
-                      onConfigChange((prev) => ({ ...prev, mode: 'contact' }));
-                    }}
-                  >
-                    🎞️ 底片條
-                  </button>
                 </div>
-                {(config.mode === 'shaped' || config.mode === 'contact') && (
+                {config.mode === 'shaped' && (
                   <button
                     type="button"
                     className="mobile-chip-btn active"
-                    onClick={config.mode === 'contact' ? handleRandomizeFilmStrips : handleRandomize}
+                    onClick={handleRandomize}
                     disabled={items.length === 0}
                   >
                     🎲 隨機
@@ -1532,49 +1141,7 @@ export function CollageStudio({
                 </button>
               </div>
 
-              {config.mode === 'contact' ? (
-                <div className="mobile-subbar">
-                  <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="底片條與畫幅">
-                    {FILM_FRAME_ASPECTS.map((fa) => (
-                      <button
-                        key={fa.id}
-                        type="button"
-                        className={`mobile-chip-btn ${(config.filmFrameAspect ?? '3:2') === fa.id ? 'active' : ''}`}
-                        onClick={() => onConfigChange((prev) => ({ ...prev, filmFrameAspect: fa.id }))}
-                      >
-                        {fa.id}
-                      </button>
-                    ))}
-                    {filmStrips.map((strip, idx) => (
-                      <button
-                        key={strip.id}
-                        type="button"
-                        className={`mobile-chip-btn ${activeStrip?.id === strip.id ? 'active' : ''}`}
-                        onClick={() => setSelectedStripId(strip.id)}
-                      >
-                        第{idx + 1}排
-                      </button>
-                    ))}
-                  </MobileHScroll>
-                  <button
-                    type="button"
-                    className="mobile-chip-btn active"
-                    onClick={handleAddFilmStrip}
-                    disabled={filmStrips.length >= 4 || items.length === 0}
-                  >
-                    ＋排
-                  </button>
-                  {filmStrips.length > 1 && (
-                    <button
-                      type="button"
-                      className="mobile-chip-btn"
-                      onClick={handleRemoveActiveStrip}
-                    >
-                      刪排
-                    </button>
-                  )}
-                </div>
-              ) : config.mode === 'grid' ? (
+              {config.mode === 'grid' ? (
                 <MobileHScroll className="mobile-collage-layout-strip" ariaLabel="經典網格版型">
                   {GRID_LAYOUTS.map((layout) => (
                     <button
@@ -1614,348 +1181,158 @@ export function CollageStudio({
 
           {mobileTab === 'layers' && (
             <div className="mobile-collage-panel">
-              {config.mode === 'contact' && activeStrip ? (
-                <>
-                  {/* Row 1: Strip Switcher + Frame Count Stepper + Add Photo */}
-                  <div className="mobile-subbar">
-                    <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="選擇底片排">
-                      {filmStrips.map((strip, idx) => (
+              {/* Horizontally scrollable photo items (smooth native pan-x scroll + tap to select/swap) */}
+              <div className="mobile-subbar">
+                <MobileHScroll wrapClassName="flex-1" className="mobile-collage-photo-strip" ariaLabel="拼貼照片列表">
+                  {items.map((item, idx) => {
+                    const isBgPip =
+                      config.mode === 'shaped' && config.shapedStyle === 'pip' && idx === 0 && items.length > 1;
+                    const isSelected =
+                      config.mode === 'shaped'
+                        ? activeLayer?.id === item.id
+                        : swapSourceIndex === idx;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`mobile-collage-photo-chip ${isSelected ? 'active' : ''}`}
+                        onClick={() => {
+                          if (config.mode === 'shaped') {
+                            setSelectedId(item.id);
+                          } else if (swapSourceIndex === null) {
+                            setSwapSourceIndex(idx);
+                            showToast(`已選取 #${idx + 1}，再點另一張即可互換順序`, 1800);
+                          } else if (swapSourceIndex === idx) {
+                            setSwapSourceIndex(null);
+                          } else {
+                            onItemsChange((prev) => {
+                              const next = [...prev];
+                              const tmp = next[swapSourceIndex];
+                              next[swapSourceIndex] = next[idx];
+                              next[idx] = tmp;
+                              return next;
+                            });
+                            setSwapSourceIndex(null);
+                            showToast('已互換照片順序', 1500);
+                          }
+                        }}
+                      >
+                        <CollageThumbCanvas canvas={item.canvas} />
+                        <span className="mobile-collage-photo-tag">{isBgPip ? '主圖' : `#${idx + 1}`}</span>
                         <button
-                          key={strip.id}
                           type="button"
-                          className={`mobile-chip-btn ${activeStrip.id === strip.id ? 'active' : ''}`}
-                          onClick={() => setSelectedStripId(strip.id)}
+                          className="mobile-collage-photo-del"
+                          aria-label="移除此張"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            handleRemoveItem(item.id);
+                          }}
                         >
-                          第{idx + 1}排
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+                </MobileHScroll>
+                <button
+                  type="button"
+                  className="mobile-chip-btn active"
+                  onClick={() => addInputRef.current?.click()}
+                >
+                  ＋ 加入
+                </button>
+              </div>
+
+              {/* Shaped Layer Controls + CameraDial */}
+              {config.mode === 'shaped' && activeLayer && (
+                <>
+                  <div className="mobile-subbar">
+                    <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型遮罩">
+                      {COLLAGE_SHAPES.map((sh) => (
+                        <button
+                          key={sh.id}
+                          type="button"
+                          className={`mobile-chip-btn ${activeLayer.shape === sh.id ? 'active' : ''}`}
+                          onClick={() => updateActiveLayer({ shape: sh.id as CollageShapeId })}
+                        >
+                          <span>{sh.icon}</span>
+                          <span>{sh.label}</span>
                         </button>
                       ))}
-                      {filmStrips.length < 4 && (
-                        <button
-                          type="button"
-                          className="mobile-chip-btn"
-                          onClick={handleAddFilmStrip}
-                        >
-                          ＋排
-                        </button>
-                      )}
                     </MobileHScroll>
                     <button
                       type="button"
                       className="mobile-chip-btn"
-                      onClick={() => handleChangeStripFrameCount(-1)}
-                      disabled={activeStrip.frameCount <= 2}
-                      aria-label="減少格數"
+                      onClick={() => moveActiveLayerZ(1)}
+                      title="置頂／移至上層"
+                      aria-label="移至上層"
                     >
-                      −
+                      ↑
                     </button>
-                    <span className="mobile-export-label">{activeStrip.frameCount}格</span>
                     <button
                       type="button"
                       className="mobile-chip-btn"
-                      onClick={() => handleChangeStripFrameCount(1)}
-                      disabled={activeStrip.frameCount >= 6}
-                      aria-label="增加格數"
+                      onClick={() => moveActiveLayerZ(-1)}
+                      title="移至下層"
+                      aria-label="移至下層"
                     >
-                      ＋
-                    </button>
-                    <button
-                      type="button"
-                      className="mobile-chip-btn active"
-                      onClick={() => addInputRef.current?.click()}
-                    >
-                      ＋照
+                      ↓
                     </button>
                   </div>
 
-                  {/* Row 2: Active Strip Photo Slots (tap to cycle photo) */}
-                  <div className="mobile-subbar">
-                    <MobileHScroll wrapClassName="flex-1" className="mobile-collage-photo-strip" ariaLabel="本排照片槽位">
-                      {Array.from({ length: activeStrip.frameCount }).map((_, fIdx) => {
-                        const assignedId = activeStrip.itemIds[fIdx];
-                        const slotItem =
-                          items.find((it) => it.id === assignedId) ??
-                          (items.length > 0 ? items[fIdx % items.length] : null);
-                        return (
-                          <div
-                            key={fIdx}
-                            className="mobile-collage-photo-chip"
-                            onClick={() => handleCycleSlotPhoto(fIdx)}
-                            title="點擊替換為下一張照片"
-                          >
-                            {slotItem && <CollageThumbCanvas canvas={slotItem.canvas} />}
-                            <span className="mobile-collage-photo-tag">#{fIdx + 1}</span>
-                            {activeStrip.frameCount > 2 && (
-                              <button
-                                type="button"
-                                className="mobile-collage-photo-del"
-                                aria-label="移除此格"
-                                onClick={(ev) => {
-                                  ev.stopPropagation();
-                                  handleRemoveSlotFromStrip(fIdx);
-                                }}
-                              >
-                                ×
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </MobileHScroll>
-                  </div>
-
-                  {/* Row 3: Tilt / Scale Circle Buttons + CameraDial */}
                   <div className="mobile-collage-dial-row">
                     <div className="mobile-collage-mini-circles">
                       <button
                         type="button"
-                        className={`mobile-circle-btn compact ${mobileStripDial === 'rotation' ? 'active' : ''}`}
-                        onClick={() => setMobileStripDial('rotation')}
-                      >
-                        <span className="mobile-circle-icon">
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                            <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
-                            <path d="M21 3v5h-5" />
-                          </svg>
-                          {activeStrip.rotation !== 0 && <i className="mobile-circle-dot" />}
-                        </span>
-                        <span className="mobile-circle-label">傾斜</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`mobile-circle-btn compact ${mobileStripDial === 'scale' ? 'active' : ''}`}
-                        onClick={() => setMobileStripDial('scale')}
+                        className={`mobile-circle-btn compact ${mobileLayerDial === 'size' ? 'active' : ''}`}
+                        onClick={() => setMobileLayerDial('size')}
                       >
                         <span className="mobile-circle-icon">
                           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
                             <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
                           </svg>
                         </span>
-                        <span className="mobile-circle-label">縮放</span>
+                        <span className="mobile-circle-label">大小</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`mobile-circle-btn compact ${mobileLayerDial === 'rotation' ? 'active' : ''}`}
+                        onClick={() => setMobileLayerDial('rotation')}
+                      >
+                        <span className="mobile-circle-icon">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                            <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+                            <path d="M21 3v5h-5" />
+                          </svg>
+                          {activeLayer.rotation !== 0 && <i className="mobile-circle-dot" />}
+                        </span>
+                        <span className="mobile-circle-label">傾斜</span>
                       </button>
                     </div>
                     <div className="flex-1 min-w-0">
-                      {mobileStripDial === 'rotation' ? (
+                      {mobileLayerDial === 'size' ? (
                         <CameraDial
-                          label="底片傾斜"
-                          value={activeStrip.rotation}
-                          min={-35}
-                          max={35}
-                          defaultValue={0}
-                          unit="°"
-                          signed
-                          onChange={(v) => updateActiveStrip({ rotation: v })}
+                          label="造型大小"
+                          value={Math.round(activeLayer.size * 100)}
+                          min={18}
+                          max={85}
+                          defaultValue={38}
+                          unit="%"
+                          onChange={(v) => updateActiveLayer({ size: v / 100 })}
                         />
                       ) : (
                         <CameraDial
-                          label="底片縮放"
-                          value={Math.round(activeStrip.scale * 100)}
-                          min={45}
-                          max={140}
-                          defaultValue={90}
-                          unit="%"
-                          onChange={(v) => updateActiveStrip({ scale: v / 100 })}
+                          label="傾斜角度"
+                          value={activeLayer.rotation}
+                          min={-25}
+                          max={25}
+                          defaultValue={0}
+                          unit="°"
+                          signed
+                          onChange={(v) => updateActiveLayer({ rotation: v })}
                         />
                       )}
                     </div>
                   </div>
-                </>
-              ) : (
-                <>
-                  {/* Horizontally scrollable photo items + Add / Sync */}
-                  <div className="mobile-subbar">
-                    <MobileHScroll wrapClassName="flex-1" className="mobile-collage-photo-strip" ariaLabel="拼貼照片列表">
-                      {items.map((item, idx) => {
-                        const isBgPip =
-                          config.mode === 'shaped' && config.shapedStyle === 'pip' && idx === 0 && items.length > 1;
-                        const isSelected =
-                          config.mode === 'shaped'
-                            ? activeLayer?.id === item.id
-                            : swapSourceIndex === idx;
-                        return (
-                          <div
-                            key={item.id}
-                            data-layer-idx={idx}
-                            className={`mobile-collage-photo-chip ${isSelected ? 'active' : ''} ${draggingLayerId === item.id ? 'is-dragging' : ''}`}
-                            onPointerDown={(e) => {
-                              if ((e.target as HTMLElement).closest('button')) return;
-                              e.currentTarget.setPointerCapture(e.pointerId);
-                              layerDragRef.current = { id: item.id, startX: e.clientX, moved: false };
-                            }}
-                            onPointerMove={(e) => {
-                              const d = layerDragRef.current;
-                              if (!d || d.id !== item.id) return;
-                              if (!d.moved && Math.abs(e.clientX - d.startX) > 10) {
-                                d.moved = true;
-                                setDraggingLayerId(item.id);
-                              }
-                              if (!d.moved) return;
-                              const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-layer-idx]') as HTMLElement | null;
-                              if (!hit) return;
-                              const targetIdx = Number(hit.dataset.layerIdx);
-                              if (Number.isNaN(targetIdx)) return;
-                              onItemsChange((prev) => {
-                                const fromIdx = prev.findIndex((x) => x.id === item.id);
-                                if (fromIdx < 0 || fromIdx === targetIdx) return prev;
-                                const next = [...prev];
-                                const [movedItem] = next.splice(fromIdx, 1);
-                                next.splice(targetIdx, 0, movedItem);
-                                return next;
-                              });
-                            }}
-                            onPointerUp={(e) => {
-                              const d = layerDragRef.current;
-                              layerDragRef.current = null;
-                              setDraggingLayerId(null);
-                              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                                e.currentTarget.releasePointerCapture(e.pointerId);
-                              }
-                              if (d?.moved) {
-                                showToast('已調整圖層順序', 1400);
-                                return;
-                              }
-                              if (config.mode === 'shaped') {
-                                setSelectedId(item.id);
-                              } else if (swapSourceIndex === null) {
-                                setSwapSourceIndex(idx);
-                                showToast(`已選取 #${idx + 1}，再點另一張或左右拖曳排序`, 1800);
-                              } else if (swapSourceIndex === idx) {
-                                setSwapSourceIndex(null);
-                              } else {
-                                onItemsChange((prev) => {
-                                  const next = [...prev];
-                                  const tmp = next[swapSourceIndex];
-                                  next[swapSourceIndex] = next[idx];
-                                  next[idx] = tmp;
-                                  return next;
-                                });
-                                setSwapSourceIndex(null);
-                                showToast('已互換照片順序', 1500);
-                              }
-                            }}
-                            onPointerCancel={() => {
-                              layerDragRef.current = null;
-                              setDraggingLayerId(null);
-                            }}
-                          >
-                            <CollageThumbCanvas canvas={item.canvas} />
-                            <span className="mobile-collage-photo-tag">{isBgPip ? '主圖' : `#${idx + 1}`}</span>
-                            <button
-                              type="button"
-                              className="mobile-collage-photo-del"
-                              aria-label="移除此張"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                handleRemoveItem(item.id);
-                              }}
-                            >
-                              ×
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </MobileHScroll>
-                    <button
-                      type="button"
-                      className="mobile-chip-btn active"
-                      onClick={() => addInputRef.current?.click()}
-                    >
-                      ＋ 加入
-                    </button>
-                  </div>
-
-                  {/* Shaped Layer Controls + CameraDial */}
-                  {config.mode === 'shaped' && activeLayer && (
-                    <>
-                      <div className="mobile-subbar">
-                        <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型遮罩">
-                          {COLLAGE_SHAPES.map((sh) => (
-                            <button
-                              key={sh.id}
-                              type="button"
-                              className={`mobile-chip-btn ${activeLayer.shape === sh.id ? 'active' : ''}`}
-                              onClick={() => updateActiveLayer({ shape: sh.id as CollageShapeId })}
-                            >
-                              <span>{sh.icon}</span>
-                              <span>{sh.label}</span>
-                            </button>
-                          ))}
-                        </MobileHScroll>
-                        <button
-                          type="button"
-                          className="mobile-chip-btn"
-                          onClick={() => moveActiveLayerZ(1)}
-                          title="置頂／移至上層"
-                          aria-label="移至上層"
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          className="mobile-chip-btn"
-                          onClick={() => moveActiveLayerZ(-1)}
-                          title="移至下層"
-                          aria-label="移至下層"
-                        >
-                          ↓
-                        </button>
-                      </div>
-
-                      <div className="mobile-collage-dial-row">
-                        <div className="mobile-collage-mini-circles">
-                          <button
-                            type="button"
-                            className={`mobile-circle-btn compact ${mobileLayerDial === 'size' ? 'active' : ''}`}
-                            onClick={() => setMobileLayerDial('size')}
-                          >
-                            <span className="mobile-circle-icon">
-                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
-                              </svg>
-                            </span>
-                            <span className="mobile-circle-label">大小</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`mobile-circle-btn compact ${mobileLayerDial === 'rotation' ? 'active' : ''}`}
-                            onClick={() => setMobileLayerDial('rotation')}
-                          >
-                            <span className="mobile-circle-icon">
-                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                                <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
-                                <path d="M21 3v5h-5" />
-                              </svg>
-                              {activeLayer.rotation !== 0 && <i className="mobile-circle-dot" />}
-                            </span>
-                            <span className="mobile-circle-label">傾斜</span>
-                          </button>
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          {mobileLayerDial === 'size' ? (
-                            <CameraDial
-                              label="造型大小"
-                              value={Math.round(activeLayer.size * 100)}
-                              min={18}
-                              max={85}
-                              defaultValue={38}
-                              unit="%"
-                              onChange={(v) => updateActiveLayer({ size: v / 100 })}
-                            />
-                          ) : (
-                            <CameraDial
-                              label="傾斜角度"
-                              value={activeLayer.rotation}
-                              min={-25}
-                              max={25}
-                              defaultValue={0}
-                              unit="°"
-                              signed
-                              onChange={(v) => updateActiveLayer({ rotation: v })}
-                            />
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  )}
                 </>
               )}
             </div>
@@ -1963,7 +1340,7 @@ export function CollageStudio({
 
           {mobileTab === 'style' && (
             <div className="mobile-collage-panel">
-              {/* Row 1: Background Swatches + mode-specific toggle */}
+              {/* Row 1: Background Swatches + optional White Border toggle */}
               <div className="mobile-subbar">
                 <MobileHScroll wrapClassName="flex-1" className="mobile-collage-swatch-strip" ariaLabel="背景色盤">
                   {COLLAGE_BG_SWATCHES.map((sw) => (
@@ -1978,142 +1355,107 @@ export function CollageStudio({
                     />
                   ))}
                 </MobileHScroll>
-                {config.mode === 'contact' ? (
+                {mobileStyleDial === 'strokeWidth' && (
                   <button
                     type="button"
-                    className="mobile-chip-btn"
-                    onClick={() =>
-                      onConfigChange((prev) => ({
-                        ...prev,
-                        contactStartFrame: ((prev.contactStartFrame ?? 1) % 36) + 1,
-                      }))
-                    }
-                    title="切換起始膠捲編號"
+                    className={`mobile-chip-btn ${config.strokeEnabled ? 'active' : ''}`}
+                    onClick={() => onConfigChange((p) => ({ ...p, strokeEnabled: !p.strokeEnabled }))}
                   >
-                    #{String(config.contactStartFrame ?? 1).padStart(2, '0')}A
+                    {config.strokeEnabled ? '● 白邊開' : '○ 白邊關'}
                   </button>
-                ) : (
-                  mobileStyleDial === 'strokeWidth' && (
-                    <button
-                      type="button"
-                      className={`mobile-chip-btn ${config.strokeEnabled ? 'active' : ''}`}
-                      onClick={() => onConfigChange((p) => ({ ...p, strokeEnabled: !p.strokeEnabled }))}
-                    >
-                      {config.strokeEnabled ? '● 白邊開' : '○ 白邊關'}
-                    </button>
-                  )
                 )}
               </div>
 
-              {config.mode === 'contact' ? (
-                <div className="mobile-frame-inputs">
-                  <input
-                    type="text"
-                    className="mobile-frame-input"
-                    placeholder="底片型號（如 FUJI ASTIA SOFT）"
-                    value={config.contactFilmStock}
-                    onChange={(e) => onConfigChange((prev) => ({ ...prev, contactFilmStock: e.target.value }))}
-                  />
-                  <input
-                    type="text"
-                    className="mobile-frame-input"
-                    placeholder="抬頭（選填：地點／日期）"
-                    value={config.contactTitle}
-                    onChange={(e) => onConfigChange((prev) => ({ ...prev, contactTitle: e.target.value }))}
-                  />
+              {/* Row 2: Circular Param Switcher + CameraDial */}
+              <div className="mobile-collage-dial-row">
+                <div className="mobile-collage-mini-circles">
+                  {(
+                    [
+                      { id: 'padding', label: '外邊距', modified: config.padding !== 28 },
+                      { id: 'gap', label: '格間距', modified: config.gap !== 18 },
+                      { id: 'radius', label: '圓角', modified: config.radius !== 10 },
+                      { id: 'strokeWidth', label: '白邊', modified: config.strokeEnabled && config.strokeWidth !== 8 },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`mobile-circle-btn compact ${mobileStyleDial === p.id ? 'active' : ''}`}
+                      onClick={() => setMobileStyleDial(p.id)}
+                    >
+                      <span className="mobile-circle-icon">
+                        {p.id === 'padding' && (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                            <rect x="3.5" y="3.5" width="17" height="17" rx="2" />
+                            <rect x="7.5" y="7.5" width="9" height="9" rx="1" />
+                          </svg>
+                        )}
+                        {p.id === 'gap' && (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                            <rect x="4" y="4" width="6.5" height="16" rx="1.2" />
+                            <rect x="13.5" y="4" width="6.5" height="16" rx="1.2" />
+                          </svg>
+                        )}
+                        {p.id === 'radius' && (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                            <path d="M5 19V11a6 6 0 0 1 6-6h8" />
+                          </svg>
+                        )}
+                        {p.id === 'strokeWidth' && (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+                            <circle cx="12" cy="12" r="7.5" />
+                          </svg>
+                        )}
+                        {p.modified && <i className="mobile-circle-dot" />}
+                      </span>
+                      <span className="mobile-circle-label">{p.label}</span>
+                    </button>
+                  ))}
                 </div>
-              ) : (
-                /* Row 3: Circular Param Switcher + CameraDial */
-                <div className="mobile-collage-dial-row">
-                  <div className="mobile-collage-mini-circles">
-                    {(
-                      [
-                        { id: 'padding', label: '外邊距', modified: config.padding !== 28 },
-                        { id: 'gap', label: '格間距', modified: config.gap !== 18 },
-                        { id: 'radius', label: '圓角', modified: config.radius !== 10 },
-                        { id: 'strokeWidth', label: '白邊', modified: config.strokeEnabled && config.strokeWidth !== 8 },
-                      ] as const
-                    ).map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className={`mobile-circle-btn compact ${mobileStyleDial === p.id ? 'active' : ''}`}
-                        onClick={() => setMobileStyleDial(p.id)}
-                      >
-                        <span className="mobile-circle-icon">
-                          {p.id === 'padding' && (
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                              <rect x="3.5" y="3.5" width="17" height="17" rx="2" />
-                              <rect x="7.5" y="7.5" width="9" height="9" rx="1" />
-                            </svg>
-                          )}
-                          {p.id === 'gap' && (
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                              <rect x="4" y="4" width="6.5" height="16" rx="1.2" />
-                              <rect x="13.5" y="4" width="6.5" height="16" rx="1.2" />
-                            </svg>
-                          )}
-                          {p.id === 'radius' && (
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                              <path d="M5 19V11a6 6 0 0 1 6-6h8" />
-                            </svg>
-                          )}
-                          {p.id === 'strokeWidth' && (
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
-                              <circle cx="12" cy="12" r="7.5" />
-                            </svg>
-                          )}
-                          {p.modified && <i className="mobile-circle-dot" />}
-                        </span>
-                        <span className="mobile-circle-label">{p.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    {mobileStyleDial === 'padding' && (
-                      <CameraDial
-                        label="外邊距"
-                        value={config.padding}
-                        min={0}
-                        max={80}
-                        defaultValue={28}
-                        onChange={(v) => onConfigChange((p) => ({ ...p, padding: v }))}
-                      />
-                    )}
-                    {mobileStyleDial === 'gap' && (
-                      <CameraDial
-                        label="格間距"
-                        value={config.gap}
-                        min={0}
-                        max={60}
-                        defaultValue={18}
-                        onChange={(v) => onConfigChange((p) => ({ ...p, gap: v }))}
-                      />
-                    )}
-                    {mobileStyleDial === 'radius' && (
-                      <CameraDial
-                        label="圓角"
-                        value={config.radius}
-                        min={0}
-                        max={60}
-                        defaultValue={10}
-                        onChange={(v) => onConfigChange((p) => ({ ...p, radius: v }))}
-                      />
-                    )}
-                    {mobileStyleDial === 'strokeWidth' && (
-                      <CameraDial
-                        label="白邊粗細"
-                        value={config.strokeWidth}
-                        min={2}
-                        max={24}
-                        defaultValue={8}
-                        disabled={!config.strokeEnabled}
-                        onChange={(v) => onConfigChange((p) => ({ ...p, strokeWidth: v }))}
-                      />
-                    )}
-                  </div>
+                <div className="flex-1 min-w-0">
+                  {mobileStyleDial === 'padding' && (
+                    <CameraDial
+                      label="外邊距"
+                      value={config.padding}
+                      min={0}
+                      max={80}
+                      defaultValue={28}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, padding: v }))}
+                    />
+                  )}
+                  {mobileStyleDial === 'gap' && (
+                    <CameraDial
+                      label="格間距"
+                      value={config.gap}
+                      min={0}
+                      max={60}
+                      defaultValue={18}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, gap: v }))}
+                    />
+                  )}
+                  {mobileStyleDial === 'radius' && (
+                    <CameraDial
+                      label="圓角"
+                      value={config.radius}
+                      min={0}
+                      max={60}
+                      defaultValue={10}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, radius: v }))}
+                    />
+                  )}
+                  {mobileStyleDial === 'strokeWidth' && (
+                    <CameraDial
+                      label="白邊粗細"
+                      value={config.strokeWidth}
+                      min={2}
+                      max={24}
+                      defaultValue={8}
+                      disabled={!config.strokeEnabled}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, strokeWidth: v }))}
+                    />
+                  )}
                 </div>
-              )}
+              </div>
             </div>
           )}
 
