@@ -877,6 +877,23 @@ export function CollageStudio({
                 )}
               </div>
 
+              {/* Aspect Ratio Pills (1:1 / 4:5 / 9:16 / 3:2 / 16:9) */}
+              <div className="mobile-subbar">
+                <span className="mobile-export-label">比例</span>
+                <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="畫布比例">
+                  {COLLAGE_ASPECTS.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className={`mobile-chip-btn ${config.aspect === a.id ? 'active' : ''}`}
+                      onClick={() => onConfigChange((prev) => ({ ...prev, aspect: a.id }))}
+                    >
+                      {a.label}
+                    </button>
+                  ))}
+                </MobileHScroll>
+              </div>
+
               {config.mode === 'grid' ? (
                 <MobileHScroll className="mobile-collage-layout-strip" ariaLabel="經典網格版型">
                   {GRID_LAYOUTS.map((layout) => (
@@ -1117,32 +1134,7 @@ export function CollageStudio({
 
           {mobileTab === 'style' && (
             <div className="mobile-collage-panel">
-              {/* Row 1: Aspect Ratio Pills */}
-              <div className="mobile-subbar">
-                <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="畫布比例">
-                  {COLLAGE_ASPECTS.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className={`mobile-chip-btn ${config.aspect === a.id ? 'active' : ''}`}
-                      onClick={() => onConfigChange((prev) => ({ ...prev, aspect: a.id }))}
-                    >
-                      {a.label}
-                    </button>
-                  ))}
-                </MobileHScroll>
-                {mobileStyleDial === 'strokeWidth' && (
-                  <button
-                    type="button"
-                    className={`mobile-chip-btn ${config.strokeEnabled ? 'active' : ''}`}
-                    onClick={() => onConfigChange((p) => ({ ...p, strokeEnabled: !p.strokeEnabled }))}
-                  >
-                    {config.strokeEnabled ? '● 白邊開' : '○ 白邊關'}
-                  </button>
-                )}
-              </div>
-
-              {/* Row 2: Background Swatches */}
+              {/* Row 1: Background Swatches + optional White Border toggle */}
               <div className="mobile-subbar">
                 <MobileHScroll wrapClassName="flex-1" className="mobile-collage-swatch-strip" ariaLabel="背景色盤">
                   {COLLAGE_BG_SWATCHES.map((sw) => (
@@ -1157,6 +1149,15 @@ export function CollageStudio({
                     />
                   ))}
                 </MobileHScroll>
+                {mobileStyleDial === 'strokeWidth' && (
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${config.strokeEnabled ? 'active' : ''}`}
+                    onClick={() => onConfigChange((p) => ({ ...p, strokeEnabled: !p.strokeEnabled }))}
+                  >
+                    {config.strokeEnabled ? '● 白邊開' : '○ 白邊關'}
+                  </button>
+                )}
               </div>
 
               {/* Row 3: Circular Param Switcher + CameraDial */}
