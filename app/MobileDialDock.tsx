@@ -7,7 +7,7 @@ import { LIGHT_LEAK_STYLES, type LightLeakStyle, type ShaderAdjustments } from '
 import { CATEGORY_LIST, type LutPreset, type PresetCategory } from './lut-presets';
 import type { FrameStyle } from './webgl-renderer';
 
-function MobileHScroll({
+export function MobileHScroll({
   className,
   wrapClassName = '',
   role,
