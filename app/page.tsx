@@ -2842,6 +2842,13 @@ export default function Home() {
           {/* Batch Filmstrip (shown when >= 2 photos) */}
           {isBatchMode && (
             <>
+              {mobileBatchOpen && (
+                <div
+                  className="mobile-batch-backdrop"
+                  aria-hidden="true"
+                  onClick={() => setMobileBatchOpen(false)}
+                />
+              )}
               <div className="mobile-batch-toggle-bar">
                 <button
                   type="button"
