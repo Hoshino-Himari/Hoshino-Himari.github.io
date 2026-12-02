@@ -1,6 +1,5 @@
-export type CollageMode = 'grid' | 'shaped' | 'contact';
+export type CollageMode = 'grid' | 'shaped';
 export type ShapedStyle = 'pip' | 'freeform';
-export type FilmFrameAspect = '3:2' | '4:3';
 export type CollageAspect =
   | '1:1'
   | '4:5'
@@ -16,22 +15,6 @@ export type CollageAspect =
 
 export type CollageBaseAspectId = '1:1' | '4:5' | '3:4' | '2:3' | '9:16' | '21:9';
 export type CollageShapeId = 'original' | 'circle' | 'cloud' | 'heart' | 'scallop' | 'arch' | 'polaroid';
-
-export type FilmStripObj = {
-  id: string;
-  /** Normalized center X on canvas (0..1) */
-  x: number;
-  /** Normalized center Y on canvas (0..1) */
-  y: number;
-  /** Scale multiplier (0.45..1.40) relative to canvas short edge */
-  scale: number;
-  /** Tilt angle in degrees (-35..+35) */
-  rotation: number;
-  /** Number of photo frames in this strip (2..6) */
-  frameCount: number;
-  /** Assigned photo item IDs for each slot in this strip */
-  itemIds: string[];
-};
 
 export type CollageItem = {
   id: string;
@@ -62,18 +45,7 @@ export type CollageConfig = {
   radius: number;       // 0..60 (relative to 1000px base)
   strokeEnabled: boolean;
   strokeWidth: number;  // 2..24 (relative to 1000px base)
-  // 35mm Freeform Film Strips on Canvas options
-  filmFrameAspect: FilmFrameAspect;
-  filmStrips: FilmStripObj[];
-  contactFilmStock: string;
-  contactTitle: string;
-  contactStartFrame: number; // 1..99
 };
-
-export const FILM_FRAME_ASPECTS: { id: FilmFrameAspect; label: string; ratio: number }[] = [
-  { id: '3:2', label: '3:2 經典 35mm', ratio: 1.5 },
-  { id: '4:3', label: '4:3 復古畫幅', ratio: 4 / 3 },
-];
 
 export const DEFAULT_COLLAGE_CONFIG: CollageConfig = {
   mode: 'grid',
@@ -86,11 +58,6 @@ export const DEFAULT_COLLAGE_CONFIG: CollageConfig = {
   radius: 10,
   strokeEnabled: true,
   strokeWidth: 9,
-  filmFrameAspect: '3:2',
-  filmStrips: [],
-  contactFilmStock: 'FILTERROOM 400',
-  contactTitle: '',
-  contactStartFrame: 1,
 };
 
 export const COLLAGE_BASE_ASPECTS: {
@@ -462,227 +429,11 @@ export function computeGridCellRects(
 }
 
 // ---------------------------------------------------------------------------
-// 35mm Freeform Film Strips on Canvas (Fixed 3:2 / 4:3 Frame Aspect)
-// ---------------------------------------------------------------------------
-
-function makeStripId(seq: number): string {
-  return `strip_${Date.now().toString(36)}_${seq}_${Math.random().toString(36).slice(2, 6)}`;
-}
-
-function buildSlotItemIds(items: CollageItem[], count: number, startOffset = 0): string[] {
-  const ids: string[] = [];
-  if (items.length === 0) return ids;
-  for (let i = 0; i < count; i += 1) {
-    ids.push(items[(startOffset + i) % items.length].id);
-  }
-  return ids;
-}
-
-export function createInitialFilmStrips(items: CollageItem[]): FilmStripObj[] {
-  if (items.length > 4) {
-    const firstCount = Math.max(3, Math.min(6, Math.ceil(items.length / 2)));
-    const secondCount = Math.max(2, Math.min(6, items.length - firstCount));
-    return [
-      {
-        id: 'strip_init_1',
-        x: 0.48,
-        y: 0.34,
-        scale: 0.88,
-        rotation: -6,
-        frameCount: firstCount,
-        itemIds: buildSlotItemIds(items, firstCount, 0),
-      },
-      {
-        id: 'strip_init_2',
-        x: 0.52,
-        y: 0.68,
-        scale: 0.88,
-        rotation: 5,
-        frameCount: secondCount,
-        itemIds: buildSlotItemIds(items, secondCount, firstCount),
-      },
-    ];
-  }
-
-  const count = Math.max(3, Math.min(6, items.length || 3));
-  return [
-    {
-      id: 'strip_init_1',
-      x: 0.5,
-      y: 0.52,
-      scale: 0.92,
-      rotation: -4,
-      frameCount: count,
-      itemIds: buildSlotItemIds(items, count, 0),
-    },
-  ];
-}
-
-export function createNewFilmStrip(existing: FilmStripObj[], items: CollageItem[]): FilmStripObj {
-  const idx = existing.length;
-  const presets: [number, number, number, number][] = [
-    [0.5, 0.5, 0.9, -4],
-    [0.52, 0.69, 0.88, 5],
-    [0.48, 0.25, 0.84, 4],
-    [0.52, 0.82, 0.82, -6],
-  ];
-  const [x, y, scale, rotation] = presets[idx % presets.length];
-  const totalPrevFrames = existing.reduce((acc, s) => acc + s.frameCount, 0);
-  const frameCount = Math.max(3, Math.min(4, items.length || 3));
-  return {
-    id: makeStripId(idx + 1),
-    x,
-    y,
-    scale,
-    rotation,
-    frameCount,
-    itemIds: buildSlotItemIds(items, frameCount, totalPrevFrames),
-  };
-}
-
-export function randomizeFilmStrips(strips: FilmStripObj[]): FilmStripObj[] {
-  const n = strips.length;
-  if (n === 0) return strips;
-  const yAnchors: Record<number, number[]> = {
-    1: [0.51],
-    2: [0.33, 0.69],
-    3: [0.24, 0.51, 0.78],
-    4: [0.18, 0.40, 0.62, 0.83],
-  };
-  const ys = yAnchors[Math.min(4, Math.max(1, n))] ?? [0.5];
-  const startSign = Math.random() < 0.5 ? -1 : 1;
-  return strips.map((strip, idx) => {
-    const sign = idx % 2 === 0 ? startSign : -startSign;
-    const mag = 3 + Math.floor(Math.random() * 11); // 3..13 deg
-    const jitterX = (Math.random() - 0.5) * 0.1;
-    const jitterY = (Math.random() - 0.5) * 0.04;
-    const baseScale = n === 1 ? 0.92 : n === 2 ? 0.88 : n === 3 ? 0.82 : 0.76;
-    const scaleJitter = (Math.random() - 0.5) * 0.1;
-    return {
-      ...strip,
-      x: Math.max(0.22, Math.min(0.78, 0.5 + jitterX)),
-      y: Math.max(0.14, Math.min(0.86, (ys[idx] ?? 0.5) + jitterY)),
-      rotation: sign * mag,
-      scale: Math.round(Math.max(0.55, Math.min(1.18, baseScale + scaleJitter)) * 100) / 100,
-    };
-  });
-}
-
-export function ensureFilmStrips(strips: FilmStripObj[] | undefined, items: CollageItem[]): FilmStripObj[] {
-  if (strips && strips.length > 0) return strips;
-  return createInitialFilmStrips(items);
-}
-
-export type FilmStripGeometry = {
-  cx: number;
-  cy: number;
-  rad: number;
-  stripW: number;
-  stripH: number;
-  frameW: number;
-  frameH: number;
-  frameGap: number;
-  endPad: number;
-  topRailH: number;
-  botRailH: number;
-};
-
-export function computeFilmStripGeometry(
-  strip: FilmStripObj,
-  width: number,
-  height: number,
-  frameAspectId: FilmFrameAspect,
-): FilmStripGeometry {
-  const shortEdge = Math.min(width, height);
-  const frameAspect = frameAspectId === '4:3' ? 4 / 3 : 1.5;
-  const count = Math.max(2, Math.min(6, Math.round(strip.frameCount)));
-  // Normalize baseline so 3..5 frames fit comfortably on shortEdge while keeping true fixed frame aspect
-  const refCols = Math.max(3, Math.min(5.2, count));
-  const rawWidthRatio = 0.32 + refCols * frameAspect + (refCols - 1) * 0.085;
-  const clampedScale = Math.max(0.45, Math.min(1.4, strip.scale));
-  const frameH = ((shortEdge * 0.9) / rawWidthRatio) * clampedScale;
-  const frameW = frameH * frameAspect;
-  const frameGap = frameH * 0.085;
-  const endPad = frameH * 0.16;
-  const topRailH = frameH * 0.28;
-  const botRailH = frameH * 0.28;
-  const stripH = topRailH + frameH + botRailH;
-  const stripW = endPad * 2 + count * frameW + (count - 1) * frameGap;
-
-  return {
-    cx: strip.x * width,
-    cy: strip.y * height,
-    rad: (strip.rotation * Math.PI) / 180,
-    stripW,
-    stripH,
-    frameW,
-    frameH,
-    frameGap,
-    endPad,
-    topRailH,
-    botRailH,
-  };
-}
-
-export function hitTestFilmStrip(
-  nx: number,
-  ny: number,
-  width: number,
-  height: number,
-  items: CollageItem[],
-  config: CollageConfig,
-): { stripId: string; frameIndex: number } | null {
-  const strips = ensureFilmStrips(config.filmStrips, items);
-  const px = nx * width;
-  const py = ny * height;
-  const frameAspect = config.filmFrameAspect ?? '3:2';
-
-  // Iterate top-most strip first
-  for (let i = strips.length - 1; i >= 0; i -= 1) {
-    const strip = strips[i];
-    const g = computeFilmStripGeometry(strip, width, height, frameAspect);
-    const dx = px - g.cx;
-    const dy = py - g.cy;
-    const cos = Math.cos(-g.rad);
-    const sin = Math.sin(-g.rad);
-    const lx = dx * cos - dy * sin;
-    const ly = dx * sin + dy * cos;
-
-    if (Math.abs(lx) <= g.stripW * 0.5 && Math.abs(ly) <= g.stripH * 0.5) {
-      let frameIndex = -1;
-      if (Math.abs(ly) <= g.frameH * 0.5) {
-        const leftStart = -g.stripW * 0.5 + g.endPad;
-        const count = Math.max(2, Math.min(6, Math.round(strip.frameCount)));
-        for (let f = 0; f < count; f += 1) {
-          const fx = leftStart + f * (g.frameW + g.frameGap);
-          if (lx >= fx && lx <= fx + g.frameW) {
-            frameIndex = f;
-            break;
-          }
-        }
-      }
-      return { stripId: strip.id, frameIndex };
-    }
-  }
-  return null;
-}
-
-function isDarkHexColor(hex: string): boolean {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return false;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 110;
-}
-
-// ---------------------------------------------------------------------------
 // Main Collage Renderer (used for BOTH live preview & 2400px+ high-res export)
 // ---------------------------------------------------------------------------
 
 export type RenderCollageOptions = {
   selectedId?: string | null;
-  selectedStripId?: string | null;
   swapSourceIndex?: number | null;
   showGuides?: boolean;
 };
@@ -705,7 +456,7 @@ export function renderCollageCanvas(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
-  // Background fill (all modes including 35mm Film Strips respect the user's canvas background color)
+  // Background fill
   ctx.fillStyle = config.bgColor;
   ctx.fillRect(0, 0, width, height);
 
@@ -715,175 +466,6 @@ export function renderCollageCanvas(
 
   const shortEdge = Math.min(width, height);
   const scale = shortEdge / 1000;
-
-  // ==================== Mode 3: 35mm Freeform Film Strips on Canvas ====================
-  if (config.mode === 'contact') {
-    const strips = ensureFilmStrips(config.filmStrips, items);
-    const filmStock = (config.contactFilmStock || 'FILTERROOM 400').trim().toUpperCase();
-    const sheetTitle = (config.contactTitle || '').trim();
-    const startNum = Math.max(1, Math.min(99, Math.round(config.contactStartFrame ?? 1)));
-    const frameAspect = config.filmFrameAspect ?? '3:2';
-    const darkBg = isDarkHexColor(config.bgColor);
-
-    // Optional canvas header text (top margin, contrast-aware)
-    if (sheetTitle) {
-      const headFs = Math.max(14, Math.round(shortEdge * 0.024));
-      ctx.save();
-      ctx.font = `600 ${headFs}px ui-monospace, "SF Mono", Menlo, monospace`;
-      ctx.fillStyle = darkBg ? 'rgba(235, 230, 220, 0.78)' : 'rgba(24, 24, 28, 0.68)';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(sheetTitle.toUpperCase(), width * 0.5, Math.max(headFs * 1.15, height * 0.042));
-      ctx.restore();
-    }
-
-    const itemById = new Map<string, CollageItem>();
-    for (const it of items) itemById.set(it.id, it);
-
-    let runningFrameIdx = 0;
-
-    for (let sIdx = 0; sIdx < strips.length; sIdx += 1) {
-      const strip = strips[sIdx];
-      const count = Math.max(2, Math.min(6, Math.round(strip.frameCount)));
-      const g = computeFilmStripGeometry(strip, width, height, frameAspect);
-      const halfW = g.stripW * 0.5;
-      const halfH = g.stripH * 0.5;
-      const stripRad = Math.max(2, g.frameH * 0.032);
-
-      ctx.save();
-      ctx.translate(g.cx, g.cy);
-      ctx.rotate(g.rad);
-
-      // 1. Soft physical drop shadow behind the 35mm acetate strip
-      ctx.save();
-      traceRoundedRect(ctx, -halfW, -halfH, g.stripW, g.stripH, stripRad);
-      ctx.shadowColor = darkBg ? 'rgba(0, 0, 0, 0.62)' : 'rgba(15, 16, 20, 0.28)';
-      ctx.shadowBlur = Math.max(10, g.frameH * 0.17);
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = Math.max(4, g.frameH * 0.065);
-      ctx.fillStyle = '#111216';
-      ctx.fill();
-      ctx.restore();
-
-      // 2. Crisp dark acetate film base + subtle edge sheen
-      ctx.save();
-      traceRoundedRect(ctx, -halfW, -halfH, g.stripW, g.stripH, stripRad);
-      ctx.fillStyle = '#111216';
-      ctx.fill();
-      ctx.strokeStyle = darkBg ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.35)';
-      ctx.lineWidth = Math.max(1, g.frameH * 0.008);
-      ctx.stroke();
-      ctx.restore();
-
-      // 3. Dedicated inner-lane 35mm die-cut sprocket perforations (zero overlap with outer text lane!)
-      // Top rail: [0..38%] = amber text, [45..87%] = sprocket holes
-      // Bottom rail: [13..55%] = sprocket holes, [62..94%] = frame numbers
-      const holeH = g.topRailH * 0.42;
-      const holeW = holeH * 0.72;
-      const holeR = Math.max(1.2, holeW * 0.24);
-      const holePitch = holeW * 2.25;
-      const usableHoleW = Math.max(holeW * 2, g.stripW - g.endPad * 0.75);
-      const holeCount = Math.max(5, Math.floor((usableHoleW - holeW) / holePitch) + 1);
-      const totalHolesW = (holeCount - 1) * holePitch + holeW;
-      const startHoleX = -totalHolesW * 0.5;
-      const topHoleY = -halfH + g.topRailH * 0.45;
-      const botHoleY = g.frameH * 0.5 + g.botRailH * 0.13;
-
-      ctx.save();
-      for (let hIdx = 0; hIdx < holeCount; hIdx += 1) {
-        const hx = startHoleX + hIdx * holePitch;
-        // Top sprocket punch-through
-        traceRoundedRect(ctx, hx, topHoleY, holeW, holeH, holeR);
-        ctx.fillStyle = darkBg ? '#1d2027' : config.bgColor;
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
-        ctx.lineWidth = Math.max(0.75, g.frameH * 0.0055);
-        ctx.stroke();
-
-        // Bottom sprocket punch-through
-        traceRoundedRect(ctx, hx, botHoleY, holeW, holeH, holeR);
-        ctx.fillStyle = darkBg ? '#1d2027' : config.bgColor;
-        ctx.fill();
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // 4. Dedicated outer-lane amber-orange film edge codes & sequential frame numbers
-      const markFs = Math.max(7, Math.round(g.topRailH * 0.27));
-      const topTextY = -halfH + g.topRailH * 0.22;
-      const botTextY = g.frameH * 0.5 + g.botRailH * 0.78;
-      const leftStart = -halfW + g.endPad;
-
-      ctx.save();
-      ctx.font = `700 ${markFs}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
-      ctx.textBaseline = 'middle';
-
-      for (let f = 0; f < count; f += 1) {
-        const fx = leftStart + f * (g.frameW + g.frameGap);
-        const frameNum = String(startNum + runningFrameIdx + f).padStart(2, '0');
-        const insetX = Math.max(2, g.frameW * 0.015);
-        const maxLabelW = g.frameW - insetX * 2;
-
-        // Top outer lane: film stock edge code
-        ctx.textAlign = 'left';
-        ctx.fillStyle = 'rgba(238, 152, 54, 0.86)';
-        const topLabel = f % 2 === 0 ? `${filmStock} ▸` : `SAFETY FILM ${frameNum}`;
-        ctx.fillText(topLabel, fx + insetX, topTextY, maxLabelW);
-
-        // Bottom outer lane: sequential frame number (01A ▸) + right frame index
-        ctx.fillStyle = 'rgba(244, 168, 70, 0.94)';
-        ctx.textAlign = 'left';
-        ctx.fillText(`${frameNum}A ▸`, fx + insetX, botTextY, maxLabelW * 0.65);
-
-        ctx.fillStyle = 'rgba(235, 148, 52, 0.65)';
-        ctx.textAlign = 'right';
-        ctx.fillText(frameNum, fx + g.frameW - insetX, botTextY, maxLabelW * 0.32);
-      }
-      ctx.restore();
-
-      // 5. Locked-aspect photo frames (object-cover, never stretched or squished)
-      for (let f = 0; f < count; f += 1) {
-        const fx = leftStart + f * (g.frameW + g.frameGap);
-        const fy = -g.frameH * 0.5;
-        const assignedId = strip.itemIds[f];
-        const item =
-          (assignedId ? itemById.get(assignedId) : undefined) ??
-          items[(runningFrameIdx + f) % items.length];
-
-        ctx.save();
-        ctx.fillStyle = '#050507';
-        ctx.fillRect(fx - 0.5, fy - 0.5, g.frameW + 1, g.frameH + 1);
-        ctx.beginPath();
-        ctx.rect(fx, fy, g.frameW, g.frameH);
-        ctx.clip();
-        drawCoverImage(ctx, item.canvas, fx, fy, g.frameW, g.frameH, item.focusX, item.focusY);
-        ctx.restore();
-
-        // Subtle inner emulsion gate highlight
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-        ctx.lineWidth = Math.max(0.8, g.frameH * 0.005);
-        ctx.strokeRect(fx, fy, g.frameW, g.frameH);
-        ctx.restore();
-      }
-
-      // 6. Active strip selection guide (preview only)
-      if (opts.showGuides && opts.selectedStripId === strip.id) {
-        const padG = Math.max(4, g.frameH * 0.04);
-        ctx.save();
-        traceRoundedRect(ctx, -halfW - padG, -halfH - padG, g.stripW + padG * 2, g.stripH + padG * 2, stripRad + padG * 0.5);
-        ctx.strokeStyle = '#f5a524';
-        ctx.lineWidth = Math.max(2, 3.2 * scale);
-        ctx.setLineDash([10 * scale, 7 * scale]);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      ctx.restore();
-      runningFrameIdx += count;
-    }
-    return;
-  }
 
   if (config.mode === 'grid') {
     const rects = computeGridCellRects(width, height, config);
