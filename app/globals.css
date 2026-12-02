@@ -4233,25 +4233,33 @@ input:focus-visible {
   /* Keep stage badges, zoom controls & toast inside the safe area between floating top bar & bottom dock */
   .studio-shell.mode-darkroom .stage-badge.top-left,
   .studio-shell.mode-darkroom .stage-badge.top-right {
-    top: 94px;
+    top: 98px;
   }
 
   .studio-shell.mode-darkroom .stage-controls {
-    top: 90px;
+    top: 98px;
     left: 10px;
     right: auto;
     bottom: auto;
     z-index: 25;
-    padding: 2px 5px;
-    gap: 2px;
+    height: 24px;
+    padding: 0 4px;
+    gap: 0;
+    border-radius: 999px;
     background: rgba(15, 17, 22, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
   }
 
   .studio-shell.mode-darkroom .stage-controls .stage-ctrl-btn {
-    padding: 3px 6px;
+    height: 20px;
+    min-height: 20px;
+    min-width: 22px;
+    padding: 0 5px;
+    border-radius: 999px;
     font-size: 11px;
+    line-height: 1;
   }
 
   .studio-shell.mode-darkroom .split-side-tag {
