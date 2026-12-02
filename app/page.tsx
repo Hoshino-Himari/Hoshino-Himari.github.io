@@ -3049,7 +3049,10 @@ export default function Home() {
                     <button
                       type="button"
                       className="split-divider"
-                      style={{ left: `${splitPos}%` }}
+                      style={{
+                        left: `${splitPos}%`,
+                        transform: `translateX(-50%) scaleX(${1 / Math.max(0.5, zoom)})`,
+                      }}
                       aria-label="拖曳調整 Before 與 After 分割線"
                       onPointerDown={(e) => {
                         e.stopPropagation();
@@ -3057,7 +3060,13 @@ export default function Home() {
                         setDraggingSplit(true);
                       }}
                     >
-                      <span className="split-knob">‹ ›</span>
+                      <span
+                        className="split-knob"
+                        style={{
+                          transform: `translate(-50%, -50%) scaleY(${1 / Math.max(0.5, zoom)})`,
+                        }}
+                        aria-hidden="true"
+                      />
                     </button>
                   )}
 
