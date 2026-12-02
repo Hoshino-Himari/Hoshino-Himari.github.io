@@ -3983,6 +3983,13 @@ input:focus-visible {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 30px;
+}
+
+.mobile-frame-inputs-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 30px;
 }
 
 .mobile-frame-input {
@@ -4006,6 +4013,26 @@ input:focus-visible {
   flex: 0 0 108px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
+
+@media (max-width: 960px) {
+  /* Fixed tool-tray heights keep photo preview canvas & batch filmstrip 100% stationary across all tabs and states */
+  .mobile-darkroom-dock .mobile-tool-tray {
+    height: 184px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    box-sizing: border-box;
+  }
+
+  .mobile-collage-dock .mobile-tool-tray {
+    height: 156px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    box-sizing: border-box;
+  }
+}
+
 
 
 

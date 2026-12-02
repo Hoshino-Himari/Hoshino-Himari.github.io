@@ -1050,31 +1050,37 @@ export default function MobileDialDock({
               )}
             </div>
 
-            {/* Row 3: Optional Caption & Custom Date Inputs */}
-            {(frameStyle !== 'none' || dateStamp) && (
-              <div className="mobile-frame-inputs">
-                {frameStyle !== 'none' && (
-                  <input
-                    type="text"
-                    className="mobile-frame-input"
-                    placeholder={`標題（預設：${selectedPreset.nameEn}）`}
-                    value={captionText}
-                    onChange={(e) => onChangeCaptionText(e.target.value)}
-                    disabled={!hasActivePhoto}
-                  />
-                )}
-                {(dateStamp || frameStyle === 'polaroid') && (
-                  <input
-                    type="text"
-                    className="mobile-frame-input date"
-                    placeholder="'26 12 01"
-                    value={effectiveDateText}
-                    onChange={(e) => onChangeDateText(e.target.value)}
-                    disabled={!hasActivePhoto}
-                  />
-                )}
-              </div>
-            )}
+            {/* Row 3: Reserved Fixed-Height Slot for Optional Caption & Custom Date Inputs */}
+            <div className="mobile-frame-inputs">
+              {frameStyle !== 'none' || dateStamp ? (
+                <>
+                  {frameStyle !== 'none' && (
+                    <input
+                      type="text"
+                      className="mobile-frame-input"
+                      placeholder={`標題（預設：${selectedPreset.nameEn}）`}
+                      value={captionText}
+                      onChange={(e) => onChangeCaptionText(e.target.value)}
+                      disabled={!hasActivePhoto}
+                    />
+                  )}
+                  {(dateStamp || frameStyle === 'polaroid') && (
+                    <input
+                      type="text"
+                      className="mobile-frame-input date"
+                      placeholder="'26 12 01"
+                      value={effectiveDateText}
+                      onChange={(e) => onChangeDateText(e.target.value)}
+                      disabled={!hasActivePhoto}
+                    />
+                  )}
+                </>
+              ) : (
+                <span className="mobile-frame-inputs-hint">
+                  選擇相框或開啟日期印記後，可自訂標題與日期
+                </span>
+              )}
+            </div>
           </div>
         )}
       </div>
