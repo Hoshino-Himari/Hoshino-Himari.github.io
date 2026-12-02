@@ -1035,10 +1035,10 @@ export default function Home() {
     if (!activePhoto || !thumbRendererRef.current) return;
     const renderer = thumbRendererRef.current;
 
-    const raf = window.requestAnimationFrame(() => {
+    const drawAllThumbs = () => {
       for (const preset of visiblePresets) {
         const stripTarget = thumbCanvasMapRef.current.get(preset.id);
-        const mobileTarget = mobileTab === 'lut' ? mobileThumbCanvasMapRef.current.get(preset.id) : undefined;
+        const mobileTarget = mobileThumbCanvasMapRef.current.get(preset.id);
         const gridTarget = lutGridOpen ? gridThumbCanvasMapRef.current.get(preset.id) : undefined;
         if (!stripTarget && !mobileTarget && !gridTarget) continue;
         const sampleCat = getSampleCategoryForPreset(preset);
@@ -1075,9 +1075,22 @@ export default function Home() {
           if (gCtx) gCtx.drawImage(rendered, 0, 0);
         }
       }
-    });
+    };
+
+    const raf = window.requestAnimationFrame(drawAllThumbs);
     return () => window.cancelAnimationFrame(raf);
-  }, [studioMode, activePhoto, visiblePresets, sampleCacheVersion, lutCacheVersion, lutGridOpen, mobileTab]);
+  }, [
+    studioMode,
+    activePhoto,
+    activePhotoId,
+    category,
+    photos.length,
+    visiblePresets,
+    sampleCacheVersion,
+    lutCacheVersion,
+    lutGridOpen,
+    mobileTab,
+  ]);
 
   // Select a LUT preset for the currently active photo only (switches matching category sample in sample mode)
   const handleSelectPreset = useCallback(
@@ -2178,7 +2191,9 @@ export default function Home() {
   const allSelected = photos.length > 0 && photos.every((p) => p.selected !== false);
 
   return (
-    <div className={`studio-shell ${studioMode === 'darkroom' ? 'mode-darkroom' : 'mode-collage'}`}>
+    <div
+      className={`studio-shell ${studioMode === 'darkroom' ? 'mode-darkroom' : 'mode-collage'} ${panning ? 'is-stage-panning' : ''} ${isBatchMode ? 'is-batch-mode' : ''}`}
+    >
       {/* ==================== Top Header ==================== */}
       <header className="studio-header">
         <div className="header-left-group">
@@ -2840,22 +2855,8 @@ export default function Home() {
             )}
           </div>
 
-          {/* Batch Filmstrip (shown when >= 2 photos) */}
+          {/* Desktop Batch Filmstrip (shown on > 960px when >= 2 photos) */}
           {isBatchMode && (
-            <>
-              <div className={`mobile-batch-toggle-bar ${mobileBatchOpen ? 'open' : ''}`}>
-                <button
-                  type="button"
-                  className="mobile-batch-toggle-btn"
-                  aria-expanded={mobileBatchOpen}
-                  onClick={() => setMobileBatchOpen((v) => !v)}
-                >
-                  <span>🎞️ 批次膠捲（已挑 {selectedCount}/{photos.length} 張）</span>
-                  <span className="mobile-batch-toggle-caret">
-                    {mobileBatchOpen ? '收合 ▴' : '展開 ▾'}
-                  </span>
-                </button>
-              </div>
               <div
                 className="batch-strip-shell"
                 aria-label="批次修圖膠捲列"
@@ -3033,7 +3034,6 @@ export default function Home() {
                 )}
               </div>
               </div>
-            </>
           )}
 
           {/* Bottom LUT Preset Dock */}
@@ -4069,102 +4069,32 @@ export default function Home() {
           isBatchMode={isBatchMode}
           selectedCount={selectedCount}
           onApplyFrameToSelected={handleApplyFrameToSelected}
-          batchOpen={isBatchMode && mobileBatchOpen}
-          batchPanel={
-            isBatchMode && mobileBatchOpen ? (
-              <div className="mobile-batch-tray" aria-label="手機批次膠捲管理">
-                <div className="mobile-batch-actions-scroll">
-                  <button
-                    type="button"
-                    className="batch-mini-btn"
-                    onClick={handleSelectAllPhotos}
-                    disabled={allSelected}
-                  >
-                    全選
-                  </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn"
-                    onClick={handleDeselectAllPhotos}
-                    disabled={selectedCount === 0}
-                  >
-                    全不選
-                  </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn"
-                    onClick={handleSelectOnlyActive}
-                    disabled={!activePhoto}
-                  >
-                    只選此張
-                  </button>
-                  <button
-                    type="button"
-                    className={`batch-mini-btn ${filterSelectedOnly ? 'active' : ''}`}
-                    aria-pressed={filterSelectedOnly}
-                    onClick={() => {
-                      const next = !filterSelectedOnly;
-                      setFilterSelectedOnly(next);
-                      if (next && activePhoto && activePhoto.selected === false) {
-                        const firstChecked = photos.find((p) => p.selected !== false);
-                        if (firstChecked) setActivePhotoId(firstChecked.id);
-                      }
-                    }}
-                  >
-                    只看已勾選（{selectedCount}）
-                  </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn accent"
-                    onClick={handleSyncAdjustmentsToSelected}
-                    disabled={!activePhoto || selectedCount === 0}
-                  >
-                    套用調色到已勾選（{selectedCount}）
-                  </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn collage-cta"
-                    onClick={() => void handleSendToCollage()}
-                    disabled={!activePhoto || !!busyText}
-                  >
-                    ⊞ 拼貼已勾選（{selectedCount > 0 ? selectedCount : 1}）
-                  </button>
-                  <button
-                    type="button"
-                    className="batch-mini-btn danger"
-                    onClick={handleClearAllPhotos}
-                    disabled={!hasUserPhotos || !!busyText}
-                  >
-                    全部刪除
-                  </button>
-                </div>
-
-                <div className="mobile-batch-strip">
+          miniBatchBar={
+            isBatchMode ? (
+              <div className="mobile-mini-batch-bar" aria-label="手機迷你批次縮圖列">
+                <div className="mobile-mini-batch-strip">
                   {(() => {
                     const stripPhotos = filterSelectedOnly
                       ? photos.filter((p) => p.selected !== false)
                       : photos;
                     if (stripPhotos.length === 0) {
                       return (
-                        <div className="batch-empty-hint">
-                          <span>目前尚未勾選任何照片</span>
-                          <button
-                            type="button"
-                            className="batch-mini-btn"
-                            onClick={() => setFilterSelectedOnly(false)}
-                          >
-                            顯示全部（{photos.length}）
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          className="mobile-mini-empty-btn"
+                          onClick={() => setFilterSelectedOnly(false)}
+                        >
+                          顯示全部（{photos.length}）
+                        </button>
                       );
                     }
                     return stripPhotos.map((photo) => {
                       const isChecked = photo.selected !== false;
                       return (
-                        <div key={photo.id} className="batch-thumb-wrap mobile-batch-thumb-wrap">
+                        <div key={photo.id} className="mobile-mini-thumb-wrap">
                           <button
                             type="button"
-                            className={`batch-check ${isChecked ? 'checked' : ''}`}
+                            className={`mobile-mini-check ${isChecked ? 'checked' : ''}`}
                             role="checkbox"
                             aria-checked={isChecked}
                             aria-label={`${isChecked ? '取消勾選' : '勾選'} ${photo.name}`}
@@ -4177,20 +4107,12 @@ export default function Home() {
                           </button>
                           <button
                             type="button"
-                            className={`batch-thumb mobile-batch-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
+                            className={`mobile-mini-thumb ${photo.id === activePhoto?.id ? 'active' : ''} ${isChecked ? '' : 'unselected'}`}
                             onClick={() => setActivePhotoId(photo.id)}
                             title={photo.name}
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
                             <img src={photo.thumbUrl} alt={photo.name} draggable={false} />
-                          </button>
-                          <button
-                            type="button"
-                            className="batch-remove"
-                            aria-label={`移除 ${photo.name}`}
-                            onClick={() => handleRemovePhoto(photo.id)}
-                          >
-                            ×
                           </button>
                         </div>
                       );
@@ -4198,23 +4120,121 @@ export default function Home() {
                   })()}
                   <button
                     type="button"
-                    className="batch-add-btn mobile-batch-add-btn"
+                    className="mobile-mini-add-btn"
                     title="加入更多照片"
+                    aria-label="加入更多照片"
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    +
+                    ＋
                   </button>
                 </div>
 
-                <div className="mobile-batch-foot-hint">
-                  <span>點擊縮圖切換照片 · 點下方任一功能鍵返回修圖</span>
+                <div className="mobile-mini-batch-menu-wrap">
                   <button
                     type="button"
-                    className="mobile-batch-close-chip"
-                    onClick={() => setMobileBatchOpen(false)}
+                    className={`mobile-mini-batch-btn ${mobileBatchOpen ? 'open' : ''}`}
+                    aria-expanded={mobileBatchOpen}
+                    aria-haspopup="menu"
+                    onClick={() => setMobileBatchOpen((v) => !v)}
                   >
-                    完成
+                    <span>批次</span>
+                    <span className="mobile-mini-batch-count">
+                      {selectedCount}/{photos.length}
+                    </span>
+                    <span className="mobile-mini-batch-caret">▾</span>
                   </button>
+
+                  {mobileBatchOpen && (
+                    <>
+                      <div
+                        className="mobile-mini-batch-menu-backdrop"
+                        aria-hidden="true"
+                        onClick={() => setMobileBatchOpen(false)}
+                      />
+                      <div className="mobile-mini-batch-popover" role="menu" aria-label="批次操作選單">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="mobile-popover-item"
+                          disabled={allSelected}
+                          onClick={() => {
+                            handleSelectAllPhotos();
+                            setMobileBatchOpen(false);
+                          }}
+                        >
+                          <span>全選</span>
+                          <small>{photos.length} 張</small>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="mobile-popover-item"
+                          disabled={selectedCount === 0}
+                          onClick={() => {
+                            handleDeselectAllPhotos();
+                            setMobileBatchOpen(false);
+                          }}
+                        >
+                          <span>全不選</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="mobile-popover-item"
+                          disabled={!activePhoto}
+                          onClick={() => {
+                            handleSelectOnlyActive();
+                            setMobileBatchOpen(false);
+                          }}
+                        >
+                          <span>只選此張</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`mobile-popover-item ${filterSelectedOnly ? 'accent' : ''}`}
+                          onClick={() => {
+                            const next = !filterSelectedOnly;
+                            setFilterSelectedOnly(next);
+                            if (next && activePhoto && activePhoto.selected === false) {
+                              const firstChecked = photos.find((p) => p.selected !== false);
+                              if (firstChecked) setActivePhotoId(firstChecked.id);
+                            }
+                            setMobileBatchOpen(false);
+                          }}
+                        >
+                          <span>{filterSelectedOnly ? '✓ 只看已勾選' : '只看已勾選'}</span>
+                          <small>{selectedCount} 張</small>
+                        </button>
+                        <div className="mobile-popover-divider" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="mobile-popover-item accent"
+                          disabled={!activePhoto || selectedCount === 0}
+                          onClick={() => {
+                            handleSyncAdjustmentsToSelected();
+                            setMobileBatchOpen(false);
+                          }}
+                        >
+                          <span>套用調色到已勾選</span>
+                          <small>{selectedCount} 張</small>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="mobile-popover-item danger"
+                          disabled={!activePhoto}
+                          onClick={() => {
+                            if (activePhoto) handleRemovePhoto(activePhoto.id);
+                            setMobileBatchOpen(false);
+                          }}
+                        >
+                          <span>刪除目前照片</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             ) : null

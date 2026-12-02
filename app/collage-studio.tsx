@@ -4,15 +4,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import CameraDial from './CameraDial';
 import { MobileHScroll } from './MobileDialDock';
 import {
-  COLLAGE_ASPECTS,
+  COLLAGE_BASE_ASPECTS,
   COLLAGE_BG_SWATCHES,
   COLLAGE_SHAPES,
   GRID_LAYOUTS,
+  getCollageBaseAspect,
   getCollageDimensions,
   hitTestGridCell,
   hitTestShapedLayer,
   randomizeShapedCollage,
   renderCollageCanvas,
+  swapCollageAspect,
   type CollageConfig,
   type CollageItem,
   type CollageShapeId,
@@ -528,20 +530,45 @@ export function CollageStudio({
         </div>
 
         <div className="inspector-scroll">
-          {/* Output Aspect Ratio */}
+          {/* Output Aspect Ratio (6 base ratios + landscape/portrait swap) */}
           <div className="collage-section">
-            <span className="control-label">畫布比例</span>
+            <div className="slider-row-head">
+              <span className="control-label">畫布比例</span>
+              <button
+                type="button"
+                className="collage-swap-btn"
+                disabled={config.aspect === '1:1'}
+                onClick={() =>
+                  onConfigChange((prev) => ({
+                    ...prev,
+                    aspect: swapCollageAspect(prev.aspect),
+                  }))
+                }
+                title={config.aspect === '1:1' ? '1:1 正方形無需切換直橫' : '互換直式與橫式畫布比例'}
+              >
+                ⇄ 直橫切換
+              </button>
+            </div>
             <div className="collage-pill-row">
-              {COLLAGE_ASPECTS.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className={`collage-pill ${config.aspect === a.id ? 'active' : ''}`}
-                  onClick={() => onConfigChange((prev) => ({ ...prev, aspect: a.id }))}
-                >
-                  {a.label}
-                </button>
-              ))}
+              {COLLAGE_BASE_ASPECTS.map((base) => {
+                const isActive = getCollageBaseAspect(config.aspect) === base.id;
+                const displayLabel = isActive ? config.aspect : base.defaultAspect;
+                return (
+                  <button
+                    key={base.id}
+                    type="button"
+                    className={`collage-pill ${isActive ? 'active' : ''}`}
+                    onClick={() =>
+                      onConfigChange((prev) => ({
+                        ...prev,
+                        aspect: isActive ? swapCollageAspect(prev.aspect) : base.defaultAspect,
+                      }))
+                    }
+                  >
+                    {displayLabel}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -877,21 +904,44 @@ export function CollageStudio({
                 )}
               </div>
 
-              {/* Aspect Ratio Pills (1:1 / 4:5 / 9:16 / 3:2 / 16:9) */}
+              {/* Aspect Ratio Pills (6 base ratios + ⇄ landscape/portrait toggle) */}
               <div className="mobile-subbar">
                 <span className="mobile-export-label">比例</span>
                 <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="畫布比例">
-                  {COLLAGE_ASPECTS.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className={`mobile-chip-btn ${config.aspect === a.id ? 'active' : ''}`}
-                      onClick={() => onConfigChange((prev) => ({ ...prev, aspect: a.id }))}
-                    >
-                      {a.label}
-                    </button>
-                  ))}
+                  {COLLAGE_BASE_ASPECTS.map((base) => {
+                    const isActive = getCollageBaseAspect(config.aspect) === base.id;
+                    const displayLabel = isActive ? config.aspect : base.defaultAspect;
+                    return (
+                      <button
+                        key={base.id}
+                        type="button"
+                        className={`mobile-chip-btn ${isActive ? 'active' : ''}`}
+                        onClick={() =>
+                          onConfigChange((prev) => ({
+                            ...prev,
+                            aspect: isActive ? swapCollageAspect(prev.aspect) : base.defaultAspect,
+                          }))
+                        }
+                      >
+                        {displayLabel}
+                      </button>
+                    );
+                  })}
                 </MobileHScroll>
+                <button
+                  type="button"
+                  className="mobile-chip-btn mobile-aspect-swap-btn"
+                  disabled={config.aspect === '1:1'}
+                  onClick={() =>
+                    onConfigChange((prev) => ({
+                      ...prev,
+                      aspect: swapCollageAspect(prev.aspect),
+                    }))
+                  }
+                  aria-label="切換直橫比例"
+                >
+                  ⇄ 直橫
+                </button>
               </div>
 
               {config.mode === 'grid' ? (
