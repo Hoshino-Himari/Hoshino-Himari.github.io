@@ -101,6 +101,23 @@ const SUPPORTED_IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
 type InspectorTab = 'color' | 'crop' | 'film' | 'export';
 
+type PhotoFrameSettings = {
+  frameStyle: FrameStyle;
+  dateStamp: boolean;
+  showExif: boolean;
+  captionText: string;
+  /** Custom user-edited date text; empty string means auto-use EXIF date or today's quartz date */
+  dateText: string;
+};
+
+const DEFAULT_PHOTO_FRAME: PhotoFrameSettings = {
+  frameStyle: 'none',
+  dateStamp: false,
+  showExif: true,
+  captionText: '',
+  dateText: '',
+};
+
 type PhotoItem = {
   id: string;
   name: string;
@@ -119,6 +136,7 @@ type PhotoItem = {
   presetId: string;
   adjustments: ShaderAdjustments;
   crop: CropState;
+  frame: PhotoFrameSettings;
   exif?: PhotoExif;
 };
 
@@ -127,6 +145,7 @@ type EditSnapshot = {
   adjustments: ShaderAdjustments;
   photoId: string;
   crop: CropState;
+  frame: PhotoFrameSettings;
 };
 
 type FileSystemWritableLike = {
@@ -311,12 +330,6 @@ export default function Home() {
   const [cropDrag, setCropDrag] = useState<CropHandle | null>(null);
   const [straightening, setStraightening] = useState(false);
 
-  const [frameStyle, setFrameStyle] = useState<FrameStyle>('none');
-  const [showExif, setShowExif] = useState(true);
-  const [dateStamp, setDateStamp] = useState(false);
-  const [dateText, setDateText] = useState(() => formatQuartzDate());
-  const [dateManuallyEdited, setDateManuallyEdited] = useState(false);
-  const [captionText, setCaptionText] = useState('');
   const [exportFormat, setExportFormat] = useState<ExportFormat>('image/jpeg');
 
   const [relightOpen, setRelightOpen] = useState(false);
@@ -527,6 +540,7 @@ export default function Home() {
           presetId: BUILTIN_PRESETS[0].id,
           adjustments: { ...INITIAL_DEFAULT_ADJUSTMENTS },
           crop: createDefaultCropState(),
+          frame: { ...DEFAULT_PHOTO_FRAME },
         };
         sampleCacheRef.current.set(sampleCat, item);
         sampleLoadingRef.current.delete(sampleCat);
@@ -597,23 +611,55 @@ export default function Home() {
 
   const isCropMode = inspectorTab === 'crop';
   const activeCrop = activePhoto?.crop ?? DEFAULT_CROP_STATE;
+  const activeFrame = activePhoto?.frame ?? DEFAULT_PHOTO_FRAME;
+  const { frameStyle, dateStamp, showExif, captionText, dateText } = activeFrame;
 
-  const getEffectiveDateText = useCallback(
-    (photo: PhotoItem | null) => {
-      if (dateManuallyEdited) return dateText;
-      return formatExifQuartzDate(photo?.exif) ?? dateText;
+  const updateActiveFrame = useCallback(
+    (patch: Partial<PhotoFrameSettings>) => {
+      updateActivePhoto((p) => ({
+        ...p,
+        frame: { ...(p.frame ?? DEFAULT_PHOTO_FRAME), ...patch },
+      }));
     },
-    [dateManuallyEdited, dateText],
+    [updateActivePhoto],
   );
 
-  const getEffectiveExifText = useCallback(
-    (photo: PhotoItem | null) => {
-      if (!showExif) return '';
-      if (frameStyle !== 'gallery' && frameStyle !== 'polaroid') return '';
-      return formatExifSummary(photo?.exif);
-    },
-    [showExif, frameStyle],
-  );
+  const handleApplyFrameToSelected = useCallback(() => {
+    if (!activePhoto) return;
+    const src = activePhoto.frame ?? DEFAULT_PHOTO_FRAME;
+    let count = 0;
+    setPhotos((prev) =>
+      prev.map((p) => {
+        if (p.isSample || p.selected === false) return p;
+        count += 1;
+        return {
+          ...p,
+          frame: {
+            ...(p.frame ?? DEFAULT_PHOTO_FRAME),
+            frameStyle: src.frameStyle,
+            dateStamp: src.dateStamp,
+            showExif: src.showExif,
+            captionText: src.captionText,
+            dateText: src.dateText,
+          },
+        };
+      }),
+    );
+    showToast(`已套用相框與印記設定至已勾選照片（${Math.max(1, count)} 張）`);
+  }, [activePhoto, showToast]);
+
+  const getEffectiveDateText = useCallback((photo: PhotoItem | null) => {
+    const customDate = photo?.frame?.dateText?.trim();
+    if (customDate) return customDate;
+    return formatExifQuartzDate(photo?.exif) ?? formatQuartzDate();
+  }, []);
+
+  const getEffectiveExifText = useCallback((photo: PhotoItem | null) => {
+    const f = photo?.frame ?? DEFAULT_PHOTO_FRAME;
+    if (!f.showExif) return '';
+    if (f.frameStyle !== 'gallery' && f.frameStyle !== 'polaroid') return '';
+    return formatExifSummary(photo?.exif);
+  }, []);
 
   // Sync Undo/Redo history independently per photo (debounced 280ms so continuous drags merge into 1 step)
   const syncHistoryNavForPhoto = useCallback((photoId: string | null) => {
@@ -661,6 +707,7 @@ export default function Home() {
           presetId: snap.presetId,
           adjustments: { ...snap.adjustments },
           crop: { ...snap.crop, rect: { ...snap.crop.rect } },
+          frame: { ...snap.frame },
         };
         if (updated.isSample && updated.sampleCategory) {
           sampleCacheRef.current.set(updated.sampleCategory, updated);
@@ -716,6 +763,7 @@ export default function Home() {
       adjustments: { ...adjustments },
       photoId,
       crop: { ...activeCrop, rect: { ...activeCrop.rect } },
+      frame: { ...activeFrame },
     };
     latestSnapshotRef.current = snap;
 
@@ -737,7 +785,7 @@ export default function Home() {
         historyDebounceRef.current = null;
       }
     };
-  }, [activePhoto, activeCrop, selectedPresetId, adjustments, pushPhotoSnapshot]);
+  }, [activePhoto, activeCrop, activeFrame, selectedPresetId, adjustments, pushPhotoSnapshot]);
 
   const handleDialDragStart = useCallback(() => {
     isDialDraggingRef.current = true;
@@ -765,7 +813,7 @@ export default function Home() {
     setMobileTab(tab);
     if (tab === 'crop') setInspectorTab('crop');
     else if (tab === 'film') setInspectorTab('film');
-    else if (tab === 'export') setInspectorTab('export');
+    else if (tab === 'frame') setInspectorTab('export');
     else setInspectorTab('color');
   }, []);
 
@@ -1207,6 +1255,7 @@ export default function Home() {
           presetId: basePreset.id,
           adjustments: createDefaultAdjustmentsForPreset(basePreset),
           crop: createDefaultCropState(),
+          frame: { ...DEFAULT_PHOTO_FRAME },
           exif,
         });
       } catch {
@@ -1293,6 +1342,7 @@ export default function Home() {
         presetId: selectedPreset.id,
         adjustments: createDefaultAdjustmentsForPreset(selectedPreset),
         crop: createDefaultCropState(),
+        frame: { ...DEFAULT_PHOTO_FRAME },
       };
       sampleCacheRef.current.set(targetSampleCat, freshSample);
       setPhotos([freshSample]);
@@ -1463,11 +1513,13 @@ export default function Home() {
       prev.map((p) => {
         if (p.isSample || p.selected === false) return p;
         // Record pre-sync and post-sync snapshots so each photo can still Undo
+        const curFrame = { ...(p.frame ?? DEFAULT_PHOTO_FRAME) };
         pushPhotoSnapshot({
           photoId: p.id,
           presetId: p.presetId,
           adjustments: { ...p.adjustments },
           crop: { ...p.crop, rect: { ...p.crop.rect } },
+          frame: curFrame,
         });
         const nextAdj: ShaderAdjustments = {
           ...srcAdj,
@@ -1480,6 +1532,7 @@ export default function Home() {
             presetId: srcPresetId,
             adjustments: nextAdj,
             crop: { ...p.crop, rect: { ...p.crop.rect } },
+            frame: curFrame,
           },
           activePhoto.id,
         );
@@ -1658,11 +1711,12 @@ export default function Home() {
       }
       renderer.invalidateSource();
       renderer.render(source, outW, outH, lut, `${photoPreset.id}:export`, photo.adjustments);
-      if (frameStyle !== 'none' || dateStamp) {
+      const pFrame = photo.frame ?? DEFAULT_PHOTO_FRAME;
+      if (pFrame.frameStyle !== 'none' || pFrame.dateStamp) {
         const framed = composeFramedCanvas(exportCanvas, {
-          frame: frameStyle,
-          dateStamp,
-          caption: captionText || photoPreset.nameEn,
+          frame: pFrame.frameStyle,
+          dateStamp: pFrame.dateStamp,
+          caption: pFrame.captionText || photoPreset.nameEn,
           dateText: getEffectiveDateText(photo),
           exifText: getEffectiveExifText(photo),
         });
@@ -2128,7 +2182,10 @@ export default function Home() {
       <header className="studio-header">
         <div className="header-left-group">
           <div className="brand-group">
-            <div className="brand-mark" aria-hidden="true">F</div>
+            <div className="brand-mark">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/brand-mark.png" alt="濾光室 Filterroom" className="brand-mark-img" draggable={false} />
+            </div>
             <div className="brand-text">
               <h1>
                 濾光室<span className="brand-en"> Filterroom</span>
@@ -2320,23 +2377,38 @@ export default function Home() {
               type="button"
               className="btn-primary mobile-hdr-btn"
               disabled={!activePhoto || !!busyText}
+              aria-expanded={mobileExportMenuOpen}
               onClick={() => {
                 setMobileMoreMenuOpen(false);
-                if (!isBatchMode) {
-                  void handleExportSingle();
-                } else {
-                  setMobileExportMenuOpen((v) => !v);
-                }
+                setMobileExportMenuOpen((v) => !v);
               }}
             >
-              {busyText ? '處理中…' : isBatchMode ? '匯出 ▾' : '匯出 ↓'}
+              {busyText ? '處理中…' : '匯出 ▾'}
             </button>
-            {mobileExportMenuOpen && isBatchMode && (
+            {mobileExportMenuOpen && (
               <div className="mobile-popover-menu" role="menu" aria-label="匯出選項">
+                <div className="mobile-popover-format-row" role="group" aria-label="輸出格式">
+                  {(
+                    [
+                      ['image/jpeg', 'JPG'],
+                      ['image/png', 'PNG'],
+                      ['image/webp', 'WebP'],
+                    ] as const
+                  ).map(([mime, label]) => (
+                    <button
+                      key={mime}
+                      type="button"
+                      className={`mobile-popover-format-btn ${exportFormat === mime ? 'active' : ''}`}
+                      onClick={() => setExportFormat(mime)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   role="menuitem"
-                  className="mobile-popover-item"
+                  className={`mobile-popover-item ${!isBatchMode ? 'accent' : ''}`}
                   onClick={() => {
                     setMobileExportMenuOpen(false);
                     void handleExportSingle();
@@ -2345,46 +2417,62 @@ export default function Home() {
                   <span>下載此張</span>
                   <small>{activePhoto?.name}</small>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mobile-popover-item accent"
-                  disabled={selectedCount === 0}
-                  onClick={() => {
-                    setMobileExportMenuOpen(false);
-                    void handleExportBatchDirect();
-                  }}
-                >
-                  <span>逐張下載（{selectedCount} 張）</span>
-                  <small>免解壓縮</small>
-                </button>
+                {isBatchMode && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mobile-popover-item accent"
+                      disabled={selectedCount === 0}
+                      onClick={() => {
+                        setMobileExportMenuOpen(false);
+                        void handleExportBatchDirect();
+                      }}
+                    >
+                      <span>逐張下載（{selectedCount} 張）</span>
+                      <small>免解壓縮</small>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mobile-popover-item"
+                      disabled={selectedCount === 0}
+                      onClick={() => {
+                        setMobileExportMenuOpen(false);
+                        void handleExportBatchZip();
+                      }}
+                    >
+                      <span>打包 ZIP（{selectedCount} 張）</span>
+                      <small>單一壓縮檔</small>
+                    </button>
+                    {canPickDirectory && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mobile-popover-item"
+                        disabled={selectedCount === 0}
+                        onClick={() => {
+                          setMobileExportMenuOpen(false);
+                          void handleExportToDirectory();
+                        }}
+                      >
+                        <span>📁 存到資料夾（{selectedCount} 張）</span>
+                      </button>
+                    )}
+                  </>
+                )}
                 <button
                   type="button"
                   role="menuitem"
                   className="mobile-popover-item"
-                  disabled={selectedCount === 0}
                   onClick={() => {
                     setMobileExportMenuOpen(false);
-                    void handleExportBatchZip();
+                    void handleExportCube();
                   }}
                 >
-                  <span>打包 ZIP（{selectedCount} 張）</span>
-                  <small>單一壓縮檔</small>
+                  <span>匯出 .cube 3D LUT</span>
+                  <small>目前調色配方</small>
                 </button>
-                {canPickDirectory && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="mobile-popover-item"
-                    disabled={selectedCount === 0}
-                    onClick={() => {
-                      setMobileExportMenuOpen(false);
-                      void handleExportToDirectory();
-                    }}
-                  >
-                    <span>📁 存到資料夾（{selectedCount} 張）</span>
-                  </button>
-                )}
               </div>
             )}
           </div>
@@ -3711,14 +3799,14 @@ export default function Home() {
             {inspectorTab === 'export' && (
               <>
                 <div className="control-block">
-                  <span className="control-label">底片相框樣式</span>
+                  <span className="control-label">底片相框樣式（單張獨立記憶）</span>
                   <div className="frame-grid">
                     {FRAME_OPTIONS.map((opt) => (
                       <button
                         key={opt.id}
                         type="button"
                         className={`frame-option ${frameStyle === opt.id ? 'active' : ''}`}
-                        onClick={() => setFrameStyle(opt.id)}
+                        onClick={() => updateActiveFrame({ frameStyle: opt.id })}
                       >
                         <strong>{opt.title}</strong>
                         <span>{opt.sub}</span>
@@ -3731,7 +3819,7 @@ export default function Home() {
                       className="text-field"
                       placeholder={`相框標題（預設：${selectedPreset.nameEn}）`}
                       value={captionText}
-                      onChange={(e) => setCaptionText(e.target.value)}
+                      onChange={(e) => updateActiveFrame({ captionText: e.target.value })}
                     />
                   )}
                   {(frameStyle === 'gallery' || frameStyle === 'polaroid') && (
@@ -3746,7 +3834,7 @@ export default function Home() {
                           role="switch"
                           aria-checked={showExif}
                           className={`switch-btn ${showExif ? 'on' : ''}`}
-                          onClick={() => setShowExif((v) => !v)}
+                          onClick={() => updateActiveFrame({ showExif: !showExif })}
                         />
                       </div>
                       {showExif && (
@@ -3764,7 +3852,7 @@ export default function Home() {
                     <div className="toggle-row-info">
                       <strong>底片機日期印記</strong>
                       <span>
-                        {!dateManuallyEdited && formatExifQuartzDate(activePhoto?.exif)
+                        {!dateText.trim() && formatExifQuartzDate(activePhoto?.exif)
                           ? '已自動套用照片 EXIF 真實拍攝日期'
                           : '經典橘紅石英發光日期'}
                       </span>
@@ -3774,20 +3862,28 @@ export default function Home() {
                       role="switch"
                       aria-checked={dateStamp}
                       className={`switch-btn ${dateStamp ? 'on' : ''}`}
-                      onClick={() => setDateStamp((v) => !v)}
+                      onClick={() => updateActiveFrame({ dateStamp: !dateStamp })}
                     />
                   </div>
                   {(dateStamp || frameStyle === 'polaroid') && (
                     <input
                       type="text"
                       className="text-field"
-                      value={activePhoto ? getEffectiveDateText(activePhoto) : dateText}
-                      onChange={(e) => {
-                        setDateManuallyEdited(true);
-                        setDateText(e.target.value);
-                      }}
+                      value={dateText || (activePhoto ? getEffectiveDateText(activePhoto) : '')}
+                      onChange={(e) => updateActiveFrame({ dateText: e.target.value })}
                       placeholder="'26 11 29"
                     />
+                  )}
+                  {isBatchMode && selectedCount > 1 && (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-full"
+                      style={{ marginTop: 8 }}
+                      onClick={handleApplyFrameToSelected}
+                      disabled={!activePhoto}
+                    >
+                      套用相框設定到已勾選（{selectedCount} 張）
+                    </button>
                   )}
                 </div>
 
@@ -3958,20 +4054,18 @@ export default function Home() {
           onFlip={handleFlip}
           onResetCrop={handleResetCrop}
           frameStyle={frameStyle}
-          onSelectFrameStyle={setFrameStyle}
+          onSelectFrameStyle={(style) => updateActiveFrame({ frameStyle: style })}
           showExif={showExif}
-          onToggleShowExif={() => setShowExif((v) => !v)}
+          onToggleShowExif={() => updateActiveFrame({ showExif: !showExif })}
           dateStamp={dateStamp}
-          onToggleDateStamp={() => setDateStamp((v) => !v)}
-          exportFormat={exportFormat}
-          onSelectExportFormat={setExportFormat}
+          onToggleDateStamp={() => updateActiveFrame({ dateStamp: !dateStamp })}
+          captionText={captionText}
+          onChangeCaptionText={(val) => updateActiveFrame({ captionText: val })}
+          effectiveDateText={dateText || (activePhoto ? getEffectiveDateText(activePhoto) : '')}
+          onChangeDateText={(val) => updateActiveFrame({ dateText: val })}
           isBatchMode={isBatchMode}
           selectedCount={selectedCount}
-          busyText={busyText}
-          onExportPrimary={() =>
-            isBatchMode ? void handleExportBatchDirect() : void handleExportSingle()
-          }
-          onExportCube={() => void handleExportCube()}
+          onApplyFrameToSelected={handleApplyFrameToSelected}
         />
       )}
 

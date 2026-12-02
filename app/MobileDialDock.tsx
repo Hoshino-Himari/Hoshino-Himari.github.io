@@ -85,8 +85,7 @@ export function MobileHScroll({
   );
 }
 
-export type MobileTabId = 'lut' | 'light' | 'film' | 'crop' | 'export';
-type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
+export type MobileTabId = 'lut' | 'light' | 'film' | 'crop' | 'frame';
 
 type NumericAdjustmentKey = {
   [K in keyof ShaderAdjustments]: ShaderAdjustments[K] extends number ? K : never;
@@ -368,11 +367,12 @@ function NavIcon({ id }: { id: MobileTabId }) {
           <path d="M3.5 7H17v13.5" />
         </svg>
       );
-    case 'export':
+    case 'frame':
       return (
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M12 4v11M8 11l4 4 4-4" />
-          <path d="M5 17.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-1.5" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+          <rect x="3.5" y="4" width="17" height="16" rx="2" />
+          <rect x="6.5" y="7" width="11" height="8.5" rx="0.8" />
+          <path d="M8.5 18h7" strokeLinecap="round" />
         </svg>
       );
   }
@@ -415,20 +415,20 @@ export type MobileDialDockProps = {
   onRotate90: (delta: 90 | -90) => void;
   onFlip: (axis: 'h' | 'v') => void;
   onResetCrop: () => void;
-  // Export
+  // Frame & Stamps (per-photo)
   frameStyle: FrameStyle;
   onSelectFrameStyle: (style: FrameStyle) => void;
   showExif: boolean;
   onToggleShowExif: () => void;
   dateStamp: boolean;
   onToggleDateStamp: () => void;
-  exportFormat: ExportFormat;
-  onSelectExportFormat: (fmt: ExportFormat) => void;
+  captionText: string;
+  onChangeCaptionText: (val: string) => void;
+  effectiveDateText: string;
+  onChangeDateText: (val: string) => void;
   isBatchMode: boolean;
   selectedCount: number;
-  busyText: string;
-  onExportPrimary: () => void;
-  onExportCube: () => void;
+  onApplyFrameToSelected: () => void;
 };
 
 export default function MobileDialDock({
@@ -470,13 +470,13 @@ export default function MobileDialDock({
   onToggleShowExif,
   dateStamp,
   onToggleDateStamp,
-  exportFormat,
-  onSelectExportFormat,
+  captionText,
+  onChangeCaptionText,
+  effectiveDateText,
+  onChangeDateText,
   isBatchMode,
   selectedCount,
-  busyText,
-  onExportPrimary,
-  onExportCube,
+  onApplyFrameToSelected,
 }: MobileDialDockProps) {
   const [activeLightTool, setActiveLightTool] = useState<LightToolId>('exposure');
   const [activeRelightSub, setActiveRelightSub] = useState<RelightSubKey>('relightSubject');
@@ -503,7 +503,7 @@ export default function MobileDialDock({
     { id: 'light', label: '光影' },
     { id: 'film', label: '質感' },
     { id: 'crop', label: '裁切' },
-    { id: 'export', label: '匯出' },
+    { id: 'frame', label: '相框' },
   ];
 
   return (
@@ -994,7 +994,7 @@ export default function MobileDialDock({
           </div>
         )}
 
-        {mobileTab === 'export' && (
+        {mobileTab === 'frame' && (
           <div className="mobile-export-panel">
             {/* Row 1: Frame Styles */}
             <div className="mobile-export-row">
@@ -1006,6 +1006,7 @@ export default function MobileDialDock({
                     type="button"
                     className={`mobile-chip-btn ${frameStyle === opt.id ? 'active' : ''}`}
                     onClick={() => onSelectFrameStyle(opt.id)}
+                    disabled={!hasActivePhoto}
                   >
                     {opt.label}
                   </button>
@@ -1013,7 +1014,7 @@ export default function MobileDialDock({
               </div>
             </div>
 
-            {/* Row 2: Toggles (Date Stamp, EXIF) + Output Format */}
+            {/* Row 2: Toggles (Date Stamp, EXIF) + Apply to Selected in Batch Mode */}
             <div className="mobile-export-row">
               <div className="mobile-export-toggles">
                 <button
@@ -1022,6 +1023,7 @@ export default function MobileDialDock({
                   aria-checked={dateStamp}
                   className={`mobile-chip-btn ${dateStamp ? 'active' : ''}`}
                   onClick={onToggleDateStamp}
+                  disabled={!hasActivePhoto}
                 >
                   {dateStamp ? '● 日期印記' : '○ 日期印記'}
                 </button>
@@ -1031,53 +1033,48 @@ export default function MobileDialDock({
                   aria-checked={showExif}
                   className={`mobile-chip-btn ${showExif ? 'active' : ''}`}
                   onClick={onToggleShowExif}
+                  disabled={!hasActivePhoto || (frameStyle !== 'gallery' && frameStyle !== 'polaroid')}
                 >
                   {showExif ? '● EXIF' : '○ EXIF'}
                 </button>
               </div>
-              <div className="mobile-export-formats" role="group" aria-label="輸出格式">
-                {(
-                  [
-                    ['image/jpeg', 'JPG'],
-                    ['image/png', 'PNG'],
-                    ['image/webp', 'WebP'],
-                  ] as const
-                ).map(([mime, label]) => (
-                  <button
-                    key={mime}
-                    type="button"
-                    className={`mobile-chip-btn ${exportFormat === mime ? 'active' : ''}`}
-                    onClick={() => onSelectExportFormat(mime)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              {isBatchMode && selectedCount > 1 && (
+                <button
+                  type="button"
+                  className="mobile-chip-btn active"
+                  onClick={onApplyFrameToSelected}
+                  disabled={!hasActivePhoto}
+                >
+                  套用到已勾選 ({selectedCount})
+                </button>
+              )}
             </div>
 
-            {/* Row 3: Primary Export & .cube Export */}
-            <div className="mobile-export-cta-row">
-              <button
-                type="button"
-                className="btn-primary mobile-export-primary"
-                onClick={onExportPrimary}
-                disabled={!hasActivePhoto || !!busyText || (isBatchMode && selectedCount === 0)}
-              >
-                {busyText
-                  ? busyText
-                  : isBatchMode && selectedCount > 1
-                    ? `逐張下載（${selectedCount} 張）↓`
-                    : '下載高畫質成品 ↓'}
-              </button>
-              <button
-                type="button"
-                className="btn-secondary mobile-export-cube"
-                onClick={onExportCube}
-                disabled={!hasActivePhoto}
-              >
-                匯出 .cube
-              </button>
-            </div>
+            {/* Row 3: Optional Caption & Custom Date Inputs */}
+            {(frameStyle !== 'none' || dateStamp) && (
+              <div className="mobile-frame-inputs">
+                {frameStyle !== 'none' && (
+                  <input
+                    type="text"
+                    className="mobile-frame-input"
+                    placeholder={`標題（預設：${selectedPreset.nameEn}）`}
+                    value={captionText}
+                    onChange={(e) => onChangeCaptionText(e.target.value)}
+                    disabled={!hasActivePhoto}
+                  />
+                )}
+                {(dateStamp || frameStyle === 'polaroid') && (
+                  <input
+                    type="text"
+                    className="mobile-frame-input date"
+                    placeholder="'26 12 01"
+                    value={effectiveDateText}
+                    onChange={(e) => onChangeDateText(e.target.value)}
+                    disabled={!hasActivePhoto}
+                  />
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
