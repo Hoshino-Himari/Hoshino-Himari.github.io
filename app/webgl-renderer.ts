@@ -85,6 +85,8 @@ uniform float uRelightDepth;
 uniform float uGrain;
 uniform float uGrainSize;
 uniform float uHalation;
+uniform float uHalationMode;
+uniform float uHalationRadius;
 uniform float uVignette;
 uniform float uLeakStyle;
 uniform float uLeakIntensity;
@@ -379,31 +381,58 @@ void main() {
     col = clamp(col + vec3(hp * uSharpen * 1.15 * edgeMask), 0.0, 1.0);
   }
 
-  // 8. Film Halation / Soft Highlight Glow (8-tap radial bright gather)
+  // 8. Dual-Mode Optical Glow: Film Red Halation (0) & Black Pro-Mist (1) with 3-ring staggered 24-tap gather
   if (uHalation > 0.001) {
-    vec3 glow = vec3(0.0);
-    float r1 = 3.5;
-    float r2 = 8.0;
-    vec2 offsets[8];
-    offsets[0] = vec2( r1,  0.0);
-    offsets[1] = vec2(-r1,  0.0);
-    offsets[2] = vec2( 0.0,  r1);
-    offsets[3] = vec2( 0.0, -r1);
-    offsets[4] = vec2( r2,  r2);
-    offsets[5] = vec2(-r2,  r2);
-    offsets[6] = vec2( r2, -r2);
-    offsets[7] = vec2(-r2, -r2);
+    float aspectRatio = uTexelSize.y / max(uTexelSize.x, 1e-6);
+    vec2 uvScale = aspectRatio >= 1.0 ? vec2(1.0 / aspectRatio, 1.0) : vec2(1.0, aspectRatio);
+    float baseSpan = 0.0045 + clamp(uHalationRadius, 0.2, 1.0) * 0.024;
+    float isProMist = step(0.5, uHalationMode);
+    float thLow = mix(0.66, 0.55, isProMist);
+    float thHigh = mix(0.96, 0.94, isProMist);
+
+    vec3 ring1 = vec3(0.0);
+    vec3 ring2 = vec3(0.0);
+    vec3 ring3 = vec3(0.0);
 
     for (int i = 0; i < 8; i++) {
-      vec3 s = texture2D(uImage, clamp(vUv + offsets[i] * uTexelSize, 0.0, 1.0)).rgb;
-      float sl = getLuma(s);
-      float mask = smoothstep(0.68, 0.96, sl);
-      glow += s * mask;
+      float fi = float(i);
+      // Ring 1 (inner, tight core)
+      float a1 = fi * 0.78539816;
+      vec2 d1 = vec2(cos(a1), sin(a1)) * (baseSpan * 0.26) * uvScale;
+      vec3 s1 = texture2D(uImage, clamp(vUv + d1, 0.0, 1.0)).rgb;
+      ring1 += s1 * smoothstep(thLow, thHigh, getLuma(s1));
+
+      // Ring 2 (mid, staggered by pi/8)
+      float a2 = fi * 0.78539816 + 0.39269908;
+      vec2 d2 = vec2(cos(a2), sin(a2)) * (baseSpan * 0.58) * uvScale;
+      vec3 s2 = texture2D(uImage, clamp(vUv + d2, 0.0, 1.0)).rgb;
+      ring2 += s2 * smoothstep(thLow, thHigh, getLuma(s2));
+
+      // Ring 3 (outer, staggered by pi/16 for smooth wide scatter without ring ghosting)
+      float a3 = fi * 0.78539816 + 0.19634954;
+      vec2 d3 = vec2(cos(a3), sin(a3)) * baseSpan * uvScale;
+      vec3 s3 = texture2D(uImage, clamp(vUv + d3, 0.0, 1.0)).rgb;
+      ring3 += s3 * smoothstep(thLow, thHigh, getLuma(s3));
     }
-    glow /= 8.0;
-    // Subtle warm film halation tint blended with highlight color
-    vec3 halationTint = mix(glow, glow * vec3(1.18, 0.86, 0.68), 0.45);
-    col = 1.0 - (1.0 - col) * (1.0 - clamp(halationTint * uHalation * 0.65, 0.0, 0.55));
+
+    ring1 *= 0.125;
+    ring2 *= 0.125;
+    ring3 *= 0.125;
+
+    if (isProMist < 0.5) {
+      // Film Red Halation (CineStill 800T / Kodak 2383): warm amber core + deep crimson-red outer scatter
+      vec3 coreBloom = ring1 * vec3(1.24, 0.64, 0.30);
+      vec3 redScatter = (ring2 * 0.64 + ring3 * 0.36) * vec3(1.38, 0.24, 0.11);
+      vec3 halationGlow = coreBloom * 0.48 + redScatter * 0.58;
+      col = 1.0 - (1.0 - col) * (1.0 - clamp(halationGlow * uHalation * 0.92, 0.0, 0.72));
+    } else {
+      // Black Pro-Mist 1/4: dreamy neutral-white highlight bloom preserving source color + subtle veil
+      vec3 mistRaw = ring1 * 0.46 + ring2 * 0.35 + ring3 * 0.19;
+      vec3 mistNeutral = vec3(getLuma(mistRaw)) * vec3(1.02, 1.0, 0.97);
+      vec3 mistBloom = mix(mistRaw, mistNeutral, 0.36);
+      col = 1.0 - (1.0 - col) * (1.0 - clamp(mistBloom * uHalation * 0.80, 0.0, 0.64));
+      col = clamp(col + vec3(0.014 * uHalation * (1.0 - getLuma(col))), 0.0, 1.0);
+    }
   }
 
   // 9. Procedural Film Light Leaks (Screen blend, zero external assets)
@@ -622,7 +651,7 @@ export class WebGLLutRenderer {
       'uTemperature', 'uTint', 'uSaturation', 'uFade',
       'uClarity', 'uSharpen', 'uHslHue', 'uHslSat',
       'uRelightEnabled', 'uRelightCenter', 'uRelightRadii', 'uRelightParams', 'uRelightDepth',
-      'uGrain', 'uGrainSize', 'uHalation', 'uVignette',
+      'uGrain', 'uGrainSize', 'uHalation', 'uHalationMode', 'uHalationRadius', 'uVignette',
       'uLeakStyle', 'uLeakIntensity', 'uLeakFlip', 'uLeakSeed',
     ];
     for (const name of names) {
@@ -740,6 +769,8 @@ export class WebGLLutRenderer {
     gl.uniform1f(this.uniforms.uGrain, adj.grain / 100);
     gl.uniform1f(this.uniforms.uGrainSize, (adj.grainSize ?? 35) / 100);
     gl.uniform1f(this.uniforms.uHalation, adj.halation / 100);
+    gl.uniform1f(this.uniforms.uHalationMode, adj.halationMode === 'promist' ? 1 : 0);
+    gl.uniform1f(this.uniforms.uHalationRadius, (adj.halationRadius ?? 50) / 100);
     gl.uniform1f(this.uniforms.uVignette, adj.vignette / 100);
     const leakMeta = LIGHT_LEAK_STYLES.find((s) => s.id === adj.lightLeakStyle);
     gl.uniform1f(this.uniforms.uLeakStyle, leakMeta ? leakMeta.index : 0);
@@ -1082,6 +1113,56 @@ function renderFallback2D(
     }
   }
   ctx.putImageData(imgData, 0, 0);
+
+  // 2D CPU fallback dual-mode Optical Glow (Film Red Halation | Black Pro-Mist)
+  if ((adj.halation ?? 0) > 0.5) {
+    const halAmt = Math.min(1, adj.halation / 100);
+    const isProMist = adj.halationMode === 'promist';
+    const radiusNorm = Math.max(0.2, Math.min(1, (adj.halationRadius ?? 50) / 100));
+    const scale = Math.min(1, 360 / Math.max(width, height));
+    const bw = Math.max(16, Math.round(width * scale));
+    const bh = Math.max(16, Math.round(height * scale));
+    const bloomCanvas = document.createElement('canvas');
+    bloomCanvas.width = bw;
+    bloomCanvas.height = bh;
+    const bCtx = bloomCanvas.getContext('2d');
+    if (bCtx) {
+      bCtx.drawImage(canvas, 0, 0, bw, bh);
+      const bImg = bCtx.getImageData(0, 0, bw, bh);
+      const bpx = bImg.data;
+      const thLow = isProMist ? 0.55 : 0.66;
+      const thHigh = isProMist ? 0.94 : 0.96;
+      for (let i = 0; i < bpx.length; i += 4) {
+        const r = bpx[i] / 255;
+        const g = bpx[i + 1] / 255;
+        const b = bpx[i + 2] / 255;
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const m = smoothstepCpu(thLow, thHigh, lum);
+        if (m <= 0.001) {
+          bpx[i] = 0;
+          bpx[i + 1] = 0;
+          bpx[i + 2] = 0;
+        } else if (isProMist) {
+          const nw = lum * 1.01;
+          bpx[i] = Math.min(255, Math.round((r * 0.64 + nw * 0.36) * m * 255));
+          bpx[i + 1] = Math.min(255, Math.round((g * 0.64 + nw * 0.36) * m * 255));
+          bpx[i + 2] = Math.min(255, Math.round((b * 0.64 + lum * 0.97 * 0.36) * m * 255));
+        } else {
+          bpx[i] = Math.min(255, Math.round(r * 1.32 * m * 255));
+          bpx[i + 1] = Math.min(255, Math.round(g * 0.42 * m * 255));
+          bpx[i + 2] = Math.min(255, Math.round(b * 0.18 * m * 255));
+        }
+      }
+      bCtx.putImageData(bImg, 0, 0);
+      const blurPx = Math.max(3, Math.round(Math.max(width, height) * (0.005 + radiusNorm * 0.018)));
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = halAmt * (isProMist ? 0.68 : 0.78);
+      ctx.filter = `blur(${blurPx}px)`;
+      ctx.drawImage(bloomCanvas, 0, 0, width, height);
+      ctx.restore();
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

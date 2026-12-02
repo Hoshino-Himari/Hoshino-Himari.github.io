@@ -486,6 +486,7 @@ export default function MobileDialDock({
   const [activeHslBand, setActiveHslBand] = useState<HslBandId>('blue');
   const [activeHslChannel, setActiveHslChannel] = useState<'hue' | 'sat'>('hue');
   const [activeFilmTool, setActiveFilmTool] = useState<FilmToolId>('grain');
+  const [activeHalationSub, setActiveHalationSub] = useState<'intensity' | 'radius'>('intensity');
 
   const selectedLightSpec = LIGHT_TOOLS.find((t) => t.id === activeLightTool) ?? LIGHT_TOOLS[1];
   const selectedRelightSpec = RELIGHT_SUBS.find((s) => s.key === activeRelightSub) ?? RELIGHT_SUBS[0];
@@ -678,6 +679,26 @@ export default function MobileDialDock({
                     {adjustments.relightEnabled ? '● 補光開' : '○ 補光關'}
                   </button>
                   <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll">
+                    <button
+                      type="button"
+                      className="mobile-chip-btn active"
+                      disabled={!adjustments.relightEnabled}
+                      onClick={() => {
+                        const order: ('portrait' | 'circle' | 'landscape')[] = ['portrait', 'circle', 'landscape'];
+                        const curIdx = order.indexOf(adjustments.relightShape ?? 'portrait');
+                        const nextShape = order[(curIdx + 1) % order.length];
+                        onUpdateAdjustments((prev) => ({ ...prev, relightShape: nextShape }));
+                        onDialCommit();
+                      }}
+                      title="點擊循環切換補光光圈形狀"
+                    >
+                      形狀：
+                      {adjustments.relightShape === 'circle'
+                        ? '圓形'
+                        : adjustments.relightShape === 'landscape'
+                          ? '橫向'
+                          : '人像'}
+                    </button>
                     {RELIGHT_SUBS.map((sub) => (
                       <button
                         key={sub.key}
@@ -886,21 +907,92 @@ export default function MobileDialDock({
               </div>
             )}
 
-            {selectedFilmSpec.key && (
+            {activeFilmTool === 'halation' && (
+              <div className="mobile-subbar">
+                <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="光暈模式與參數">
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${(adjustments.halationMode ?? 'halation') === 'halation' ? 'active' : ''}`}
+                    onClick={() => {
+                      onUpdateAdjustments((prev) => ({
+                        ...prev,
+                        halationMode: 'halation',
+                        halation: prev.halation === 0 ? 35 : prev.halation,
+                      }));
+                      onDialCommit();
+                    }}
+                  >
+                    底片紅光暈
+                  </button>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${adjustments.halationMode === 'promist' ? 'active' : ''}`}
+                    onClick={() => {
+                      onUpdateAdjustments((prev) => ({
+                        ...prev,
+                        halationMode: 'promist',
+                        halation: prev.halation === 0 ? 35 : prev.halation,
+                      }));
+                      onDialCommit();
+                    }}
+                  >
+                    黑柔濾鏡
+                  </button>
+                </MobileHScroll>
+                <button
+                  type="button"
+                  className={`mobile-chip-btn ${activeHalationSub === 'intensity' ? 'active' : ''}`}
+                  onClick={() => setActiveHalationSub('intensity')}
+                >
+                  強度
+                </button>
+                <button
+                  type="button"
+                  className={`mobile-chip-btn ${activeHalationSub === 'radius' ? 'active' : ''}`}
+                  onClick={() => setActiveHalationSub('radius')}
+                >
+                  半徑
+                </button>
+              </div>
+            )}
+
+            {activeFilmTool === 'halation' && activeHalationSub === 'radius' ? (
               <CameraDial
-                label={activeFilmTool === 'lightLeak' ? '漏光強度' : selectedFilmSpec.label}
-                value={adjustments[selectedFilmSpec.key] ?? getFilmDefault(activeFilmTool)}
-                min={selectedFilmSpec.min}
-                max={selectedFilmSpec.max}
-                defaultValue={getFilmDefault(activeFilmTool)}
-                unit={selectedFilmSpec.unit}
-                disabled={
-                  !hasActivePhoto || (activeFilmTool === 'lightLeak' && adjustments.lightLeakStyle === 'none')
-                }
-                onChange={(v) => onSliderChange(selectedFilmSpec.key!, v)}
+                label="光暈擴散半徑"
+                value={adjustments.halationRadius ?? 50}
+                min={20}
+                max={100}
+                defaultValue={50}
+                disabled={!hasActivePhoto}
+                onChange={(v) => onSliderChange('halationRadius', v)}
                 onDragStart={onDialDragStart}
                 onCommit={onDialCommit}
               />
+            ) : (
+              selectedFilmSpec.key && (
+                <CameraDial
+                  label={
+                    activeFilmTool === 'lightLeak'
+                      ? '漏光強度'
+                      : activeFilmTool === 'halation'
+                        ? adjustments.halationMode === 'promist'
+                          ? '黑柔濾鏡強度'
+                          : '底片紅光暈強度'
+                        : selectedFilmSpec.label
+                  }
+                  value={adjustments[selectedFilmSpec.key] ?? getFilmDefault(activeFilmTool)}
+                  min={selectedFilmSpec.min}
+                  max={selectedFilmSpec.max}
+                  defaultValue={getFilmDefault(activeFilmTool)}
+                  unit={selectedFilmSpec.unit}
+                  disabled={
+                    !hasActivePhoto || (activeFilmTool === 'lightLeak' && adjustments.lightLeakStyle === 'none')
+                  }
+                  onChange={(v) => onSliderChange(selectedFilmSpec.key!, v)}
+                  onDragStart={onDialDragStart}
+                  onCommit={onDialCommit}
+                />
+              )
             )}
           </div>
         )}

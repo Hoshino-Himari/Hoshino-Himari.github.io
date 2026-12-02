@@ -192,9 +192,9 @@ export default function CameraDial({
           className="camera-dial-reset"
           onClick={handleReset}
           disabled={disabled || isDefault}
-          aria-label={`重設${label}為預設值`}
+          aria-label={`恢復${label}預設值`}
         >
-          歸零
+          預設
         </button>
 
         <div className="camera-dial-main">
@@ -216,7 +216,7 @@ export default function CameraDial({
             onPointerCancel={finishDrag}
             onDoubleClick={handleReset}
             onKeyDown={handleKeyDown}
-            title="左右滑動微調，雙擊快速歸零"
+            title="左右滑動微調，雙擊恢復預設值"
           >
             <div
               className="camera-dial-ruler"

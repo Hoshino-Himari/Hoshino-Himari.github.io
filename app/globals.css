@@ -4019,6 +4019,13 @@ input:focus-visible {
   cursor: not-allowed;
 }
 
+.halation-mode-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
 .collage-swap-btn {
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.04);
