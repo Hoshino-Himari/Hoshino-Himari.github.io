@@ -1142,6 +1142,169 @@ export function formatQuartzDate(date = new Date()): string {
   return `'${yy} ${mm} ${dd}`;
 }
 
+const SEVEN_SEG_MAP: Record<string, readonly ('a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g')[]> = {
+  '0': ['a', 'b', 'c', 'd', 'e', 'f'],
+  '1': ['b', 'c'],
+  '2': ['a', 'b', 'g', 'e', 'd'],
+  '3': ['a', 'b', 'g', 'c', 'd'],
+  '4': ['f', 'g', 'b', 'c'],
+  '5': ['a', 'f', 'g', 'c', 'd'],
+  '6': ['a', 'f', 'g', 'e', 'c', 'd'],
+  '7': ['a', 'b', 'c'],
+  '8': ['a', 'b', 'c', 'd', 'e', 'f', 'g'],
+  '9': ['a', 'b', 'c', 'd', 'f', 'g'],
+  '-': ['g'],
+};
+
+function traceHSegment(ctx: CanvasRenderingContext2D, x1: number, x2: number, cy: number, halfT: number) {
+  const bevel = Math.min(halfT * 0.92, (x2 - x1) * 0.25);
+  ctx.beginPath();
+  ctx.moveTo(x1, cy);
+  ctx.lineTo(x1 + bevel, cy - halfT);
+  ctx.lineTo(x2 - bevel, cy - halfT);
+  ctx.lineTo(x2, cy);
+  ctx.lineTo(x2 - bevel, cy + halfT);
+  ctx.lineTo(x1 + bevel, cy + halfT);
+  ctx.closePath();
+}
+
+function traceVSegment(ctx: CanvasRenderingContext2D, cx: number, y1: number, y2: number, halfT: number) {
+  const bevel = Math.min(halfT * 0.92, (y2 - y1) * 0.25);
+  ctx.beginPath();
+  ctx.moveTo(cx, y1);
+  ctx.lineTo(cx + halfT, y1 + bevel);
+  ctx.lineTo(cx + halfT, y2 - bevel);
+  ctx.lineTo(cx, y2);
+  ctx.lineTo(cx - halfT, y2 - bevel);
+  ctx.lineTo(cx - halfT, y1 + bevel);
+  ctx.closePath();
+}
+
+function drawQuartz7SegmentDate(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  rightX: number,
+  bottomY: number,
+  digitH: number,
+) {
+  const chars = Array.from(text);
+  if (chars.length === 0) return;
+
+  const digitW = digitH * 0.54;
+  const charGap = digitH * 0.17;
+  const baseThick = Math.max(1.5, digitH * 0.115);
+  const segGap = Math.max(0.9, digitH * 0.042);
+
+  const charAdvance = (ch: string) => {
+    if (ch === ' ') return digitW * 0.56;
+    if (ch === "'" || ch === ':' || ch === '.') return digitW * 0.34;
+    if (ch === '-' || ch === '/') return digitW * 0.68;
+    return digitW;
+  };
+
+  let totalW = 0;
+  chars.forEach((ch, idx) => {
+    totalW += charAdvance(ch);
+    if (idx < chars.length - 1) totalW += charGap;
+  });
+
+  const renderPass = (thicknessScale: number) => {
+    const halfT = baseThick * thicknessScale * 0.5;
+    let cursorX = -totalW;
+    const topY = -digitH;
+    const midY = -digitH * 0.5;
+    const botY = 0;
+
+    for (const ch of chars) {
+      const adv = charAdvance(ch);
+      if (ch === ' ') {
+        cursorX += adv + charGap;
+        continue;
+      }
+
+      if (ch === "'") {
+        const cx = cursorX + adv * 0.52;
+        traceVSegment(ctx, cx, topY, topY + digitH * 0.31, halfT * 0.92);
+        ctx.fill();
+      } else if (ch === ':') {
+        const cx = cursorX + adv * 0.5;
+        const r = Math.max(1, halfT * 1.15);
+        ctx.beginPath();
+        ctx.arc(cx, topY + digitH * 0.32, r, 0, Math.PI * 2);
+        ctx.arc(cx, topY + digitH * 0.68, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (ch === '.') {
+        const cx = cursorX + adv * 0.5;
+        const r = Math.max(1, halfT * 1.18);
+        ctx.beginPath();
+        ctx.arc(cx, botY - r, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (ch === '/') {
+        const xLeft = cursorX + adv * 0.18;
+        const xRight = cursorX + adv * 0.82;
+        ctx.beginPath();
+        ctx.moveTo(xRight - halfT * 0.85, topY + segGap);
+        ctx.lineTo(xRight + halfT * 0.85, topY + segGap);
+        ctx.lineTo(xLeft + halfT * 0.85, botY - segGap);
+        ctx.lineTo(xLeft - halfT * 0.85, botY - segGap);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        const segs = SEVEN_SEG_MAP[ch];
+        if (segs) {
+          const leftX = cursorX + baseThick * 0.5;
+          const rightSegX = cursorX + adv - baseThick * 0.5;
+          const hLeft = leftX + segGap;
+          const hRight = rightSegX - segGap;
+          const vTopStart = topY + baseThick * 0.5 + segGap;
+          const vTopEnd = midY - segGap;
+          const vBotStart = midY + segGap;
+          const vBotEnd = botY - baseThick * 0.5 - segGap;
+
+          for (const seg of segs) {
+            if (seg === 'a') traceHSegment(ctx, hLeft, hRight, topY + baseThick * 0.5, halfT);
+            else if (seg === 'g') traceHSegment(ctx, hLeft, hRight, midY, halfT);
+            else if (seg === 'd') traceHSegment(ctx, hLeft, hRight, botY - baseThick * 0.5, halfT);
+            else if (seg === 'f') traceVSegment(ctx, leftX, vTopStart, vTopEnd, halfT);
+            else if (seg === 'b') traceVSegment(ctx, rightSegX, vTopStart, vTopEnd, halfT);
+            else if (seg === 'e') traceVSegment(ctx, leftX, vBotStart, vBotEnd, halfT);
+            else if (seg === 'c') traceVSegment(ctx, rightSegX, vBotStart, vBotEnd, halfT);
+            ctx.fill();
+          }
+        }
+      }
+
+      cursorX += adv + charGap;
+    }
+  };
+
+  ctx.save();
+  ctx.translate(rightX, bottomY);
+  // Subtle 5° italic slant like 90s quartz date-back LED optics
+  ctx.transform(1, 0, -Math.tan((5 * Math.PI) / 180), 1, 0, 0);
+  ctx.globalCompositeOperation = 'screen';
+
+  // Layer 1: Outer soft deep orange-red halation bloom
+  ctx.shadowColor = 'rgba(255, 52, 0, 0.85)';
+  ctx.shadowBlur = Math.max(5, digitH * 0.42);
+  ctx.fillStyle = 'rgba(255, 52, 0, 0.72)';
+  renderPass(1.18);
+
+  // Layer 2: Mid amber-orange LED body
+  ctx.shadowColor = 'rgba(255, 122, 24, 0.78)';
+  ctx.shadowBlur = Math.max(2.5, digitH * 0.16);
+  ctx.fillStyle = '#ff7a18';
+  renderPass(1.0);
+
+  // Layer 3: Ultra-thin bright warm yellow core filament
+  ctx.shadowColor = 'rgba(255, 236, 180, 0.55)';
+  ctx.shadowBlur = Math.max(1, digitH * 0.05);
+  ctx.fillStyle = 'rgba(255, 236, 180, 0.92)';
+  renderPass(0.42);
+
+  ctx.restore();
+}
+
 export function composeFramedCanvas(
   gradedCanvas: HTMLCanvasElement,
   options: ExportFrameOptions,
@@ -1194,24 +1357,13 @@ export function composeFramedCanvas(
     ctx.strokeRect(padSide, padTop, w, h);
   }
 
-  // Classic quartz film camera orange-red glowing date stamp inside the photo
+  // Authentic 90s 7-segment quartz LED glowing date stamp burned into the photo
   if (options.dateStamp) {
     const dateStr = options.dateText || formatQuartzDate();
-    const fontSize = Math.max(14, Math.round(shortEdge * 0.036));
-    ctx.save();
-    ctx.font = `700 ${fontSize}px ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace`;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'bottom';
-    const x = padSide + w - Math.round(shortEdge * 0.04);
-    const y = padTop + h - Math.round(shortEdge * 0.035);
-    ctx.shadowColor = 'rgba(255, 72, 16, 0.88)';
-    ctx.shadowBlur = Math.max(4, fontSize * 0.35);
-    ctx.fillStyle = '#ff6a28';
-    ctx.fillText(dateStr, x, y);
-    ctx.shadowBlur = Math.max(2, fontSize * 0.14);
-    ctx.fillStyle = '#ffb870';
-    ctx.fillText(dateStr, x, y);
-    ctx.restore();
+    const digitH = Math.max(15, Math.round(shortEdge * 0.036));
+    const rightX = padSide + w - Math.round(shortEdge * 0.042);
+    const bottomY = padTop + h - Math.round(shortEdge * 0.038);
+    drawQuartz7SegmentDate(ctx, dateStr, rightX, bottomY, digitH);
   }
 
   // Frame typography captions + optional EXIF metadata
