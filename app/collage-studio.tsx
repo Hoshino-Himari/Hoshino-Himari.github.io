@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CameraDial from './CameraDial';
 import { MobileHScroll } from './MobileDialDock';
 import {
@@ -8,6 +8,7 @@ import {
   COLLAGE_BG_SWATCHES,
   COLLAGE_SHAPES,
   GRID_LAYOUTS,
+  buildAutoGridCells,
   getCollageBaseAspect,
   getCollageDimensions,
   hitTestGridCell,
@@ -41,10 +42,14 @@ type DragState =
   | { kind: 'shaped-move'; itemId: string; startX: number; startY: number; origX: number; origY: number; moved: boolean }
   | { kind: 'pip-bg-focus'; startX: number; startY: number; origFx: number; origFy: number; moved: boolean };
 
-function LayoutMiniSvg({ layout }: { layout: GridLayoutSpec }) {
+function LayoutMiniSvg({ layout, itemCount = 4 }: { layout: GridLayoutSpec; itemCount?: number }) {
+  const cells =
+    layout.id === 'auto-grid'
+      ? buildAutoGridCells(Math.max(1, itemCount))
+      : layout.cells;
   return (
     <svg viewBox="0 0 36 36" className="collage-layout-svg" aria-hidden="true">
-      {layout.cells.map((c, idx) => (
+      {cells.map((c, idx) => (
         <rect
           key={idx}
           x={c.x * 32 + 2 + (c.x > 0 ? 1 : 0)}
@@ -100,6 +105,14 @@ export function CollageStudio({
   const [mobileTab, setMobileTab] = useState<MobileCollageTab>('layout');
   const [mobileLayerDial, setMobileLayerDial] = useState<MobileLayerDialKey>('size');
   const [mobileStyleDial, setMobileStyleDial] = useState<MobileStyleDialKey>('padding');
+
+  const orderedGridLayouts = useMemo(() => {
+    const count = items.length;
+    const autoLayout = GRID_LAYOUTS.find((l) => l.id === 'auto-grid');
+    const exact = GRID_LAYOUTS.filter((l) => l.id !== 'auto-grid' && l.slotCount === count);
+    const rest = GRID_LAYOUTS.filter((l) => l.id !== 'auto-grid' && l.slotCount !== count);
+    return autoLayout ? [...exact, autoLayout, ...rest] : [...exact, ...rest];
+  }, [items.length]);
 
   const collageZoomRef = useRef(collageZoom);
   const collagePanRef = useRef(collagePan);
@@ -294,7 +307,7 @@ export function CollageStudio({
     const { nx, ny } = getNormPos(e);
 
     if (config.mode === 'grid') {
-      const cellIdx = hitTestGridCell(nx, ny, canvas.width, canvas.height, config);
+      const cellIdx = hitTestGridCell(nx, ny, canvas.width, canvas.height, config, items.length);
       if (cellIdx < 0) return; // Miss (padding/gap) -> bubble to stage to pan entire collage
       e.stopPropagation();
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -796,9 +809,9 @@ export function CollageStudio({
           {config.mode === 'grid' ? (
             <>
               <div className="collage-section">
-                <span className="control-label">經典版型（2～6 張）</span>
+                <span className="control-label">網格版型（支援 2～12+ 張）</span>
                 <div className="collage-layout-grid">
-                  {GRID_LAYOUTS.map((layout) => (
+                  {orderedGridLayouts.map((layout) => (
                     <button
                       key={layout.id}
                       type="button"
@@ -808,8 +821,12 @@ export function CollageStudio({
                         onConfigChange((prev) => ({ ...prev, gridLayoutId: layout.id }));
                       }}
                     >
-                      <LayoutMiniSvg layout={layout} />
-                      <span>{layout.label}</span>
+                      <LayoutMiniSvg layout={layout} itemCount={items.length} />
+                      <span>
+                        {layout.id === 'auto-grid' && items.length > 0
+                          ? `自動（${items.length}張）`
+                          : layout.label}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -1142,8 +1159,8 @@ export function CollageStudio({
               </div>
 
               {config.mode === 'grid' ? (
-                <MobileHScroll className="mobile-collage-layout-strip" ariaLabel="經典網格版型">
-                  {GRID_LAYOUTS.map((layout) => (
+                <MobileHScroll className="mobile-collage-layout-strip" ariaLabel="網格版型">
+                  {orderedGridLayouts.map((layout) => (
                     <button
                       key={layout.id}
                       type="button"
@@ -1153,8 +1170,12 @@ export function CollageStudio({
                         onConfigChange((prev) => ({ ...prev, gridLayoutId: layout.id }));
                       }}
                     >
-                      <LayoutMiniSvg layout={layout} />
-                      <span>{layout.label}</span>
+                      <LayoutMiniSvg layout={layout} itemCount={items.length} />
+                      <span>
+                        {layout.id === 'auto-grid' && items.length > 0
+                          ? `自動（${items.length}張）`
+                          : layout.label}
+                      </span>
                     </button>
                   ))}
                 </MobileHScroll>
