@@ -1903,6 +1903,66 @@ export function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, qualit
   });
 }
 
+export function isMobilePhotoShareEnv(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const uaMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const coarseTouch =
+    ('ontouchstart' in window || navigator.maxTouchPoints > 0) && window.innerWidth <= 1024;
+  return uaMobile || coarseTouch;
+}
+
+/**
+ * Save one or more exported image blobs:
+ * - On mobile (iOS Safari / Android Chrome) with Web Share File API, opens the native
+ *   system share sheet so users can tap "儲存影像 / Save Image" directly into the Photo Library.
+ * - Falls back cleanly to standard <a download> on desktop or unsupported browsers.
+ */
+export async function saveImageBlobsToDevice(
+  items: { blob: Blob; filename: string }[],
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  if (items.length === 0) return 'cancelled';
+
+  if (
+    isMobilePhotoShareEnv() &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof navigator.canShare === 'function'
+  ) {
+    try {
+      const files = items.map(
+        ({ blob, filename }) =>
+          new File([blob], filename, { type: blob.type || 'image/jpeg' }),
+      );
+      if (navigator.canShare({ files })) {
+        await navigator.share({
+          files,
+          title: items.length === 1 ? items[0].filename : `Filterroom (${items.length} 張)`,
+        });
+        return 'shared';
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // Fall through to standard anchor download if share failed (e.g. gesture timeout)
+    }
+  }
+
+  for (let i = 0; i < items.length; i += 1) {
+    const { blob, filename } = items[i];
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    if (i < items.length - 1) {
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+  return 'downloaded';
+}
+
 export async function loadImageFile(file: File): Promise<{ bitmap: ImageBitmap; width: number; height: number }> {
   const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
   return { bitmap, width: bitmap.width, height: bitmap.height };

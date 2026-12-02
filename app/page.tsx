@@ -69,7 +69,9 @@ import {
   DEFAULT_WATERMARK,
   formatQuartzDate,
   getRelightRadii,
+  isMobilePhotoShareEnv,
   loadImageFile,
+  saveImageBlobsToDevice,
   WebGLLutRenderer,
   type FrameStyle,
   type HistogramData,
@@ -2159,13 +2161,13 @@ export default function Home() {
         exportCanvas,
       );
       const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${target.name}_${photoPreset.id}.${getFileExt()}`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-      showToast(`已下載 ${target.name}`);
+      const filename = `${target.name}_${photoPreset.id}.${getFileExt()}`;
+      const res = await saveImageBlobsToDevice([{ blob, filename }]);
+      if (res === 'shared') {
+        showToast('已開啟系統分享，點「儲存影像」即可存入相簿');
+      } else if (res === 'downloaded') {
+        showToast(`已下載 ${target.name}`);
+      }
     } catch {
       showToast('匯出失敗，請再試一次', 5000);
     } finally {
@@ -2223,7 +2225,7 @@ export default function Home() {
     }
   };
 
-  // Batch sequential direct download (one by one, 300ms spacing, each with its own independent grading)
+  // Batch sequential direct download (on mobile: shares all rendered photos together to save directly to Photo Library)
   const handleExportBatchDirect = async () => {
     const list = getSelectedExportList();
     if (list.length === 0) {
@@ -2235,32 +2237,54 @@ export default function Home() {
       return;
     }
 
-    showToast('開始逐張下載…若瀏覽器跳出詢問請允許「下載多個檔案」', 5000);
+    const mobileShare = isMobilePhotoShareEnv();
+    if (!mobileShare) {
+      showToast('開始逐張下載…若瀏覽器跳出詢問請允許「下載多個檔案」', 5000);
+    }
     const exportCanvas = document.createElement('canvas');
     const renderer = new WebGLLutRenderer(exportCanvas);
     const ext = getFileExt();
 
     try {
+      const rendered: { blob: Blob; filename: string }[] = [];
       for (let i = 0; i < list.length; i += 1) {
         const photo = list[i];
-        setBusyText(`逐張下載中 (${i + 1}/${list.length})…`);
+        setBusyText(
+          mobileShare
+            ? `正在輸出成品 (${i + 1}/${list.length})…`
+            : `逐張下載中 (${i + 1}/${list.length})…`,
+        );
         const { canvas: finalCanvas, preset: photoPreset } = await renderFullResolution(
           photo,
           renderer,
           exportCanvas,
         );
         const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${photo.name}_${photoPreset.id}.${ext}`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
-        if (i < list.length - 1) {
-          await new Promise((r) => setTimeout(r, 300));
+        const filename = `${photo.name}_${photoPreset.id}.${ext}`;
+        if (mobileShare) {
+          rendered.push({ blob, filename });
+        } else {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          if (i < list.length - 1) {
+            await new Promise((r) => setTimeout(r, 300));
+          }
         }
       }
-      showToast(`已逐張下載完成 ${list.length} 張照片！`);
+      if (mobileShare) {
+        const res = await saveImageBlobsToDevice(rendered);
+        if (res === 'shared') {
+          showToast(`已開啟系統分享，點「儲存 ${rendered.length} 張影像」即可存入相簿`);
+        } else if (res === 'downloaded') {
+          showToast(`已匯出完成 ${rendered.length} 張照片！`);
+        }
+      } else {
+        showToast(`已逐張下載完成 ${list.length} 張照片！`);
+      }
     } catch {
       showToast('逐張下載失敗，請再試一次', 5000);
     } finally {
@@ -2849,18 +2873,24 @@ export default function Home() {
             className="mobile-quick-btn"
             onClick={handleUndo}
             disabled={!historyNav.canUndo}
-            aria-label="還原"
+            aria-label="上一步（還原）"
           >
-            ↶
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 14 4 9l5-5" />
+              <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+            </svg>
           </button>
           <button
             type="button"
             className="mobile-quick-btn"
             onClick={handleRedo}
             disabled={!historyNav.canRedo}
-            aria-label="重做"
+            aria-label="下一步（重做）"
           >
-            ↷
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m15 14 5-5-5-5" />
+              <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+            </svg>
           </button>
           <button
             type="button"

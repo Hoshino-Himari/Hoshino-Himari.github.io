@@ -26,7 +26,7 @@ import {
   type FilmStripObj,
   type GridLayoutSpec,
 } from './collage-engine';
-import { canvasToBlob } from './webgl-renderer';
+import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
 
 type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
 type MobileLayerDialKey = 'size' | 'rotation';
@@ -605,13 +605,13 @@ export function CollageStudio({
       renderCollageCanvas(exportCanvas, items, config, 2400, { showGuides: false });
       const blob = await canvasToBlob(exportCanvas, exportFormat, 0.95);
       const ext = exportFormat === 'image/png' ? 'png' : 'jpg';
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `filterroom_collage_${config.aspect.replace(':', 'x')}.${ext}`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-      showToast(`已匯出高畫質拼貼（${exportCanvas.width}×${exportCanvas.height} ${ext.toUpperCase()}）`);
+      const filename = `filterroom_collage_${config.aspect.replace(':', 'x')}.${ext}`;
+      const res = await saveImageBlobsToDevice([{ blob, filename }]);
+      if (res === 'shared') {
+        showToast('已開啟系統分享，點「儲存影像」即可存入相簿');
+      } else if (res === 'downloaded') {
+        showToast(`已匯出高畫質拼貼（${exportCanvas.width}×${exportCanvas.height} ${ext.toUpperCase()}）`);
+      }
     } catch {
       showToast('拼貼匯出失敗，請再試一次', 4000);
     } finally {
