@@ -2905,7 +2905,7 @@ export default function Home() {
                     }}
                     title="只顯示已勾選的照片（未勾選照片仍保留不刪除）"
                   >
-                    只看已勾選（{selectedCount}）
+                    只顯示已勾選（{selectedCount}）
                   </button>
                   <button
                     type="button"
@@ -4203,7 +4203,7 @@ export default function Home() {
                             setMobileBatchOpen(false);
                           }}
                         >
-                          <span>{filterSelectedOnly ? '✓ 只看已勾選' : '只看已勾選'}</span>
+                          <span>{filterSelectedOnly ? '✓ 只顯示已勾選' : '只顯示已勾選'}</span>
                           <small>{selectedCount} 張</small>
                         </button>
                         <div className="mobile-popover-divider" />
