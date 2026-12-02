@@ -867,6 +867,7 @@ export default function Home() {
 
   // Render active photo via WebGL GPU (60fps) + non-destructive crop/straighten + optional frame & histogram
   useEffect(() => {
+    if (studioMode !== 'darkroom') return;
     if (!activePhoto || !displayCanvasRef.current || !glRendererRef.current || !glCanvasRef.current) return;
 
     const raf = window.requestAnimationFrame(() => {
@@ -964,6 +965,7 @@ export default function Home() {
 
     return () => window.cancelAnimationFrame(raf);
   }, [
+    studioMode,
     activePhoto,
     activeCrop,
     isCropMode,
@@ -980,6 +982,7 @@ export default function Home() {
 
   // Render live GPU thumbnails for visible presets in < 5ms (desktop strip, mobile strip & grid modal)
   useEffect(() => {
+    if (studioMode !== 'darkroom') return;
     if (!activePhoto || !thumbRendererRef.current) return;
     const renderer = thumbRendererRef.current;
 
@@ -1025,7 +1028,7 @@ export default function Home() {
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activePhoto, visiblePresets, sampleCacheVersion, lutCacheVersion, lutGridOpen, mobileTab]);
+  }, [studioMode, activePhoto, visiblePresets, sampleCacheVersion, lutCacheVersion, lutGridOpen, mobileTab]);
 
   // Select a LUT preset for the currently active photo only (switches matching category sample in sample mode)
   const handleSelectPreset = useCallback(

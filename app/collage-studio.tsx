@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import CameraDial from './CameraDial';
+import { MobileHScroll } from './MobileDialDock';
 import {
   COLLAGE_ASPECTS,
   COLLAGE_BG_SWATCHES,
@@ -17,6 +19,10 @@ import {
   type GridLayoutSpec,
 } from './collage-engine';
 import { canvasToBlob } from './webgl-renderer';
+
+type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
+type MobileLayerDialKey = 'size' | 'rotation';
+type MobileStyleDialKey = 'padding' | 'gap' | 'radius' | 'strokeWidth';
 
 type CollageStudioProps = {
   items: CollageItem[];
@@ -69,6 +75,9 @@ export function CollageStudio({
   const [swapSourceIndex, setSwapSourceIndex] = useState<number | null>(null);
   const [exportFormat, setExportFormat] = useState<'image/jpeg' | 'image/png'>('image/jpeg');
   const [exporting, setExporting] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileCollageTab>('layout');
+  const [mobileLayerDial, setMobileLayerDial] = useState<MobileLayerDialKey>('size');
+  const [mobileStyleDial, setMobileStyleDial] = useState<MobileStyleDialKey>('padding');
 
   // Resolve active shaped layer (defaults to top-most overlay item)
   const overlayItems =
@@ -775,6 +784,477 @@ export function CollageStudio({
           </div>
         </div>
       </aside>
+
+      {/* ==================== Mobile One-Screen Collage Dock (<= 960px) ==================== */}
+      <div className="mobile-collage-dock">
+        <div className="mobile-tool-tray" role="tabpanel" aria-label="手機拼貼工具面板">
+          {mobileTab === 'layout' && (
+            <div className="mobile-collage-panel">
+              <div className="mobile-subbar">
+                <div className="mobile-collage-submode" role="tablist" aria-label="拼貼子模式">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={config.mode === 'grid'}
+                    className={`mobile-chip-btn ${config.mode === 'grid' ? 'active' : ''}`}
+                    onClick={() => {
+                      setSwapSourceIndex(null);
+                      onConfigChange((prev) => ({ ...prev, mode: 'grid' }));
+                    }}
+                  >
+                    ⊞ 經典網格
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={config.mode === 'shaped'}
+                    className={`mobile-chip-btn ${config.mode === 'shaped' ? 'active' : ''}`}
+                    onClick={() => {
+                      setSwapSourceIndex(null);
+                      onConfigChange((prev) => ({ ...prev, mode: 'shaped' }));
+                    }}
+                  >
+                    ✦ 造型畫中畫
+                  </button>
+                </div>
+                {config.mode === 'shaped' && (
+                  <button
+                    type="button"
+                    className="mobile-chip-btn active"
+                    onClick={handleRandomize}
+                    disabled={items.length === 0}
+                  >
+                    🎲 隨機造型
+                  </button>
+                )}
+              </div>
+
+              {config.mode === 'grid' ? (
+                <MobileHScroll className="mobile-collage-layout-strip" ariaLabel="經典網格版型">
+                  {GRID_LAYOUTS.map((layout) => (
+                    <button
+                      key={layout.id}
+                      type="button"
+                      className={`mobile-collage-layout-btn ${config.gridLayoutId === layout.id ? 'active' : ''}`}
+                      onClick={() => {
+                        setSwapSourceIndex(null);
+                        onConfigChange((prev) => ({ ...prev, gridLayoutId: layout.id }));
+                      }}
+                    >
+                      <LayoutMiniSvg layout={layout} />
+                      <span>{layout.label}</span>
+                    </button>
+                  ))}
+                </MobileHScroll>
+              ) : (
+                <div className="mobile-subbar">
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn flex-1 ${config.shapedStyle === 'pip' ? 'active' : ''}`}
+                    onClick={() => onConfigChange((p) => ({ ...p, shapedStyle: 'pip' }))}
+                  >
+                    主圖滿版 ＋ 造型小圖
+                  </button>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn flex-1 ${config.shapedStyle === 'freeform' ? 'active' : ''}`}
+                    onClick={() => onConfigChange((p) => ({ ...p, shapedStyle: 'freeform' }))}
+                  >
+                    多張造型自由疊放
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {mobileTab === 'layers' && (
+            <div className="mobile-collage-panel">
+              {/* Horizontally scrollable photo items + Add / Sync */}
+              <div className="mobile-subbar">
+                <MobileHScroll wrapClassName="flex-1" className="mobile-collage-photo-strip" ariaLabel="拼貼照片列表">
+                  {items.map((item, idx) => {
+                    const isBgPip =
+                      config.mode === 'shaped' && config.shapedStyle === 'pip' && idx === 0 && items.length > 1;
+                    const isSelected =
+                      config.mode === 'shaped'
+                        ? activeLayer?.id === item.id
+                        : swapSourceIndex === idx;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`mobile-collage-photo-chip ${isSelected ? 'active' : ''}`}
+                        onClick={() => {
+                          if (config.mode === 'shaped') {
+                            setSelectedId(item.id);
+                          } else if (swapSourceIndex === null) {
+                            setSwapSourceIndex(idx);
+                            showToast(`已選取 #${idx + 1}，再點另一張即可互換`, 1800);
+                          } else if (swapSourceIndex === idx) {
+                            setSwapSourceIndex(null);
+                          } else {
+                            onItemsChange((prev) => {
+                              const next = [...prev];
+                              const tmp = next[swapSourceIndex];
+                              next[swapSourceIndex] = next[idx];
+                              next[idx] = tmp;
+                              return next;
+                            });
+                            setSwapSourceIndex(null);
+                            showToast('已互換照片順序', 1500);
+                          }
+                        }}
+                      >
+                        <CollageThumbCanvas canvas={item.canvas} />
+                        <span className="mobile-collage-photo-tag">{isBgPip ? '主圖' : `#${idx + 1}`}</span>
+                        <button
+                          type="button"
+                          className="mobile-collage-photo-del"
+                          aria-label="移除此張"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            handleRemoveItem(item.id);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+                </MobileHScroll>
+                <button
+                  type="button"
+                  className="mobile-chip-btn active"
+                  onClick={() => addInputRef.current?.click()}
+                >
+                  ＋ 加入
+                </button>
+              </div>
+
+              {/* Shaped Layer Controls + CameraDial */}
+              {config.mode === 'shaped' && activeLayer && (
+                <>
+                  <div className="mobile-subbar">
+                    <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型遮罩">
+                      {COLLAGE_SHAPES.map((sh) => (
+                        <button
+                          key={sh.id}
+                          type="button"
+                          className={`mobile-chip-btn ${activeLayer.shape === sh.id ? 'active' : ''}`}
+                          onClick={() => updateActiveLayer({ shape: sh.id as CollageShapeId })}
+                        >
+                          <span>{sh.icon}</span>
+                          <span>{sh.label}</span>
+                        </button>
+                      ))}
+                    </MobileHScroll>
+                    <button
+                      type="button"
+                      className="mobile-chip-btn"
+                      onClick={() => moveActiveLayerZ(1)}
+                      title="置頂／移至上層"
+                      aria-label="移至上層"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="mobile-chip-btn"
+                      onClick={() => moveActiveLayerZ(-1)}
+                      title="移至下層"
+                      aria-label="移至下層"
+                    >
+                      ↓
+                    </button>
+                  </div>
+
+                  <div className="mobile-collage-dial-row">
+                    <div className="mobile-collage-mini-circles">
+                      <button
+                        type="button"
+                        className={`mobile-circle-btn compact ${mobileLayerDial === 'size' ? 'active' : ''}`}
+                        onClick={() => setMobileLayerDial('size')}
+                      >
+                        <span className="mobile-circle-icon">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                            <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+                          </svg>
+                        </span>
+                        <span className="mobile-circle-label">大小</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`mobile-circle-btn compact ${mobileLayerDial === 'rotation' ? 'active' : ''}`}
+                        onClick={() => setMobileLayerDial('rotation')}
+                      >
+                        <span className="mobile-circle-icon">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                            <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+                            <path d="M21 3v5h-5" />
+                          </svg>
+                          {activeLayer.rotation !== 0 && <i className="mobile-circle-dot" />}
+                        </span>
+                        <span className="mobile-circle-label">傾斜</span>
+                      </button>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      {mobileLayerDial === 'size' ? (
+                        <CameraDial
+                          label="造型大小"
+                          value={Math.round(activeLayer.size * 100)}
+                          min={18}
+                          max={85}
+                          defaultValue={38}
+                          unit="%"
+                          onChange={(v) => updateActiveLayer({ size: v / 100 })}
+                        />
+                      ) : (
+                        <CameraDial
+                          label="傾斜角度"
+                          value={activeLayer.rotation}
+                          min={-25}
+                          max={25}
+                          defaultValue={0}
+                          unit="°"
+                          signed
+                          onChange={(v) => updateActiveLayer({ rotation: v })}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {mobileTab === 'style' && (
+            <div className="mobile-collage-panel">
+              {/* Row 1: Aspect Ratio Pills */}
+              <div className="mobile-subbar">
+                <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="畫布比例">
+                  {COLLAGE_ASPECTS.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className={`mobile-chip-btn ${config.aspect === a.id ? 'active' : ''}`}
+                      onClick={() => onConfigChange((prev) => ({ ...prev, aspect: a.id }))}
+                    >
+                      {a.label}
+                    </button>
+                  ))}
+                </MobileHScroll>
+                {mobileStyleDial === 'strokeWidth' && (
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${config.strokeEnabled ? 'active' : ''}`}
+                    onClick={() => onConfigChange((p) => ({ ...p, strokeEnabled: !p.strokeEnabled }))}
+                  >
+                    {config.strokeEnabled ? '● 白邊開' : '○ 白邊關'}
+                  </button>
+                )}
+              </div>
+
+              {/* Row 2: Background Swatches */}
+              <div className="mobile-subbar">
+                <MobileHScroll wrapClassName="flex-1" className="mobile-collage-swatch-strip" ariaLabel="背景色盤">
+                  {COLLAGE_BG_SWATCHES.map((sw) => (
+                    <button
+                      key={sw.id}
+                      type="button"
+                      className={`mobile-collage-swatch ${config.bgColor === sw.color ? 'active' : ''}`}
+                      style={{ backgroundColor: sw.color }}
+                      title={sw.label}
+                      aria-label={sw.label}
+                      onClick={() => onConfigChange((prev) => ({ ...prev, bgColor: sw.color }))}
+                    />
+                  ))}
+                </MobileHScroll>
+              </div>
+
+              {/* Row 3: Circular Param Switcher + CameraDial */}
+              <div className="mobile-collage-dial-row">
+                <div className="mobile-collage-mini-circles">
+                  {(
+                    [
+                      { id: 'padding', label: '外邊距', modified: config.padding !== 28 },
+                      { id: 'gap', label: '格間距', modified: config.gap !== 18 },
+                      { id: 'radius', label: '圓角', modified: config.radius !== 10 },
+                      { id: 'strokeWidth', label: '白邊', modified: config.strokeEnabled && config.strokeWidth !== 8 },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`mobile-circle-btn compact ${mobileStyleDial === p.id ? 'active' : ''}`}
+                      onClick={() => setMobileStyleDial(p.id)}
+                    >
+                      <span className="mobile-circle-icon">
+                        {p.id === 'padding' && (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                            <rect x="3.5" y="3.5" width="17" height="17" rx="2" />
+                            <rect x="7.5" y="7.5" width="9" height="9" rx="1" />
+                          </svg>
+                        )}
+                        {p.id === 'gap' && (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                            <rect x="4" y="4" width="6.5" height="16" rx="1.2" />
+                            <rect x="13.5" y="4" width="6.5" height="16" rx="1.2" />
+                          </svg>
+                        )}
+                        {p.id === 'radius' && (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                            <path d="M5 19V11a6 6 0 0 1 6-6h8" />
+                          </svg>
+                        )}
+                        {p.id === 'strokeWidth' && (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+                            <circle cx="12" cy="12" r="7.5" />
+                          </svg>
+                        )}
+                        {p.modified && <i className="mobile-circle-dot" />}
+                      </span>
+                      <span className="mobile-circle-label">{p.label}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex-1 min-w-0">
+                  {mobileStyleDial === 'padding' && (
+                    <CameraDial
+                      label="外邊距"
+                      value={config.padding}
+                      min={0}
+                      max={80}
+                      defaultValue={28}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, padding: v }))}
+                    />
+                  )}
+                  {mobileStyleDial === 'gap' && (
+                    <CameraDial
+                      label="格間距"
+                      value={config.gap}
+                      min={0}
+                      max={60}
+                      defaultValue={18}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, gap: v }))}
+                    />
+                  )}
+                  {mobileStyleDial === 'radius' && (
+                    <CameraDial
+                      label="圓角"
+                      value={config.radius}
+                      min={0}
+                      max={60}
+                      defaultValue={10}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, radius: v }))}
+                    />
+                  )}
+                  {mobileStyleDial === 'strokeWidth' && (
+                    <CameraDial
+                      label="白邊粗細"
+                      value={config.strokeWidth}
+                      min={2}
+                      max={24}
+                      defaultValue={8}
+                      disabled={!config.strokeEnabled}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, strokeWidth: v }))}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mobileTab === 'export' && (
+            <div className="mobile-export-panel">
+              <div className="mobile-export-row">
+                <span className="mobile-export-label">輸出格式</span>
+                <div className="mobile-export-formats">
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${exportFormat === 'image/jpeg' ? 'active' : ''}`}
+                    onClick={() => setExportFormat('image/jpeg')}
+                  >
+                    JPG 95%
+                  </button>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${exportFormat === 'image/png' ? 'active' : ''}`}
+                    onClick={() => setExportFormat('image/png')}
+                  >
+                    PNG 無損
+                  </button>
+                </div>
+                <span className="mobile-export-label">
+                  {exportDims.width}×{exportDims.height}px
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn-primary mobile-export-primary"
+                style={{ width: '100%' }}
+                onClick={() => void handleExportCollage()}
+                disabled={items.length === 0 || exporting}
+              >
+                {exporting
+                  ? '正在合成高畫質拼貼…'
+                  : `匯出高畫質拼貼（${exportFormat === 'image/png' ? 'PNG' : 'JPG'}）↓`}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Fixed Bottom 4-Tab Collage Nav */}
+        <nav className="mobile-bottom-nav collage-4-tabs" role="tablist" aria-label="拼貼主功能切換列">
+          {(
+            [
+              { id: 'layout', label: '版型' },
+              { id: 'layers', label: '圖層造型' },
+              { id: 'style', label: '邊框底色' },
+              { id: 'export', label: '匯出' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === t.id}
+              className={`mobile-nav-btn ${mobileTab === t.id ? 'active' : ''}`}
+              onClick={() => setMobileTab(t.id)}
+            >
+              <span className="mobile-nav-icon" aria-hidden="true">
+                {t.id === 'layout' && (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+                    <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+                    <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+                    <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+                  </svg>
+                )}
+                {t.id === 'layers' && (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+                    <path d="M12 3.5 3.5 8.5 12 13.5 20.5 8.5 12 3.5Z" />
+                    <path d="M3.5 13 12 18l8.5-5" />
+                  </svg>
+                )}
+                {t.id === 'style' && (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <circle cx="12" cy="12" r="8.5" />
+                    <circle cx="9.5" cy="9.5" r="1.2" fill="currentColor" stroke="none" />
+                    <circle cx="14.5" cy="9.5" r="1.2" fill="currentColor" stroke="none" />
+                    <circle cx="9.5" cy="14.5" r="1.2" fill="currentColor" stroke="none" />
+                  </svg>
+                )}
+                {t.id === 'export' && (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 4v11M8 11l4 4 4-4" />
+                    <path d="M5 17.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-1.5" />
+                  </svg>
+                )}
+              </span>
+              <span className="mobile-nav-label">{t.label}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
     </div>
   );
 }
