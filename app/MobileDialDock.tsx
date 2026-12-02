@@ -27,9 +27,17 @@ type LightToolId =
   | 'skinProtect'
   | 'clarity'
   | 'sharpen'
-  | 'relight';
+  | 'relight'
+  | 'hsl';
 
-type RelightSubKey = 'relightSubject' | 'relightBg' | 'relightDepth' | 'relightWarmth' | 'relightSize';
+type RelightSubKey =
+  | 'relightSubject'
+  | 'relightBg'
+  | 'relightDepth'
+  | 'relightWarmth'
+  | 'relightSize'
+  | 'relightFeather';
+type HslBandId = 'blue' | 'green' | 'orange' | 'red';
 type FilmToolId = 'grain' | 'grainSize' | 'halation' | 'vignette' | 'lightLeak';
 
 type DialToolSpec<T extends string> = {
@@ -57,6 +65,20 @@ const LIGHT_TOOLS: DialToolSpec<LightToolId>[] = [
   { id: 'clarity', label: '清晰', key: 'clarity', min: -50, max: 100, defaultVal: 0, signed: true },
   { id: 'sharpen', label: '銳化', key: 'sharpen', min: 0, max: 100, defaultVal: 0 },
   { id: 'relight', label: '補光', min: -50, max: 100, defaultVal: 35, signed: true },
+  { id: 'hsl', label: '分色', min: -100, max: 100, defaultVal: 0, signed: true },
+];
+
+const HSL_BANDS: {
+  id: HslBandId;
+  label: string;
+  color: string;
+  hueKey: NumericAdjustmentKey;
+  satKey: NumericAdjustmentKey;
+}[] = [
+  { id: 'blue', label: '藍', color: '#38bdf8', hueKey: 'hslBlueHue', satKey: 'hslBlueSat' },
+  { id: 'green', label: '綠', color: '#4ade80', hueKey: 'hslGreenHue', satKey: 'hslGreenSat' },
+  { id: 'orange', label: '橘', color: '#fb923c', hueKey: 'hslOrangeHue', satKey: 'hslOrangeSat' },
+  { id: 'red', label: '紅', color: '#f87171', hueKey: 'hslRedHue', satKey: 'hslRedSat' },
 ];
 
 const RELIGHT_SUBS: {
@@ -73,6 +95,7 @@ const RELIGHT_SUBS: {
   { key: 'relightDepth', label: '立體感', min: 0, max: 100, defaultVal: 45 },
   { key: 'relightWarmth', label: '加暖', min: 0, max: 10, defaultVal: 2, unit: '%' },
   { key: 'relightSize', label: '光圈', min: 15, max: 100, defaultVal: 48 },
+  { key: 'relightFeather', label: '羽化', min: 20, max: 100, defaultVal: 75 },
 ];
 
 const FILM_TOOLS: DialToolSpec<FilmToolId>[] = [
@@ -180,6 +203,15 @@ function ToolIcon({ id }: { id: LightToolId | FilmToolId }) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
           <circle cx="12" cy="12" r="3" />
           <circle cx="12" cy="12" r="7.5" strokeDasharray="3 3" />
+        </svg>
+      );
+    case 'hsl':
+      return (
+        <svg viewBox="0 0 24 24" fill="none">
+          <circle cx="8.5" cy="8.5" r="3.2" fill="#38bdf8" />
+          <circle cx="15.5" cy="8.5" r="3.2" fill="#4ade80" />
+          <circle cx="8.5" cy="15.5" r="3.2" fill="#fb923c" />
+          <circle cx="15.5" cy="15.5" r="3.2" fill="#f87171" />
         </svg>
       );
     case 'grain':
@@ -370,10 +402,14 @@ export default function MobileDialDock({
 }: MobileDialDockProps) {
   const [activeLightTool, setActiveLightTool] = useState<LightToolId>('exposure');
   const [activeRelightSub, setActiveRelightSub] = useState<RelightSubKey>('relightSubject');
+  const [activeHslBand, setActiveHslBand] = useState<HslBandId>('blue');
+  const [activeHslChannel, setActiveHslChannel] = useState<'hue' | 'sat'>('hue');
   const [activeFilmTool, setActiveFilmTool] = useState<FilmToolId>('grain');
 
   const selectedLightSpec = LIGHT_TOOLS.find((t) => t.id === activeLightTool) ?? LIGHT_TOOLS[1];
   const selectedRelightSpec = RELIGHT_SUBS.find((s) => s.key === activeRelightSub) ?? RELIGHT_SUBS[0];
+  const selectedHslBand = HSL_BANDS.find((b) => b.id === activeHslBand) ?? HSL_BANDS[0];
+  const selectedHslKey = activeHslChannel === 'hue' ? selectedHslBand.hueKey : selectedHslBand.satKey;
   const selectedFilmSpec = FILM_TOOLS.find((t) => t.id === activeFilmTool) ?? FILM_TOOLS[0];
 
   const getFilmDefault = (id: FilmToolId): number => {
@@ -508,9 +544,11 @@ export default function MobileDialDock({
                 const isModified =
                   tool.id === 'relight'
                     ? adjustments.relightEnabled
-                    : tool.key
-                      ? adjustments[tool.key] !== tool.defaultVal
-                      : false;
+                    : tool.id === 'hsl'
+                      ? HSL_BANDS.some((b) => adjustments[b.hueKey] !== 0 || adjustments[b.satKey] !== 0)
+                      : tool.key
+                        ? adjustments[tool.key] !== tool.defaultVal
+                        : false;
                 return (
                   <button
                     key={tool.id}
@@ -530,7 +568,7 @@ export default function MobileDialDock({
               })}
             </div>
 
-            {/* Relight Sub-controls when 補光 is selected */}
+            {/* Relight / HSL / Standard Light Dial */}
             {activeLightTool === 'relight' ? (
               <>
                 <div className="mobile-subbar">
@@ -581,6 +619,57 @@ export default function MobileDialDock({
                   unit={selectedRelightSpec.unit}
                   disabled={!hasActivePhoto || !adjustments.relightEnabled}
                   onChange={(v) => onSliderChange(selectedRelightSpec.key, v)}
+                  onDragStart={onDialDragStart}
+                  onCommit={onDialCommit}
+                />
+              </>
+            ) : activeLightTool === 'hsl' ? (
+              <>
+                <div className="mobile-subbar">
+                  <div className="mobile-subbar-scroll" role="group" aria-label="分色色域">
+                    {HSL_BANDS.map((band) => {
+                      const bandMod = adjustments[band.hueKey] !== 0 || adjustments[band.satKey] !== 0;
+                      return (
+                        <button
+                          key={band.id}
+                          type="button"
+                          className={`mobile-leak-pill ${activeHslBand === band.id ? 'active' : ''}`}
+                          onClick={() => setActiveHslBand(band.id)}
+                        >
+                          <span className="mobile-leak-dot" style={{ background: band.color }} aria-hidden="true" />
+                          <span>
+                            {band.label}
+                            {bandMod ? ' •' : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${activeHslChannel === 'hue' ? 'active' : ''}`}
+                    onClick={() => setActiveHslChannel('hue')}
+                  >
+                    色相
+                  </button>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${activeHslChannel === 'sat' ? 'active' : ''}`}
+                    onClick={() => setActiveHslChannel('sat')}
+                  >
+                    飽和
+                  </button>
+                </div>
+
+                <CameraDial
+                  label={`分色 ${selectedHslBand.label} · ${activeHslChannel === 'hue' ? '色相 Hue' : '飽和度 Sat'}`}
+                  value={adjustments[selectedHslKey]}
+                  min={-100}
+                  max={100}
+                  defaultValue={0}
+                  signed
+                  disabled={!hasActivePhoto}
+                  onChange={(v) => onSliderChange(selectedHslKey, v)}
                   onDragStart={onDialDragStart}
                   onCommit={onDialCommit}
                 />
