@@ -2556,10 +2556,15 @@ export default function Home() {
             <button
               type="button"
               className={`tool-btn ${peekOriginal ? 'active' : ''}`}
-              onPointerDown={() => setPeekOriginal(true)}
+              style={{ touchAction: 'none' }}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setPeekOriginal(true);
+              }}
               onPointerUp={() => setPeekOriginal(false)}
               onPointerLeave={() => setPeekOriginal(false)}
               onPointerCancel={() => setPeekOriginal(false)}
+              onContextMenu={(e) => e.preventDefault()}
               disabled={!activePhoto}
             >
               ◉ 按住看原圖 (Space)
@@ -2899,10 +2904,15 @@ export default function Home() {
           <button
             type="button"
             className={`mobile-quick-btn ${peekOriginal ? 'active' : ''}`}
-            onPointerDown={() => setPeekOriginal(true)}
+            style={{ touchAction: 'none' }}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setPeekOriginal(true);
+            }}
             onPointerUp={() => setPeekOriginal(false)}
             onPointerLeave={() => setPeekOriginal(false)}
             onPointerCancel={() => setPeekOriginal(false)}
+            onContextMenu={(e) => e.preventDefault()}
             disabled={!activePhoto}
           >
             ◉ 原圖
