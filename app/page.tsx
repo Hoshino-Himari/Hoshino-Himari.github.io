@@ -2182,7 +2182,10 @@ export default function Home() {
       <header className="studio-header">
         <div className="header-left-group">
           <div className="brand-group">
-            <div className="brand-mark" aria-hidden="true">F</div>
+            <div className="brand-mark">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/brand-mark.png" alt="濾光室 Filterroom" className="brand-mark-img" draggable={false} />
+            </div>
             <div className="brand-text">
               <h1>
                 濾光室<span className="brand-en"> Filterroom</span>
