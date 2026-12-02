@@ -4114,10 +4114,23 @@ input:focus-visible {
     max-height: calc(100dvh - 404px - env(safe-area-inset-bottom, 0px));
   }
 
-  /* Keep stage badges & toast inside the safe area between floating top bar & bottom dock */
+  /* Keep stage badges, zoom controls & toast inside the safe area between floating top bar & bottom dock */
   .studio-shell.mode-darkroom .stage-badge.top-left,
   .studio-shell.mode-darkroom .stage-badge.top-right {
     top: 94px;
+  }
+
+  .studio-shell.mode-darkroom .stage-controls {
+    top: 94px;
+    left: 10px;
+    right: auto;
+    bottom: auto;
+    z-index: 25;
+    padding: 3px 5px;
+    gap: 2px;
+    background: rgba(15, 17, 22, 0.72);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
   }
 
   .studio-shell.mode-darkroom .stage-badge.bottom-left,
