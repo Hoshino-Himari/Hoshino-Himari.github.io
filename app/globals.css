@@ -4126,9 +4126,15 @@ input:focus-visible {
     -webkit-backdrop-filter: blur(10px);
   }
 
+  .studio-shell.mode-darkroom .split-side-tag {
+    top: 128px;
+    z-index: 25;
+  }
+
   .studio-shell.mode-darkroom .stage-badge.bottom-left,
   .studio-shell.mode-darkroom .stage-toast {
     bottom: calc(334px + env(safe-area-inset-bottom, 0px));
+    z-index: 25;
   }
 
   /* Floating translucent glass bottom dock (contains optional 54px mini batch bar + fixed 214px tool tray + nav) */
@@ -4415,7 +4421,10 @@ input:focus-visible {
     max-height: calc(100dvh - 306px - env(safe-area-inset-bottom, 0px));
   }
 
-  .studio-shell.mode-collage .stage-badge.top-left,
+  .studio-shell.mode-collage .stage-badge.top-left {
+    display: none;
+  }
+
   .studio-shell.mode-collage .stage-badge.top-right {
     top: 60px;
   }
@@ -4429,6 +4438,15 @@ input:focus-visible {
     background: rgba(15, 17, 22, 0.72);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
+  }
+
+  .studio-shell.mode-collage .collage-stage-hint {
+    bottom: calc(252px + env(safe-area-inset-bottom, 0px));
+    z-index: 25;
+    max-width: calc(100vw - 24px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .studio-shell.mode-collage .mobile-collage-dock {
