@@ -429,9 +429,8 @@ export type MobileDialDockProps = {
   isBatchMode: boolean;
   selectedCount: number;
   onApplyFrameToSelected: () => void;
-  // In-tray Mobile Batch Filmstrip (expands downward into the tool tray, never covering canvas)
-  batchOpen?: boolean;
-  batchPanel?: React.ReactNode;
+  // Permanent 48px mini batch filmstrip bar above the 206px tool tray
+  miniBatchBar?: React.ReactNode;
 };
 
 export default function MobileDialDock({
@@ -480,8 +479,7 @@ export default function MobileDialDock({
   isBatchMode,
   selectedCount,
   onApplyFrameToSelected,
-  batchOpen = false,
-  batchPanel = null,
+  miniBatchBar = null,
 }: MobileDialDockProps) {
   const [activeLightTool, setActiveLightTool] = useState<LightToolId>('exposure');
   const [activeRelightSub, setActiveRelightSub] = useState<RelightSubKey>('relightSubject');
@@ -513,16 +511,11 @@ export default function MobileDialDock({
 
   return (
     <div className="mobile-darkroom-dock">
-      {/* ==================== Active Tool Tray ==================== */}
-      <div
-        className={`mobile-tool-tray ${batchOpen && batchPanel ? 'is-batch-open' : ''}`}
-        role="tabpanel"
-        aria-label={batchOpen && batchPanel ? '批次膠捲管理面板' : '手機修圖工具面板'}
-      >
-        {batchOpen && batchPanel ? (
-          batchPanel
-        ) : (
-          <>
+      {/* ==================== Permanent 48px Mini Batch Strip (Multi-photo mode) ==================== */}
+      {miniBatchBar}
+
+      {/* ==================== Active Tool Tray (Fixed 206px) ==================== */}
+      <div className="mobile-tool-tray" role="tabpanel" aria-label="手機修圖工具面板">
         {mobileTab === 'lut' && (
           <div className="mobile-lut-panel">
             {/* Layer 1: Category Pills + Grid Overview */}
@@ -1084,8 +1077,6 @@ export default function MobileDialDock({
             </div>
           </div>
         )}
-          </>
-        )}
       </div>
 
       {/* ==================== Fixed Bottom 5-Tab Navigation Bar ==================== */}
@@ -1095,8 +1086,8 @@ export default function MobileDialDock({
             key={item.id}
             type="button"
             role="tab"
-            aria-selected={mobileTab === item.id && !batchOpen}
-            className={`mobile-nav-btn ${mobileTab === item.id && !batchOpen ? 'active' : ''}`}
+            aria-selected={mobileTab === item.id}
+            className={`mobile-nav-btn ${mobileTab === item.id ? 'active' : ''}`}
             onClick={() => onSelectMobileTab(item.id)}
           >
             <span className="mobile-nav-icon" aria-hidden="true">

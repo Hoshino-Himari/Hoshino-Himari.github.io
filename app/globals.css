@@ -4010,57 +4010,146 @@ input:focus-visible {
   cursor: not-allowed;
 }
 
+.collage-swap-btn {
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.collage-swap-btn:hover:not(:disabled) {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.collage-swap-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.mobile-aspect-swap-btn {
+  flex-shrink: 0;
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-dim);
+  font-weight: 600;
+}
+
+.mobile-aspect-swap-btn:disabled {
+  opacity: 0.35;
+  border-color: var(--border);
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.03);
+}
+
 @media (max-width: 960px) {
-  /* 1. Canvas fills all remaining upper space; fixed 206px tool tray guarantees 100% identical canvas size across all 5 tabs */
-  .studio-shell.mode-darkroom .studio-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
+  /* ==================== 1. Full-Screen Edge-to-Edge Canvas + Floating Glass UI ==================== */
+  .studio-shell.mode-darkroom .studio-header {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 52px;
+    z-index: 49;
+    background: rgba(15, 17, 22, 0.78);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
   }
 
+  .studio-shell.mode-darkroom .mobile-quick-bar {
+    position: fixed;
+    top: 52px;
+    left: 0;
+    right: 0;
+    height: 36px;
+    min-height: 36px;
+    z-index: 45;
+    background: rgba(15, 17, 22, 0.72);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .studio-shell.mode-darkroom .studio-body,
   .studio-shell.mode-darkroom .stage-column {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow: visible;
   }
 
+  /* Full-screen canvas: zoom === 1 stays locked in safe viewport area; zoomed/panned photo extends edge-to-edge */
   .studio-shell.mode-darkroom .canvas-stage {
-    flex: 1;
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    width: 100%;
+    height: 100dvh;
     min-height: 0;
-    height: auto;
     max-height: none;
+    overflow: hidden;
+    border-bottom: 0;
+    padding: 90px 10px calc(266px + env(safe-area-inset-bottom, 0px)) 10px;
+    box-sizing: border-box;
   }
 
-  /* 2. Compact 30px batch toggle bar right above the tool dock (expands DOWN into the 206px tool tray) */
-  .studio-shell.mode-darkroom .mobile-batch-toggle-bar {
-    height: 30px;
-    flex: none;
-    border-top: 1px solid var(--border);
-    border-bottom: 1px solid var(--border);
-    background: #13161c;
+  .studio-shell.mode-darkroom.is-batch-mode .canvas-stage {
+    padding: 90px 10px calc(314px + env(safe-area-inset-bottom, 0px)) 10px;
   }
 
-  .studio-shell.mode-darkroom .mobile-batch-toggle-bar.open {
-    background: rgba(245, 166, 35, 0.08);
-    border-top-color: var(--accent-border);
+  .studio-shell.mode-darkroom .stage-canvas {
+    max-width: calc(100vw - 20px);
+    max-height: calc(100dvh - 356px - env(safe-area-inset-bottom, 0px));
   }
 
-  .studio-shell.mode-darkroom .mobile-batch-toggle-bar.open .mobile-batch-toggle-btn {
-    color: var(--accent);
+  .studio-shell.mode-darkroom.is-batch-mode .stage-canvas {
+    max-height: calc(100dvh - 404px - env(safe-area-inset-bottom, 0px));
   }
 
-  .mobile-batch-toggle-caret {
-    font-weight: 600;
+  /* Keep stage badges & toast inside the safe area between floating top bar & bottom dock */
+  .studio-shell.mode-darkroom .stage-badge.top-left,
+  .studio-shell.mode-darkroom .stage-badge.top-right {
+    top: 94px;
   }
 
-  /* 3. Bottom dock has fixed compact 206px tool tray: zero bottom whitespace & zero canvas jump */
+  .studio-shell.mode-darkroom .stage-badge.bottom-left,
+  .studio-shell.mode-darkroom .stage-toast {
+    bottom: calc(272px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .studio-shell.mode-darkroom.is-batch-mode .stage-badge.bottom-left,
+  .studio-shell.mode-darkroom.is-batch-mode .stage-toast {
+    bottom: calc(320px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Floating translucent glass bottom dock (contains optional 48px mini batch bar + fixed 206px tool tray + nav) */
   .studio-shell.mode-darkroom .mobile-darkroom-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
     flex: none;
     flex-shrink: 0;
+    background: rgba(15, 17, 22, 0.80);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    transition: opacity 0.18s ease;
+  }
+
+  /* Softly fade bottom dock & mini batch bar while dragging/panning zoomed photo */
+  .studio-shell.mode-darkroom.is-stage-panning .mobile-darkroom-dock {
+    opacity: 0.2;
+    pointer-events: none;
   }
 
   .mobile-darkroom-dock .mobile-tool-tray {
@@ -4072,106 +4161,198 @@ input:focus-visible {
     flex-direction: column;
     justify-content: flex-start;
     box-sizing: border-box;
+    background: transparent;
   }
 
-  .mobile-darkroom-dock .mobile-tool-tray.is-batch-open {
-    overflow: hidden;
-    padding: 0;
-    background: #14171f;
+  .mobile-darkroom-dock .mobile-bottom-nav {
+    background: rgba(10, 12, 16, 0.48);
   }
 
-  /* In-tray Batch Filmstrip (occupies the 206px tool tray without touching or covering the photo canvas) */
-  .mobile-batch-tray {
-    height: 100%;
+  /* ==================== 2. Permanent 48px Mini Batch Strip ==================== */
+  .mobile-mini-batch-bar {
+    height: 48px;
+    flex: none;
     display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 10px 6px;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(18, 20, 27, 0.45);
+    position: relative;
     box-sizing: border-box;
   }
 
-  .mobile-batch-actions-scroll {
+  .mobile-mini-batch-strip {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 6px;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    flex-shrink: 0;
-    padding-bottom: 2px;
-  }
-
-  .mobile-batch-actions-scroll::-webkit-scrollbar {
-    display: none;
-  }
-
-  .mobile-batch-actions-scroll .batch-mini-btn {
-    flex-shrink: 0;
-    white-space: nowrap;
-    height: 28px;
-    padding: 0 10px;
-    font-size: 11.5px;
-  }
-
-  .mobile-batch-strip {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
     padding: 4px 2px;
   }
 
-  .mobile-batch-strip::-webkit-scrollbar {
+  .mobile-mini-batch-strip::-webkit-scrollbar {
     display: none;
   }
 
-  .mobile-batch-thumb-wrap {
-    flex-shrink: 0;
-  }
-
-  .mobile-batch-thumb {
-    width: 82px;
-    height: 82px;
-    border-radius: 9px;
-  }
-
-  .mobile-batch-add-btn {
-    width: 68px;
-    height: 82px;
-    flex-shrink: 0;
-    border-radius: 9px;
-    font-size: 22px;
-  }
-
-  .mobile-batch-foot-hint {
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 11px;
-    color: var(--text-muted);
-    padding-top: 2px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-  }
-
-  .mobile-batch-close-chip {
-    flex-shrink: 0;
-    height: 24px;
+  .mobile-mini-empty-btn {
+    height: 30px;
     padding: 0 10px;
     border-radius: 999px;
-    border: 1px solid var(--accent-border);
-    background: var(--accent-dim);
-    color: var(--accent);
-    font-size: 11px;
-    font-weight: 600;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .mobile-mini-thumb-wrap {
+    position: relative;
+    flex-shrink: 0;
+    width: 38px;
+    height: 38px;
+  }
+
+  .mobile-mini-thumb {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1.5px solid rgba(255, 255, 255, 0.16);
+    background: #0f1116;
+    cursor: pointer;
+    display: block;
+    touch-action: manipulation;
+  }
+
+  .mobile-mini-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .mobile-mini-thumb.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+
+  .mobile-mini-thumb.unselected img {
+    opacity: 0.35;
+    filter: grayscale(0.5);
+  }
+
+  .mobile-mini-check {
+    position: absolute;
+    top: -3px;
+    left: -3px;
+    z-index: 2;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.45);
+    background: rgba(15, 17, 22, 0.88);
+    color: transparent;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    display: grid;
+    place-items: center;
+    padding: 0;
     cursor: pointer;
     touch-action: manipulation;
+  }
+
+  .mobile-mini-check.checked {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #111318;
+  }
+
+  .mobile-mini-add-btn {
+    flex-shrink: 0;
+    width: 38px;
+    height: 38px;
+    border-radius: 7px;
+    border: 1px dashed rgba(255, 255, 255, 0.26);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary);
+    font-size: 16px;
+    line-height: 1;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mobile-mini-batch-menu-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .mobile-mini-batch-btn {
+    height: 32px;
+    padding: 0 9px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+    touch-action: manipulation;
+  }
+
+  .mobile-mini-batch-btn.open {
+    border-color: var(--accent-border);
+    background: var(--accent-dim);
+    color: var(--accent);
+  }
+
+  .mobile-mini-batch-count {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mobile-mini-batch-caret {
+    font-size: 10px;
+    opacity: 0.8;
+  }
+
+  .mobile-mini-batch-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+  }
+
+  .mobile-mini-batch-popover {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    z-index: 60;
+    min-width: 192px;
+    padding: 6px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(18, 20, 27, 0.96);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   /* Matching flex-1 canvas + compact fixed tool tray for Collage Studio on mobile */

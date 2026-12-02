@@ -1,6 +1,19 @@
 export type CollageMode = 'grid' | 'shaped';
 export type ShapedStyle = 'pip' | 'freeform';
-export type CollageAspect = '1:1' | '4:5' | '9:16' | '3:2' | '16:9';
+export type CollageAspect =
+  | '1:1'
+  | '4:5'
+  | '5:4'
+  | '3:4'
+  | '4:3'
+  | '2:3'
+  | '3:2'
+  | '9:16'
+  | '16:9'
+  | '21:9'
+  | '9:21';
+
+export type CollageBaseAspectId = '1:1' | '4:5' | '3:4' | '2:3' | '9:16' | '21:9';
 export type CollageShapeId = 'original' | 'circle' | 'cloud' | 'heart' | 'scallop' | 'arch' | 'polaroid';
 
 export type CollageItem = {
@@ -47,13 +60,44 @@ export const DEFAULT_COLLAGE_CONFIG: CollageConfig = {
   strokeWidth: 9,
 };
 
+export const COLLAGE_BASE_ASPECTS: {
+  id: CollageBaseAspectId;
+  portrait: CollageAspect;
+  landscape: CollageAspect;
+  defaultAspect: CollageAspect;
+}[] = [
+  { id: '1:1', portrait: '1:1', landscape: '1:1', defaultAspect: '1:1' },
+  { id: '4:5', portrait: '4:5', landscape: '5:4', defaultAspect: '4:5' },
+  { id: '3:4', portrait: '3:4', landscape: '4:3', defaultAspect: '3:4' },
+  { id: '2:3', portrait: '2:3', landscape: '3:2', defaultAspect: '2:3' },
+  { id: '9:16', portrait: '9:16', landscape: '16:9', defaultAspect: '9:16' },
+  { id: '21:9', portrait: '9:21', landscape: '21:9', defaultAspect: '21:9' },
+];
+
 export const COLLAGE_ASPECTS: { id: CollageAspect; label: string; ratio: number }[] = [
   { id: '1:1', label: '1:1', ratio: 1 },
   { id: '4:5', label: '4:5', ratio: 4 / 5 },
-  { id: '9:16', label: '9:16', ratio: 9 / 16 },
+  { id: '5:4', label: '5:4', ratio: 5 / 4 },
+  { id: '3:4', label: '3:4', ratio: 3 / 4 },
+  { id: '4:3', label: '4:3', ratio: 4 / 3 },
+  { id: '2:3', label: '2:3', ratio: 2 / 3 },
   { id: '3:2', label: '3:2', ratio: 3 / 2 },
+  { id: '9:16', label: '9:16', ratio: 9 / 16 },
   { id: '16:9', label: '16:9', ratio: 16 / 9 },
+  { id: '21:9', label: '21:9', ratio: 21 / 9 },
+  { id: '9:21', label: '9:21', ratio: 9 / 21 },
 ];
+
+export function getCollageBaseAspect(aspect: CollageAspect): CollageBaseAspectId {
+  const found = COLLAGE_BASE_ASPECTS.find((b) => b.portrait === aspect || b.landscape === aspect);
+  return found ? found.id : '4:5';
+}
+
+export function swapCollageAspect(aspect: CollageAspect): CollageAspect {
+  const found = COLLAGE_BASE_ASPECTS.find((b) => b.portrait === aspect || b.landscape === aspect);
+  if (!found || found.id === '1:1') return '1:1';
+  return aspect === found.portrait ? found.landscape : found.portrait;
+}
 
 export const COLLAGE_BG_SWATCHES: { id: string; label: string; color: string }[] = [
   { id: 'darkroom', label: '暗房黑', color: '#0f1115' },
