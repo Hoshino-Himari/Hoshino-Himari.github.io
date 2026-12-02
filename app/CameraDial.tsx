@@ -198,7 +198,6 @@ export default function CameraDial({
         </button>
 
         <div className="camera-dial-main">
-          <output className={`camera-dial-value ${!isDefault ? 'changed' : ''}`}>{formattedValue}</output>
           <div
             ref={trackRef}
             className="camera-dial-track"
@@ -236,6 +235,8 @@ export default function CameraDial({
             <div className="camera-dial-needle" aria-hidden="true" />
           </div>
         </div>
+
+        <output className={`camera-dial-value ${!isDefault ? 'changed' : ''}`}>{formattedValue}</output>
       </div>
     </div>
   );
