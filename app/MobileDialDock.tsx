@@ -177,7 +177,7 @@ const RELIGHT_SUBS: {
   { key: 'relightSubject', label: '主體', min: -50, max: 100, defaultVal: 35, signed: true },
   { key: 'relightBg', label: '背景', min: -60, max: 30, defaultVal: -15, signed: true },
   { key: 'relightDepth', label: '立體感', min: 0, max: 100, defaultVal: 45 },
-  { key: 'relightWarmth', label: '加暖', min: 0, max: 10, defaultVal: 2, unit: '%' },
+  { key: 'relightWarmth', label: '加暖', min: 0, max: 100, defaultVal: 15, unit: '%' },
   { key: 'relightSize', label: '光圈', min: 15, max: 100, defaultVal: 48 },
   { key: 'relightFeather', label: '羽化', min: 20, max: 100, defaultVal: 75 },
 ];
