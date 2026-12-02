@@ -6,6 +6,7 @@ import {
   type RelightShape,
   type ShaderAdjustments,
 } from './lut-engine';
+import { EMPTY_FACE_GEOMETRY, type FaceGeometry } from './face-beauty';
 
 export type FrameStyle = 'none' | 'gallery' | 'polaroid' | 'cinema';
 
@@ -129,6 +130,14 @@ uniform float uLeakStyle;
 uniform float uLeakIntensity;
 uniform vec2 uLeakFlip;
 uniform float uLeakSeed;
+uniform vec4 uBeautyParams;
+uniform float uHdEnhance;
+uniform float uFaceDetected;
+uniform vec4 uFaceBounds;
+uniform vec4 uEyesPos;
+uniform vec2 uEyesRadius;
+uniform vec4 uJawPos;
+uniform vec4 uMouthBounds;
 
 float getLuma(vec3 c) {
   return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -305,8 +314,163 @@ vec3 gradeColor(vec3 col) {
 }
 
 void main() {
-  vec4 tex = texture2D(uImage, vUv);
-  vec3 col = gradeColor(tex.rgb);
+  vec2 uv = vUv;
+  float aspectRatio = uTexelSize.y / max(uTexelSize.x, 1e-6);
+  vec2 aspectVec = vec2(aspectRatio, 1.0);
+
+  // 0a. Portrait Liquify Warp (Face Slimming + Eye Enlargement, strictly localized)
+  if (uFaceDetected > 0.5) {
+    float slimAmt = uBeautyParams.x;
+    float eyesAmt = uBeautyParams.y;
+
+    if (slimAmt > 0.001) {
+      vec2 fc = uFaceBounds.xy;
+      float rJaw = max(0.04, uFaceBounds.z * 0.92 * aspectRatio);
+
+      // Left jawline slimming (pull sample outward from face center -> pulls jaw inward)
+      vec2 dl = (uv - uJawPos.xy) * aspectVec;
+      float distL = length(dl);
+      if (distL < rJaw) {
+        float wL = pow(1.0 - distL / rJaw, 2.2);
+        vec2 dirL = normalize((uJawPos.xy - fc) * aspectVec + vec2(0.0001, 0.0));
+        uv += (dirL / aspectVec) * (uFaceBounds.z * 0.068 * slimAmt * wL);
+      }
+
+      // Right jawline slimming
+      vec2 dr = (uv - uJawPos.zw) * aspectVec;
+      float distR = length(dr);
+      if (distR < rJaw) {
+        float wR = pow(1.0 - distR / rJaw, 2.2);
+        vec2 dirR = normalize((uJawPos.zw - fc) * aspectVec + vec2(0.0001, 0.0));
+        uv += (dirR / aspectVec) * (uFaceBounds.z * 0.068 * slimAmt * wR);
+      }
+    }
+
+    if (eyesAmt > 0.001) {
+      // Left eye subtle natural enlargement
+      float rL = max(0.015, uEyesRadius.x * 2.15 * aspectRatio);
+      vec2 el = (uv - uEyesPos.xy) * aspectVec;
+      float dL = length(el);
+      if (dL < rL && dL > 0.0001) {
+        float tL = 1.0 - dL / rL;
+        float kL = 0.175 * eyesAmt * tL * tL;
+        uv -= (el / aspectVec) * kL;
+      }
+
+      // Right eye subtle natural enlargement
+      float rR = max(0.015, uEyesRadius.y * 2.15 * aspectRatio);
+      vec2 er = (uv - uEyesPos.zw) * aspectVec;
+      float dR = length(er);
+      if (dR < rR && dR > 0.0001) {
+        float tR = 1.0 - dR / rR;
+        float kR = 0.175 * eyesAmt * tR * tR;
+        uv -= (er / aspectVec) * kR;
+      }
+    }
+  }
+
+  vec2 sUv = clamp(uv, 0.0, 1.0);
+  vec4 tex = texture2D(uImage, sUv);
+  vec3 baseRgb = tex.rgb;
+
+  // 0b. Bilateral Edge-Preserving Natural Skin Smoothing (protects eyes, brows & lips)
+  if (uBeautyParams.z > 0.001) {
+    float smoothAmt = uBeautyParams.z;
+    // Detect skin hue mask so hair, clothing & background stay sharp
+    vec3 hsvS = rgbToHsv(baseRgb);
+    float dhS = abs(hsvS.x - 0.055);
+    dhS = min(dhS, 1.0 - dhS);
+    float skinMask = (1.0 - smoothstep(0.032, 0.095, dhS))
+      * smoothstep(0.05, 0.16, hsvS.y) * (1.0 - smoothstep(0.55, 0.80, hsvS.y))
+      * smoothstep(0.14, 0.30, hsvS.z);
+
+    float regionMask = skinMask * 0.72;
+    if (uFaceDetected > 0.5) {
+      float fDist = length((sUv - uFaceBounds.xy) / max(uFaceBounds.zw * 1.18, vec2(0.02)));
+      float faceMask = 1.0 - smoothstep(0.65, 1.15, fDist);
+      // Protect eyes & eyebrows
+      float lEyeD = length((sUv - uEyesPos.xy) * aspectVec) / max(0.012, uEyesRadius.x * 1.55 * aspectRatio);
+      float rEyeD = length((sUv - uEyesPos.zw) * aspectVec) / max(0.012, uEyesRadius.y * 1.55 * aspectRatio);
+      float eyeProtect = smoothstep(0.65, 1.15, min(lEyeD, rEyeD));
+      // Protect lips
+      float mouthD = length((sUv - uMouthBounds.xy) / max(uMouthBounds.zw * 1.35, vec2(0.015)));
+      float mouthProtect = smoothstep(0.65, 1.18, mouthD);
+      regionMask = clamp(mix(skinMask * 0.45, max(skinMask, 0.35), faceMask) * eyeProtect * mouthProtect, 0.0, 1.0);
+    }
+
+    if (regionMask > 0.01) {
+      vec2 stepUv = uTexelSize * (1.6 + smoothAmt * 2.2);
+      vec3 acc = baseRgb * 1.4;
+      float wSum = 1.4;
+      for (int i = 0; i < 8; i++) {
+        float ang = float(i) * 0.78539816;
+        vec2 off = vec2(cos(ang), sin(ang)) * stepUv;
+        vec3 nCol = texture2D(uImage, clamp(sUv + off, 0.0, 1.0)).rgb;
+        vec3 diff = nCol - baseRgb;
+        float w = exp(-dot(diff, diff) * 85.0);
+        acc += nCol * w;
+        wSum += w;
+      }
+      vec3 smoothed = acc / wSum;
+      baseRgb = mix(baseRgb, smoothed, smoothAmt * 0.78 * regionMask);
+    }
+  }
+
+  vec3 col = gradeColor(baseRgb);
+
+  // 0c. Bright Eyes & Under-Eye Lift (requires detected face)
+  if (uFaceDetected > 0.5 && uBeautyParams.w > 0.001) {
+    float beAmt = uBeautyParams.w;
+    float rL = max(0.012, uEyesRadius.x * 1.45 * aspectRatio);
+    float rR = max(0.012, uEyesRadius.y * 1.45 * aspectRatio);
+    float dL = length((sUv - uEyesPos.xy) * aspectVec) / rL;
+    float dR = length((sUv - uEyesPos.zw) * aspectVec) / rR;
+    float eyeMask = max(1.0 - smoothstep(0.2, 1.0, dL), 1.0 - smoothstep(0.2, 1.0, dR));
+
+    // Gentle under-eye shadow lift just below each eye
+    vec2 underL = uEyesPos.xy + vec2(0.0, uEyesRadius.x * 1.05);
+    vec2 underR = uEyesPos.zw + vec2(0.0, uEyesRadius.y * 1.05);
+    float duL = length((sUv - underL) * aspectVec) / (rL * 1.25);
+    float duR = length((sUv - underR) * aspectVec) / (rR * 1.25);
+    float underMask = max(1.0 - smoothstep(0.15, 1.0, duL), 1.0 - smoothstep(0.15, 1.0, duR));
+
+    if (eyeMask > 0.001) {
+      float lumE = getLuma(col);
+      vec3 crispEye = clamp((col - 0.42) * (1.0 + beAmt * 0.22) + 0.42 + vec3(beAmt * 0.09 * (0.4 + 0.6 * lumE)), 0.0, 1.0);
+      col = mix(col, crispEye, eyeMask * 0.78);
+    }
+    if (underMask > 0.001) {
+      float lumU = getLuma(col);
+      float darkW = 1.0 - smoothstep(0.45, 0.85, lumU);
+      col = clamp(col + vec3(beAmt * 0.085 * darkW * underMask), 0.0, 1.0);
+    }
+  }
+
+  // 0d. Lightweight HD Enhance (denoise flat compression + dual-scale micro/medium detail clarity, no face needed)
+  if (uHdEnhance > 0.001) {
+    vec2 t1 = uTexelSize * 1.15;
+    vec2 t2 = uTexelSize * 2.6;
+    vec3 n1 = (
+      texture2D(uImage, clamp(sUv + vec2( t1.x,  0.0), 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(sUv + vec2(-t1.x,  0.0), 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(sUv + vec2( 0.0,  t1.y), 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(sUv + vec2( 0.0, -t1.y), 0.0, 1.0)).rgb
+    ) * 0.25;
+    vec3 n2 = (
+      texture2D(uImage, clamp(sUv + vec2( t2.x,  t2.y), 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(sUv + vec2(-t2.x,  t2.y), 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(sUv + vec2( t2.x, -t2.y), 0.0, 1.0)).rgb +
+      texture2D(uImage, clamp(sUv + vec2(-t2.x, -t2.y), 0.0, 1.0)).rgb
+    ) * 0.25;
+    float fineHp = getLuma(baseRgb) - getLuma(n1);
+    float medHp = getLuma(n1) - getLuma(n2);
+    // Suppress low-amplitude JPEG noise while enhancing true edges & micro-textures
+    float detailMask = smoothstep(0.009, 0.042, abs(fineHp));
+    float denoiseWeight = (1.0 - detailMask) * uHdEnhance * 0.22;
+    vec3 denoised = mix(col, gradeColor(n1), denoiseWeight);
+    float boost = (fineHp * 1.15 * detailMask + medHp * 0.55) * uHdEnhance;
+    col = clamp(denoised + vec3(boost), 0.0, 1.0);
+  }
 
   // 7a. 3D Softbox Relight (Bone-structure shadow preservation + Depth sculpting + Background separation)
   if (uRelightEnabled > 0.5) {
@@ -690,6 +854,8 @@ export class WebGLLutRenderer {
       'uRelightEnabled', 'uRelightCenter', 'uRelightRadii', 'uRelightParams', 'uRelightDepth',
       'uGrain', 'uGrainSize', 'uHalation', 'uHalationMode', 'uHalationRadius', 'uVignette',
       'uLeakStyle', 'uLeakIntensity', 'uLeakFlip', 'uLeakSeed',
+      'uBeautyParams', 'uHdEnhance', 'uFaceDetected',
+      'uFaceBounds', 'uEyesPos', 'uEyesRadius', 'uJawPos', 'uMouthBounds',
     ];
     for (const name of names) {
       this.uniforms[name] = gl.getUniformLocation(prog, name);
@@ -743,9 +909,10 @@ export class WebGLLutRenderer {
     lut: Lut3D,
     lutKey: string,
     adj: ShaderAdjustments,
+    face?: FaceGeometry | null,
   ) {
     if (!this.gl || !this.program) {
-      renderFallback2D(this.canvas, source, width, height, lut, adj);
+      renderFallback2D(this.canvas, source, width, height, lut, adj, face);
       return;
     }
 
@@ -814,6 +981,22 @@ export class WebGLLutRenderer {
     gl.uniform1f(this.uniforms.uLeakIntensity, (adj.lightLeakIntensity ?? 0) / 100);
     gl.uniform2f(this.uniforms.uLeakFlip, adj.lightLeakFlipH ? 1 : 0, adj.lightLeakFlipV ? 1 : 0);
     gl.uniform1f(this.uniforms.uLeakSeed, adj.lightLeakSeed ?? 0.35);
+
+    const fg = face ?? EMPTY_FACE_GEOMETRY;
+    gl.uniform4f(
+      this.uniforms.uBeautyParams,
+      (adj.beautySlim ?? 0) / 100,
+      (adj.beautyEyes ?? 0) / 100,
+      (adj.beautySmooth ?? 0) / 100,
+      (adj.beautyBrightEyes ?? 0) / 100,
+    );
+    gl.uniform1f(this.uniforms.uHdEnhance, (adj.hdEnhance ?? 0) / 100);
+    gl.uniform1f(this.uniforms.uFaceDetected, fg.detected ? 1 : 0);
+    gl.uniform4f(this.uniforms.uFaceBounds, fg.faceCenterX, fg.faceCenterY, fg.faceRx, fg.faceRy);
+    gl.uniform4f(this.uniforms.uEyesPos, fg.leftEyeX, fg.leftEyeY, fg.rightEyeX, fg.rightEyeY);
+    gl.uniform2f(this.uniforms.uEyesRadius, fg.leftEyeR, fg.rightEyeR);
+    gl.uniform4f(this.uniforms.uJawPos, fg.leftJawX, fg.leftJawY, fg.rightJawX, fg.rightJawY);
+    gl.uniform4f(this.uniforms.uMouthBounds, fg.mouthX, fg.mouthY, fg.mouthRx, fg.mouthRy);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -946,6 +1129,7 @@ function renderFallback2D(
   height: number,
   lut: Lut3D,
   adj: ShaderAdjustments,
+  face?: FaceGeometry | null,
 ) {
   canvas.width = width;
   canvas.height = height;
@@ -968,8 +1152,15 @@ function renderFallback2D(
   const grainDensity = 1350 + (340 - 1350) * Math.pow(grainSizeNorm, 0.78);
   const grainAspect = width / Math.max(1, height);
 
-  const clarity = (adj.clarity ?? 0) / 100;
-  const sharpen = (adj.sharpen ?? 0) / 100;
+  const hdAmt = (adj.hdEnhance ?? 0) / 100;
+  const smoothAmt = (adj.beautySmooth ?? 0) / 100;
+  const brightEyesAmt = (adj.beautyBrightEyes ?? 0) / 100;
+  const fg = face ?? EMPTY_FACE_GEOMETRY;
+  const clarity = (adj.clarity ?? 0) / 100 + hdAmt * 0.45;
+  const sharpen = (adj.sharpen ?? 0) / 100 + hdAmt * 0.75;
+  void smoothAmt;
+  void brightEyesAmt;
+  void fg;
   const relightOn = !!adj.relightEnabled;
   const rCx = adj.relightX ?? 0.5;
   const rCy = adj.relightY ?? 0.5;
