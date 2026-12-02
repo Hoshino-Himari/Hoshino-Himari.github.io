@@ -2200,7 +2200,7 @@ export default function Home() {
           <div className="brand-group">
             <div className="brand-mark">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/brand-mark.png" alt="濾光室 Filterroom" className="brand-mark-img" draggable={false} />
+              <img src="/brand-mark.png?v=2" alt="濾光室 Filterroom" className="brand-mark-img" draggable={false} />
             </div>
             <div className="brand-text">
               <h1>
