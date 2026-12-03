@@ -5120,6 +5120,159 @@ input:focus-visible {
   color: var(--accent);
 }
 
+/* ==================== Dynamic Video Collage Controls ==================== */
+
+.collage-video-play-btn {
+  position: absolute;
+  bottom: 14px;
+  left: 16px;
+  z-index: 8;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(14, 16, 22, 0.82);
+  backdrop-filter: blur(8px);
+  color: #f3f4f6;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.collage-video-play-btn.playing {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.collage-mini-thumb-idx.is-video,
+.mobile-collage-photo-tag.is-video {
+  background: rgba(20, 22, 28, 0.86);
+  color: var(--accent);
+}
+
+.collage-mini-thumb-audio {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font-size: 9px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.collage-video-card {
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.collage-video-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.collage-video-meta strong {
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.collage-video-warn {
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 165, 36, 0.4);
+  background: rgba(245, 165, 36, 0.1);
+  color: #fcd34d;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.collage-video-warn.compact {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  font-size: 10.5px;
+}
+
+.collage-video-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.collage-video-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.collage-video-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.collage-video-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #f5a524);
+  transition: width 0.12s linear;
+}
+
+.mobile-video-trim-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 12px 4px;
+}
+
+.mobile-video-trim-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mobile-video-trim-lbl {
+  flex-shrink: 0;
+  min-width: 72px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-video-export-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 960px) {
+  .collage-video-play-btn {
+    bottom: auto;
+    top: 10px;
+    left: auto;
+    right: 12px;
+    height: 26px;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+}
+
+
 
 
 
