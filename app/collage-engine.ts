@@ -1,3 +1,7 @@
+import { isCropDefault, renderGeometryCanvas, type CropState } from './crop-utils';
+import type { Lut3D, ShaderAdjustments } from './lut-engine';
+import { WebGLLutRenderer } from './webgl-renderer';
+
 export type CollageMode = 'grid' | 'shaped';
 export type ShapedStyle = 'pip' | 'freeform';
 export type CollageAspect =
@@ -19,6 +23,13 @@ export type CollageShapeId = 'original' | 'circle' | 'cloud' | 'heart' | 'scallo
 export const MAX_VIDEO_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
 export const MAX_VIDEO_TRIM_SEC = 60; // 60 seconds max clip/export duration
 
+export type CollageVideoGrade = {
+  lut: Lut3D;
+  lutKey: string;
+  adjustments: ShaderAdjustments;
+  crop?: CropState;
+};
+
 export type CollageItem = {
   id: string;
   name: string;
@@ -37,6 +48,8 @@ export type CollageItem = {
   trimEnd?: number;
   /** Independent audio mute state (first video defaults false, subsequent default true) */
   muted?: boolean;
+  /** Optional Darkroom 3D LUT + adjustments + crop carried over when sent from Darkroom */
+  videoGrade?: CollageVideoGrade;
   /** Focus offset in grid/background cover-crop (-1..1) */
   focusX: number;
   focusY: number;
@@ -50,6 +63,44 @@ export type CollageItem = {
   /** Tilt angle in degrees (-35..+35) */
   rotation: number;
 };
+
+let sharedVideoGradeCanvas: HTMLCanvasElement | null = null;
+let sharedVideoGradeRenderer: WebGLLutRenderer | null = null;
+let sharedVideoGeomCanvas: HTMLCanvasElement | null = null;
+
+function renderGradedVideoFrame(
+  videoEl: HTMLVideoElement,
+  grade: CollageVideoGrade,
+): HTMLCanvasElement {
+  if (!sharedVideoGradeCanvas) {
+    sharedVideoGradeCanvas = document.createElement('canvas');
+  }
+  if (!sharedVideoGradeRenderer) {
+    sharedVideoGradeRenderer = new WebGLLutRenderer(sharedVideoGradeCanvas);
+  }
+  const vw = Math.max(1, videoEl.videoWidth);
+  const vh = Math.max(1, videoEl.videoHeight);
+  const maxEdge = 1080;
+  const scale = Math.min(1, maxEdge / Math.max(vw, vh));
+  let src: CanvasImageSource = videoEl;
+  let w = Math.max(2, Math.round(vw * scale));
+  let h = Math.max(2, Math.round(vh * scale));
+
+  if (grade.crop && !isCropDefault(grade.crop)) {
+    if (!sharedVideoGeomCanvas) {
+      sharedVideoGeomCanvas = document.createElement('canvas');
+    }
+    const geom = renderGeometryCanvas(videoEl, vw, vh, grade.crop, false, sharedVideoGeomCanvas);
+    const gScale = Math.min(1, maxEdge / Math.max(1, geom.width, geom.height));
+    src = geom;
+    w = Math.max(2, Math.round(geom.width * gScale));
+    h = Math.max(2, Math.round(geom.height * gScale));
+  }
+
+  sharedVideoGradeRenderer.invalidateSource();
+  sharedVideoGradeRenderer.render(src, w, h, grade.lut, grade.lutKey, grade.adjustments);
+  return sharedVideoGradeCanvas;
+}
 
 export function formatDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -85,6 +136,13 @@ export function getItemMediaSource(item: CollageItem): HTMLCanvasElement | HTMLV
     item.videoEl.videoWidth > 0 &&
     item.videoEl.videoHeight > 0
   ) {
+    if (item.videoGrade) {
+      try {
+        return renderGradedVideoFrame(item.videoEl, item.videoGrade);
+      } catch {
+        return item.videoEl;
+      }
+    }
     return item.videoEl;
   }
   return item.canvas;

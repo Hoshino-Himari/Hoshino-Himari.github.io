@@ -5272,6 +5272,231 @@ input:focus-visible {
   }
 }
 
+/* ===== Darkroom Video Grading & Export ===== */
+
+.batch-thumb,
+.mobile-mini-thumb {
+  position: relative;
+}
+
+.batch-video-badge {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(10, 12, 16, 0.84);
+  color: #f4d68c;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(4px);
+}
+
+.darkroom-video-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 54px;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(12, 14, 18, 0.86);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.darkroom-video-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.darkroom-video-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.darkroom-video-btn:hover,
+.darkroom-video-btn.active {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.darkroom-video-dur-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(244, 214, 140, 0.14);
+  border: 1px solid rgba(244, 214, 140, 0.34);
+  color: #f4d68c;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.darkroom-video-trim-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.darkroom-video-trim-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.darkroom-video-trim-item input[type='range'] {
+  width: 82px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.darkroom-video-export-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(8, 10, 14, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+.darkroom-video-export-card {
+  width: min(360px, 100%);
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(18, 21, 28, 0.96);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.darkroom-video-export-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.darkroom-video-export-head span {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.darkroom-video-export-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.darkroom-video-export-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e5c26b, #f6dfa0);
+  transition: width 0.18s linear;
+}
+
+.darkroom-video-export-warn {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #f4d68c;
+  background: rgba(244, 214, 140, 0.08);
+  border: 1px solid rgba(244, 214, 140, 0.25);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.mobile-video-beauty-guard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  padding: 16px 14px;
+  color: var(--text-secondary);
+}
+
+.mobile-video-beauty-guard strong {
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.mobile-video-beauty-guard p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-width: 300px;
+}
+
+@media (max-width: 960px) {
+  .darkroom-video-bar {
+    bottom: 8px;
+    left: 50%;
+    padding: 5px 9px;
+    gap: 7px;
+    border-radius: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .darkroom-video-btn {
+    width: 26px;
+    height: 26px;
+    font-size: 11px;
+  }
+
+  .darkroom-video-trim-group {
+    gap: 7px;
+  }
+
+  .darkroom-video-trim-item {
+    font-size: 10px;
+    gap: 4px;
+  }
+
+  .darkroom-video-trim-item input[type='range'] {
+    width: 58px;
+  }
+}
+
 
 
 

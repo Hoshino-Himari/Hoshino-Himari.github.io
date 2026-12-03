@@ -15,9 +15,11 @@ import dynamic from 'next/dynamic';
 import {
   DEFAULT_COLLAGE_CONFIG,
   MAX_VIDEO_FILE_BYTES,
+  MAX_VIDEO_TRIM_SEC,
   createCollageItemFromCanvas,
   createCollageVideoItem,
   disposeCollageItem,
+  formatDuration,
   pickDefaultGridLayout,
   type CollageConfig,
   type CollageItem,
@@ -150,6 +152,20 @@ type PhotoItem = {
   file?: File;
   /** Used for built-in sample images (HTMLImageElement) */
   original?: CanvasImageSource;
+  /** Media kind: 'image' (default) or 'video' */
+  mediaType?: 'image' | 'video';
+  /** Hidden HTMLVideoElement for live 30fps Darkroom WebGL preview */
+  videoEl?: HTMLVideoElement;
+  /** ObjectURL for video blob (revoked on remove/unmount) */
+  videoUrl?: string;
+  /** Original full video duration in seconds */
+  duration?: number;
+  /** Trim start in seconds (0.1s precision) */
+  trimStart?: number;
+  /** Trim end in seconds (max 60s span) */
+  trimEnd?: number;
+  /** Audio mute toggle for video playback & export */
+  muted?: boolean;
   width: number;
   height: number;
   preview: HTMLCanvasElement;
@@ -164,6 +180,25 @@ type PhotoItem = {
   frame: PhotoFrameSettings;
   exif?: PhotoExif;
 };
+
+function disposePhotoVideo(photo: PhotoItem) {
+  if (photo.videoEl) {
+    try {
+      photo.videoEl.pause();
+      photo.videoEl.removeAttribute('src');
+      photo.videoEl.load();
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+  if (photo.videoUrl) {
+    try {
+      URL.revokeObjectURL(photo.videoUrl);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
 
 type EditSnapshot = {
   presetId: string;
@@ -358,6 +393,26 @@ export default function Home() {
   }, []);
 
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const photosRef = useRef<PhotoItem[]>([]);
+  useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
+  useEffect(() => {
+    return () => {
+      for (const p of photosRef.current) {
+        disposePhotoVideo(p);
+      }
+    };
+  }, []);
+  const [darkroomVideoPlaying, setDarkroomVideoPlaying] = useState(true);
+  const [darkroomVideoExportProgress, setDarkroomVideoExportProgress] = useState<{
+    percent: number;
+    remainingSec: number;
+    totalSec: number;
+  } | null>(null);
+  const cancelDarkroomVideoExportRef = useRef(false);
+  const darkroomRecorderRef = useRef<MediaRecorder | null>(null);
+  const videoFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [activePhotoId, setActivePhotoId] = useState<string>('');
   const [filterSelectedOnly, setFilterSelectedOnly] = useState(false);
   const [customPresets, setCustomPresets] = useState<LutPreset[]>([]);
@@ -1034,6 +1089,7 @@ export default function Home() {
   );
 
   const handleEnableFaceDetect = useCallback(() => {
+    if (activePhoto?.mediaType === 'video') return;
     setFaceAiEnabled(true);
     if (activePhoto) {
       void detectAndCacheFace(activePhoto, false);
@@ -1157,7 +1213,7 @@ export default function Home() {
   // Upgrade ONLY the currently active photo to a high-DPI preview (2880-3200px) on-demand,
   // keeping background batch photos lightweight for memory safety.
   useEffect(() => {
-    if (!activePhoto || !activePhoto.file) return;
+    if (!activePhoto || !activePhoto.file || activePhoto.mediaType === 'video') return;
     if (activeHighResRef.current?.photoId === activePhoto.id) return;
 
     const currentMax = Math.max(activePhoto.preview.width, activePhoto.preview.height);
@@ -1318,6 +1374,195 @@ export default function Home() {
     getEffectiveExifText,
   ]);
 
+  const isActiveVideo = activePhoto?.mediaType === 'video';
+
+  const updateActiveVideoTrim = useCallback(
+    (rawStart: number, rawEnd: number) => {
+      updateActivePhoto((p) => {
+        if (p.mediaType !== 'video') return p;
+        const dur = Math.max(0.5, p.duration ?? 5);
+        let start = Math.max(0, Math.min(dur - 0.5, Math.round(rawStart * 10) / 10));
+        let end = Math.max(start + 0.5, Math.min(dur, Math.round(rawEnd * 10) / 10));
+        if (end - start > MAX_VIDEO_TRIM_SEC) {
+          if (rawStart !== (p.trimStart ?? 0)) {
+            end = Math.min(dur, Math.round((start + MAX_VIDEO_TRIM_SEC) * 10) / 10);
+          } else {
+            start = Math.max(0, Math.round((end - MAX_VIDEO_TRIM_SEC) * 10) / 10);
+          }
+        }
+        if (p.videoEl) {
+          p.videoEl.currentTime = start;
+        }
+        return { ...p, trimStart: start, trimEnd: end };
+      });
+    },
+    [updateActivePhoto],
+  );
+
+  const toggleActiveVideoMute = useCallback(() => {
+    updateActivePhoto((p) => {
+      if (p.mediaType !== 'video') return p;
+      const nextMuted = !(p.muted ?? false);
+      if (p.videoEl) {
+        p.videoEl.muted = nextMuted;
+      }
+      return { ...p, muted: nextMuted };
+    });
+  }, [updateActivePhoto]);
+
+  // 30fps live WebGL 3D LUT video preview loop in Darkroom mode
+  useEffect(() => {
+    if (studioMode !== 'darkroom' || !isActiveVideo || !activePhoto) return;
+    const videoEl = photosRef.current.find((p) => p.id === activePhoto.id)?.videoEl;
+    if (!videoEl) return;
+
+    if (!darkroomVideoPlaying || isCropMode || darkroomVideoExportProgress) {
+      videoEl.pause();
+      return;
+    }
+
+    const start = activePhoto.trimStart ?? 0;
+    const end = activePhoto.trimEnd ?? Math.min(30, activePhoto.duration ?? 5);
+    if (videoEl.currentTime < start || videoEl.currentTime >= end) {
+      videoEl.currentTime = start;
+    }
+    videoEl.muted = Boolean(activePhoto.muted);
+    void videoEl.play().catch(() => {
+      videoEl.muted = true;
+      void videoEl.play().catch(() => {});
+    });
+
+    let rafId = 0;
+    let lastDraw = 0;
+    const cachedLut = getCachedPresetLut(selectedPreset);
+    const lut = cachedLut ?? getPresetLut(selectedPreset);
+    const lutKey = `${selectedPreset.id}:${cachedLut ? 'ready' : 'loading'}`;
+    const effDate = getEffectiveDateText(activePhoto);
+    const effExif = getEffectiveExifText(activePhoto);
+
+    const drawVideoFrame = (now: number) => {
+      if (now - lastDraw >= 32) {
+        lastDraw = now;
+        const renderer = glRendererRef.current;
+        const glCanvas = glCanvasRef.current;
+        const displayCanvas = displayCanvasRef.current;
+
+        if (videoEl.currentTime < start - 0.08 || videoEl.currentTime >= end) {
+          videoEl.currentTime = start;
+        }
+        if (videoEl.paused && darkroomVideoPlaying) {
+          void videoEl.play().catch(() => {});
+        }
+
+        if (renderer && glCanvas && displayCanvas && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          const vw = videoEl.videoWidth;
+          const vh = videoEl.videoHeight;
+          const maxEdge = 1080;
+          const scale = Math.min(1, maxEdge / Math.max(vw, vh));
+          const fw = Math.max(2, Math.round(vw * scale));
+          const fh = Math.max(2, Math.round(vh * scale));
+
+          if (!videoFrameCanvasRef.current) {
+            videoFrameCanvasRef.current = document.createElement('canvas');
+          }
+          const frameCanvas = videoFrameCanvasRef.current;
+          if (frameCanvas.width !== fw) frameCanvas.width = fw;
+          if (frameCanvas.height !== fh) frameCanvas.height = fh;
+          const fCtx = frameCanvas.getContext('2d');
+          fCtx?.drawImage(videoEl, 0, 0, fw, fh);
+
+          let sourceCanvas: HTMLCanvasElement = frameCanvas;
+          if (!isCropDefault(activeCrop)) {
+            if (!geomCanvasRef.current) {
+              geomCanvasRef.current = document.createElement('canvas');
+            }
+            sourceCanvas = renderGeometryCanvas(frameCanvas, fw, fh, activeCrop, true, geomCanvasRef.current);
+          }
+
+          renderer.invalidateSource();
+          renderer.render(
+            sourceCanvas,
+            sourceCanvas.width,
+            sourceCanvas.height,
+            lut,
+            lutKey,
+            adjustments,
+            EMPTY_FACE_GEOMETRY,
+          );
+
+          const finalPreview =
+            frameStyle !== 'none' || dateStamp || activeWatermark.enabled
+              ? composeFramedCanvas(glCanvas, {
+                  frame: frameStyle,
+                  dateStamp,
+                  caption: captionText || selectedPreset.nameEn,
+                  dateText: effDate,
+                  exifText: effExif,
+                  watermark: activeWatermark,
+                })
+              : glCanvas;
+
+          if (displayCanvas.width !== finalPreview.width) displayCanvas.width = finalPreview.width;
+          if (displayCanvas.height !== finalPreview.height) displayCanvas.height = finalPreview.height;
+          const dCtx = displayCanvas.getContext('2d');
+          if (dCtx) {
+            dCtx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
+            dCtx.drawImage(finalPreview, 0, 0);
+          }
+
+          if (splitMode || peekOriginal) {
+            const origCanvas = originalCanvasRef.current;
+            if (origCanvas) {
+              const origFramed =
+                frameStyle !== 'none'
+                  ? composeFramedCanvas(sourceCanvas, {
+                      frame: frameStyle,
+                      dateStamp: false,
+                      caption: 'ORIGINAL',
+                      dateText: effDate,
+                      exifText: effExif,
+                    })
+                  : sourceCanvas;
+              if (origCanvas.width !== origFramed.width) origCanvas.width = origFramed.width;
+              if (origCanvas.height !== origFramed.height) origCanvas.height = origFramed.height;
+              const oCtx = origCanvas.getContext('2d');
+              if (oCtx) {
+                oCtx.clearRect(0, 0, origCanvas.width, origCanvas.height);
+                oCtx.drawImage(origFramed, 0, 0);
+              }
+            }
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(drawVideoFrame);
+    };
+
+    rafId = window.requestAnimationFrame(drawVideoFrame);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      videoEl.pause();
+    };
+  }, [
+    studioMode,
+    isActiveVideo,
+    activePhoto,
+    darkroomVideoPlaying,
+    isCropMode,
+    darkroomVideoExportProgress,
+    activeCrop,
+    selectedPreset,
+    adjustments,
+    frameStyle,
+    dateStamp,
+    captionText,
+    activeWatermark,
+    splitMode,
+    peekOriginal,
+    lutCacheVersion,
+    getEffectiveDateText,
+    getEffectiveExifText,
+  ]);
+
   // Render live GPU thumbnails for visible presets in < 5ms (desktop strip, mobile strip & grid modal)
   useEffect(() => {
     if (studioMode !== 'darkroom') return;
@@ -1471,10 +1716,13 @@ export default function Home() {
 
     const cubeFiles = files.filter((f) => f.name.toLowerCase().endsWith('.cube'));
     const nonCubeFiles = files.filter((f) => !f.name.toLowerCase().endsWith('.cube'));
+    const isVideoFile = (f: File) =>
+      f.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(f.name);
+    const videoFiles = nonCubeFiles.filter(isVideoFile);
     const imageFiles = nonCubeFiles.filter(
-      (f) => f.type.startsWith('image/') || SUPPORTED_IMG_EXT.test(f.name),
+      (f) => !isVideoFile(f) && (f.type.startsWith('image/') || SUPPORTED_IMG_EXT.test(f.name)),
     );
-    const unsupportedCount = nonCubeFiles.length - imageFiles.length;
+    const unsupportedCount = nonCubeFiles.length - imageFiles.length - videoFiles.length;
 
     // Import .cube LUTs (applies to active photo only)
     for (const cubeFile of cubeFiles) {
@@ -1506,10 +1754,10 @@ export default function Home() {
       }
     }
 
-    if (imageFiles.length === 0) {
+    if (imageFiles.length === 0 && videoFiles.length === 0) {
       if (unsupportedCount > 0) {
         showToast(
-          `無法匯入 ${unsupportedCount} 個不支援的檔案（請使用 JPG / PNG / WebP，不支援 RAW / HEIC）`,
+          `無法匯入 ${unsupportedCount} 個不支援的檔案（請使用 JPG / PNG / WebP 或 MP4 / MOV / WebM）`,
           6000,
         );
       }
@@ -1584,12 +1832,93 @@ export default function Home() {
         decodeErrorCount += 1;
       }
     }
+
+    // Load short video files into Darkroom (MP4 / MOV / WebM, <= 100MB)
+    let videoTooLargeCount = 0;
+    for (let i = 0; i < videoFiles.length; i += 1) {
+      const vf = videoFiles[i];
+      setBusyText(`正在載入短影片 (${i + 1}/${videoFiles.length})…`);
+      await new Promise((r) => setTimeout(r, 0));
+
+      if (vf.size > MAX_VIDEO_FILE_BYTES) {
+        videoTooLargeCount += 1;
+        continue;
+      }
+
+      const videoUrl = URL.createObjectURL(vf);
+      const videoEl = document.createElement('video');
+      videoEl.src = videoUrl;
+      videoEl.playsInline = true;
+      videoEl.setAttribute('playsinline', '');
+      videoEl.setAttribute('webkit-playsinline', '');
+      videoEl.muted = true;
+      videoEl.loop = true;
+      videoEl.preload = 'auto';
+      videoEl.crossOrigin = 'anonymous';
+
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('video timeout')), 15000);
+          const cleanup = () => {
+            clearTimeout(timeout);
+            videoEl.onloadeddata = null;
+            videoEl.onerror = null;
+          };
+          videoEl.onloadeddata = () => {
+            cleanup();
+            resolve();
+          };
+          videoEl.onerror = () => {
+            cleanup();
+            reject(new Error('video decode failed'));
+          };
+          videoEl.load();
+        });
+
+        const vw = Math.max(1, videoEl.videoWidth || 640);
+        const vh = Math.max(1, videoEl.videoHeight || 360);
+        const preview = makeScaledCanvas(videoEl, vw, vh, 1080);
+        const thumb = makeScaledCanvas(videoEl, vw, vh, THUMB_MAX_EDGE);
+        const rawDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 5;
+        const duration = Math.max(0.5, Math.round(rawDur * 10) / 10);
+        const trimEnd = duration > MAX_VIDEO_TRIM_SEC ? 30 : Math.min(MAX_VIDEO_TRIM_SEC, duration);
+        const photoId = `video-${Date.now()}-${nextIdRef.current++}`;
+        const cleanName = vf.name.replace(/\.[^.]+$/, '');
+
+        loaded.push({
+          id: photoId,
+          name: cleanName,
+          file: vf,
+          mediaType: 'video',
+          videoEl,
+          videoUrl,
+          duration,
+          trimStart: 0,
+          trimEnd,
+          muted: false,
+          width: vw,
+          height: vh,
+          preview,
+          thumb,
+          thumbUrl: thumb.toDataURL('image/jpeg', 0.85),
+          selected: true,
+          presetId: basePreset.id,
+          adjustments: createDefaultAdjustmentsForPreset(basePreset),
+          crop: createDefaultCropState(),
+          frame: { ...DEFAULT_PHOTO_FRAME },
+        });
+      } catch {
+        URL.revokeObjectURL(videoUrl);
+        decodeErrorCount += 1;
+      }
+    }
     setBusyText('');
 
     const reasons: string[] = [];
-    if (tooLargeCount > 0) reasons.push(`${tooLargeCount} 張超過 35 MB`);
+    if (tooLargeCount > 0) reasons.push(`${tooLargeCount} 張照片超過 35 MB`);
+    if (videoTooLargeCount > 0) reasons.push(`${videoTooLargeCount} 段影片超過 100 MB`);
     if (unsupportedCount > 0) reasons.push(`${unsupportedCount} 個格式不支援`);
-    if (decodeErrorCount > 0) reasons.push(`${decodeErrorCount} 張解碼失敗或記憶體不足`);
+    if (decodeErrorCount > 0) reasons.push(`${decodeErrorCount} 個檔案解碼失敗`);
 
     if (loaded.length > 0) {
       setPhotos((prev) => {
@@ -1637,6 +1966,7 @@ export default function Home() {
       const removedIdx = prev.findIndex((p) => p.id === id);
       const target = removedIdx >= 0 ? prev[removedIdx] : undefined;
       if (target?.original instanceof ImageBitmap) target.original.close();
+      if (target) disposePhotoVideo(target);
       const next = prev.filter((p) => p.id !== id);
       if (activePhotoId === id && next.length > 0) {
         if (filterSelectedOnly) {
@@ -1664,6 +1994,7 @@ export default function Home() {
       if (!p.isSample && p.original instanceof ImageBitmap) {
         p.original.close();
       }
+      if (!p.isSample) disposePhotoVideo(p);
     }
     photoHistoryRef.current.clear();
     activeHighResRef.current = null;
@@ -2127,6 +2458,51 @@ export default function Home() {
         try {
           const photoPreset = resolvePhotoPreset(photo);
           const lut = await loadPresetLut(photoPreset);
+
+          // If this Darkroom item is a video, send it to Collage with live 3D LUT grading + trim + audio!
+          if (photo.mediaType === 'video' && photo.file) {
+            const hasVideoInNext = nextItems.some((it) => it.mediaType === 'video');
+            const vidItem = await createCollageVideoItem(
+              `collage-${photo.id}-${Date.now()}-${i}`,
+              photo.name,
+              photo.file,
+              i,
+              hasVideoInNext,
+            );
+            // Render graded first frame as thumbnail canvas
+            let thumbSrc: CanvasImageSource = photo.preview;
+            let tw = photo.preview.width;
+            let th = photo.preview.height;
+            if (!isCropDefault(photo.crop)) {
+              const geom = renderGeometryCanvas(thumbSrc, tw, th, photo.crop, true);
+              thumbSrc = geom;
+              tw = geom.width;
+              th = geom.height;
+            }
+            renderer.invalidateSource();
+            renderer.render(thumbSrc, tw, th, lut, `${photoPreset.id}:collage`, photo.adjustments);
+            const gradedThumb = document.createElement('canvas');
+            gradedThumb.width = tw;
+            gradedThumb.height = th;
+            const tCtx = gradedThumb.getContext('2d');
+            if (tCtx) tCtx.drawImage(tempCanvas, 0, 0, tw, th);
+
+            nextItems.push({
+              ...vidItem,
+              canvas: gradedThumb,
+              trimStart: photo.trimStart ?? 0,
+              trimEnd: photo.trimEnd ?? vidItem.trimEnd,
+              muted: hasVideoInNext ? true : Boolean(photo.muted),
+              videoGrade: {
+                lut,
+                lutKey: `${photoPreset.id}:collage-vid`,
+                adjustments: { ...photo.adjustments },
+                crop: { ...photo.crop, rect: { ...photo.crop.rect } },
+              },
+            });
+            continue;
+          }
+
           let source: CanvasImageSource = photo.original ?? photo.preview;
           let srcW = photo.width;
           let srcH = photo.height;
@@ -2182,13 +2558,22 @@ export default function Home() {
         }
       }
 
-      setCollageItems(nextItems);
+      setCollageItems((prev) => {
+        for (const old of prev) disposeCollageItem(old);
+        return nextItems;
+      });
       setCollageConfig((prev) => ({
         ...prev,
         gridLayoutId: pickDefaultGridLayout(nextItems.length),
       }));
       setStudioMode('collage');
-      showToast(`已帶入 ${nextItems.length} 張暗房修好色的照片至拼貼模式`, 2400);
+      const vidCount = nextItems.filter((it) => it.mediaType === 'video').length;
+      showToast(
+        vidCount > 0
+          ? `已帶入 ${nextItems.length} 項已調色素材（含 ${vidCount} 段影片）至拼貼模式`
+          : `已帶入 ${nextItems.length} 張暗房修好色的照片至拼貼模式`,
+        2600,
+      );
     } catch {
       showToast('帶入拼貼失敗，請再試一次', 4000);
     } finally {
@@ -2259,10 +2644,299 @@ export default function Home() {
     }
   };
 
+  const handleCancelDarkroomVideoExport = () => {
+    cancelDarkroomVideoExportRef.current = true;
+    const rec = darkroomRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  // Export a single graded Darkroom video (1080px / 30fps offscreen WebGL + frame/date/watermark + optional audio)
+  const handleExportDarkroomVideo = async (target: PhotoItem) => {
+    if (!target.videoUrl || darkroomVideoExportProgress) return;
+    if (typeof MediaRecorder === 'undefined') {
+      showToast('此瀏覽器不支援本機影片錄製匯出，請改用新版 Chrome / Safari / Edge', 4500);
+      return;
+    }
+
+    cancelDarkroomVideoExportRef.current = false;
+    const trimStart = target.trimStart ?? 0;
+    const rawDuration = target.duration ?? target.videoEl?.duration ?? 5;
+    const trimEnd = Math.min(rawDuration, target.trimEnd ?? Math.min(rawDuration, MAX_VIDEO_TRIM_SEC));
+    const totalSec = Math.max(0.2, Math.min(MAX_VIDEO_TRIM_SEC, trimEnd - trimStart));
+
+    setDarkroomVideoExportProgress({
+      percent: 0,
+      remainingSec: Math.ceil(totalSec),
+      totalSec,
+    });
+
+    // Pause live preview video while recording to avoid double audio playback
+    const wasPreviewPlaying = target.videoEl ? !target.videoEl.paused : false;
+    if (target.videoEl && wasPreviewPlaying) {
+      target.videoEl.pause();
+    }
+
+    let recVideo: HTMLVideoElement | null = null;
+    let audioCtx: AudioContext | null = null;
+    let combinedStream: MediaStream | null = null;
+    let rafId = 0;
+
+    try {
+      const photoPreset = resolvePhotoPreset(target);
+      const lut = await loadPresetLut(photoPreset);
+
+      // Fresh cloned <video> element for clean MediaElementAudioSource & independent seeking
+      recVideo = document.createElement('video');
+      recVideo.src = target.videoUrl;
+      recVideo.playsInline = true;
+      recVideo.preload = 'auto';
+      recVideo.muted = !!target.muted;
+      recVideo.crossOrigin = 'anonymous';
+      recVideo.load();
+
+      await new Promise<void>((resolve, reject) => {
+        if (!recVideo) return reject(new Error('no video'));
+        const onLoaded = () => {
+          recVideo?.removeEventListener('loadeddata', onLoaded);
+          recVideo?.removeEventListener('error', onErr);
+          resolve();
+        };
+        const onErr = () => {
+          recVideo?.removeEventListener('loadeddata', onLoaded);
+          recVideo?.removeEventListener('error', onErr);
+          reject(new Error('video load error'));
+        };
+        if (recVideo.readyState >= 2) {
+          resolve();
+        } else {
+          recVideo.addEventListener('loadeddata', onLoaded);
+          recVideo.addEventListener('error', onErr);
+        }
+      });
+
+      // Seek to trimStart
+      await new Promise<void>((resolve) => {
+        if (!recVideo) return resolve();
+        if (Math.abs(recVideo.currentTime - trimStart) < 0.05) {
+          resolve();
+          return;
+        }
+        const onSeeked = () => {
+          recVideo?.removeEventListener('seeked', onSeeked);
+          resolve();
+        };
+        recVideo.addEventListener('seeked', onSeeked);
+        recVideo.currentTime = trimStart;
+        setTimeout(() => {
+          recVideo?.removeEventListener('seeked', onSeeked);
+          resolve();
+        }, 1200);
+      });
+
+      if (cancelDarkroomVideoExportRef.current) {
+        showToast('已取消影片匯出');
+        return;
+      }
+
+      const vw = recVideo.videoWidth || target.width || 1080;
+      const vh = recVideo.videoHeight || target.height || 1080;
+      const scale = Math.min(1, 1080 / Math.max(vw, vh));
+      const fw = Math.max(2, Math.round(vw * scale) - (Math.round(vw * scale) % 2));
+      const fh = Math.max(2, Math.round(vh * scale) - (Math.round(vh * scale) % 2));
+
+      const frameCanvas = document.createElement('canvas');
+      frameCanvas.width = fw;
+      frameCanvas.height = fh;
+      const frameCtx = frameCanvas.getContext('2d');
+
+      const geomCanvas = document.createElement('canvas');
+      const glCanvas = document.createElement('canvas');
+      const renderer = new WebGLLutRenderer(glCanvas);
+      const pFrame = target.frame ?? DEFAULT_PHOTO_FRAME;
+      const needsFrame = pFrame.frameStyle !== 'none' || pFrame.dateStamp || !!pFrame.watermark?.enabled;
+      const effDate = getEffectiveDateText(target);
+      const effExif = getEffectiveExifText(target);
+      const lutKey = `${photoPreset.id}:video-export`;
+
+      const renderCurrentFrame = (): HTMLCanvasElement => {
+        if (frameCtx && recVideo) {
+          frameCtx.drawImage(recVideo, 0, 0, fw, fh);
+        }
+        const sourceCanvas = !isCropDefault(target.crop)
+          ? renderGeometryCanvas(frameCanvas, fw, fh, target.crop, true, geomCanvas)
+          : frameCanvas;
+        renderer.invalidateSource();
+        renderer.render(
+          sourceCanvas,
+          sourceCanvas.width,
+          sourceCanvas.height,
+          lut,
+          lutKey,
+          target.adjustments,
+          EMPTY_FACE_GEOMETRY,
+        );
+        return needsFrame
+          ? composeFramedCanvas(glCanvas, {
+              frame: pFrame.frameStyle,
+              dateStamp: pFrame.dateStamp,
+              caption: pFrame.captionText || photoPreset.nameEn,
+              dateText: effDate,
+              exifText: effExif,
+              watermark: pFrame.watermark,
+            })
+          : glCanvas;
+      };
+
+      const firstFrame = renderCurrentFrame();
+      const outCanvas = document.createElement('canvas');
+      // Round to even dimensions for H.264 / MP4 encoder compatibility
+      outCanvas.width = Math.max(2, firstFrame.width - (firstFrame.width % 2));
+      outCanvas.height = Math.max(2, firstFrame.height - (firstFrame.height % 2));
+      const outCtx = outCanvas.getContext('2d');
+      outCtx?.drawImage(firstFrame, 0, 0, outCanvas.width, outCanvas.height);
+
+      const videoStream = outCanvas.captureStream(30);
+      const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
+
+      if (!target.muted) {
+        try {
+          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          if (AudioCtx) {
+            audioCtx = new AudioCtx();
+            const srcNode = audioCtx.createMediaElementSource(recVideo);
+            const destNode = audioCtx.createMediaStreamDestination();
+            srcNode.connect(destNode);
+            for (const at of destNode.stream.getAudioTracks()) {
+              tracks.push(at);
+            }
+          }
+        } catch {
+          // Gracefully degrade to video-only if audio capture is restricted
+        }
+      }
+
+      combinedStream = new MediaStream(tracks);
+      const mimeCandidates = [
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/mp4',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+      ];
+      const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+      const recorder = new MediaRecorder(
+        combinedStream,
+        mimeType ? { mimeType, videoBitsPerSecond: 6_000_000 } : { videoBitsPerSecond: 6_000_000 },
+      );
+      darkroomRecorderRef.current = recorder;
+
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const stoppedPromise = new Promise<void>((resolve) => {
+        recorder.onstop = () => resolve();
+      });
+
+      recorder.start(250);
+      await recVideo.play().catch(() => {});
+
+      const startedAt = performance.now();
+      let lastDrawAt = 0;
+
+      const step = (now: number) => {
+        if (cancelDarkroomVideoExportRef.current || recorder.state === 'inactive') {
+          if (recorder.state !== 'inactive') {
+            try {
+              recorder.stop();
+            } catch {
+              // ignore
+            }
+          }
+          return;
+        }
+        const elapsedSec = (now - startedAt) / 1000;
+        const pct = Math.min(99, Math.round((elapsedSec / totalSec) * 100));
+        const rem = Math.max(0, Math.ceil(totalSec - elapsedSec));
+        setDarkroomVideoExportProgress({ percent: pct, remainingSec: rem, totalSec });
+
+        if (now - lastDrawAt >= 32 && recVideo && recVideo.readyState >= 2) {
+          lastDrawAt = now;
+          const composed = renderCurrentFrame();
+          outCtx?.drawImage(composed, 0, 0, outCanvas.width, outCanvas.height);
+        }
+
+        if (elapsedSec >= totalSec || (recVideo && recVideo.currentTime >= trimEnd - 0.03) || recVideo?.ended) {
+          setDarkroomVideoExportProgress({ percent: 100, remainingSec: 0, totalSec });
+          try {
+            recorder.stop();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        rafId = window.requestAnimationFrame(step);
+      };
+
+      rafId = window.requestAnimationFrame(step);
+      await stoppedPromise;
+      window.cancelAnimationFrame(rafId);
+
+      if (cancelDarkroomVideoExportRef.current) {
+        showToast('已取消影片匯出');
+        return;
+      }
+
+      const finalMime = recorder.mimeType || mimeType || 'video/webm';
+      const isMp4 = finalMime.includes('mp4');
+      const ext = isMp4 ? 'mp4' : 'webm';
+      const blob = new Blob(chunks, { type: finalMime });
+      const filename = `${target.name}_${photoPreset.id}.${ext}`;
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 6000);
+      showToast(`已匯出調色影片「${filename}」`, 3200);
+    } catch {
+      showToast('影片匯出失敗，請再試一次', 4500);
+    } finally {
+      window.cancelAnimationFrame(rafId);
+      darkroomRecorderRef.current = null;
+      if (recVideo) {
+        recVideo.pause();
+        recVideo.removeAttribute('src');
+        recVideo.load();
+      }
+      if (combinedStream) {
+        for (const t of combinedStream.getTracks()) t.stop();
+      }
+      if (audioCtx) {
+        void audioCtx.close().catch(() => {});
+      }
+      setDarkroomVideoExportProgress(null);
+      if (target.videoEl && wasPreviewPlaying && darkroomVideoPlaying) {
+        void target.videoEl.play().catch(() => {});
+      }
+    }
+  };
+
   // Export a single photo (defaults to currently viewed photo)
   const handleExportSingle = async (targetPhoto?: PhotoItem) => {
     const target = targetPhoto ?? activePhoto;
     if (!target) return;
+    if (target.mediaType === 'video') {
+      await handleExportDarkroomVideo(target);
+      return;
+    }
     setBusyText('正在輸出高畫質成品…');
     try {
       const exportCanvas = document.createElement('canvas');
@@ -3282,13 +3956,114 @@ export default function Home() {
                     </button>
                   )}
                 </div>
+
+                {/* Compact Darkroom Video Playback & Trim Bar */}
+                {isActiveVideo && activePhoto && (() => {
+                  const totalDur = Math.max(0.2, activePhoto.duration ?? 5);
+                  const tStart = activePhoto.trimStart ?? 0;
+                  const tEnd = activePhoto.trimEnd ?? Math.min(totalDur, MAX_VIDEO_TRIM_SEC);
+                  const clipDur = Math.max(0.1, tEnd - tStart);
+                  return (
+                    <div
+                      className="darkroom-video-bar"
+                      role="region"
+                      aria-label="影片播放與秒數裁剪控制列"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      <div className="darkroom-video-bar-actions">
+                        <button
+                          type="button"
+                          className="darkroom-video-btn"
+                          onClick={() => setDarkroomVideoPlaying((v) => !v)}
+                          aria-label={darkroomVideoPlaying ? '暫停影片' : '播放影片'}
+                          title={darkroomVideoPlaying ? '暫停' : '播放'}
+                        >
+                          {darkroomVideoPlaying ? '⏸' : '▶'}
+                        </button>
+                        <button
+                          type="button"
+                          className={`darkroom-video-btn ${!activePhoto.muted ? 'active' : ''}`}
+                          onClick={toggleActiveVideoMute}
+                          aria-label={activePhoto.muted ? '開啟影片原聲' : '靜音'}
+                          title={activePhoto.muted ? '已靜音（點擊開啟原聲）' : '原聲開啟（點擊靜音）'}
+                        >
+                          {activePhoto.muted ? '🔇' : '🔊'}
+                        </button>
+                        <span className="darkroom-video-dur-pill" title="已裁剪片段長度（上限 60 秒）">
+                          {clipDur.toFixed(1)}s
+                        </span>
+                      </div>
+                      <div className="darkroom-video-trim-group">
+                        <label className="darkroom-video-trim-item">
+                          <span>起 {tStart.toFixed(1)}s</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={Math.max(0, totalDur - 0.1)}
+                            step={0.1}
+                            value={tStart}
+                            onChange={(e) => updateActiveVideoTrim(Number(e.target.value), tEnd)}
+                          />
+                        </label>
+                        <label className="darkroom-video-trim-item">
+                          <span>終 {tEnd.toFixed(1)}s</span>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={totalDur}
+                            step={0.1}
+                            value={tEnd}
+                            onChange={(e) => updateActiveVideoTrim(tStart, Number(e.target.value))}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })()}
               </>
+            )}
+
+            {darkroomVideoExportProgress && (
+              <div
+                className="darkroom-video-export-overlay"
+                role="dialog"
+                aria-modal="true"
+                aria-label="正在匯出調色影片"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <div className="darkroom-video-export-card">
+                  <div className="darkroom-video-export-head">
+                    <strong>正在匯出調色影片…</strong>
+                    <span>
+                      {darkroomVideoExportProgress.percent}% · 剩餘約 {darkroomVideoExportProgress.remainingSec} 秒
+                    </span>
+                  </div>
+                  <div className="darkroom-video-export-track">
+                    <div
+                      className="darkroom-video-export-fill"
+                      style={{ width: `${darkroomVideoExportProgress.percent}%` }}
+                    />
+                  </div>
+                  {darkroomVideoExportProgress.totalSec > 30 && (
+                    <p className="darkroom-video-export-warn">
+                      ⚠ 匯出採等時長錄製（約 {Math.ceil(darkroomVideoExportProgress.totalSec)} 秒），過程中請保持螢幕開啟、勿切換分頁。
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary btn-full"
+                    onClick={handleCancelDarkroomVideoExport}
+                  >
+                    取消錄製
+                  </button>
+                </div>
+              </div>
             )}
 
             {isDragOver && (
               <div className="drop-hint-overlay">
                 <strong>放開即可匯入</strong>
-                <span>支援多張照片（JPG / PNG / WebP）或 .cube 3D LUT 檔</span>
+                <span>支援照片（JPG / PNG / WebP）、短影片（MP4 / MOV / WebM）或 .cube 3D LUT 檔</span>
               </div>
             )}
 
@@ -3441,6 +4216,11 @@ export default function Home() {
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
                             <img src={photo.thumbUrl} alt={photo.name} draggable={false} />
+                            {photo.mediaType === 'video' && (
+                              <span className="batch-video-badge">
+                                ▶ {formatDuration(photo.duration ?? 0)}
+                              </span>
+                            )}
                           </button>
                           <button
                             type="button"
@@ -4137,75 +4917,84 @@ export default function Home() {
             )}
 
             {inspectorTab === 'beauty' && (
-              <>
+              isActiveVideo ? (
                 <div className="beauty-notice-box">
-                  <strong>本機 AI 人像精修（100% 離線運算）</strong>
+                  <strong>✨ 人像美顏僅支援靜態照片</strong>
                   <p>
-                    初次使用人像美顏需下載約 4MB 本機 AI 模型，載入約需數秒（載入後會自動快取加速；所有照片 100% 僅在你的裝置處理，絕不上傳）。
+                    為確保影片 30fps 即時預覽與手機端流暢效能，AI 人像美顏（瘦臉／大眼／磨皮）僅支援靜態照片；你仍可自由套用所有 3D LUT、光影、HSL、局部補光、銀鹽顆粒、紅光暈／黑柔、漏光、裁切、相框與浮水印。
                   </p>
-                  {faceStatus === 'idle' && (
-                    <button
-                      type="button"
-                      className="btn-primary btn-full"
-                      disabled={!activePhoto}
-                      onClick={handleEnableFaceDetect}
-                    >
-                      ✦ 啟用本機 AI 人臉偵測（瘦臉／大眼）
-                    </button>
-                  )}
-                  {faceStatus === 'loading' && (
-                    <div className="beauty-status-pill loading">⏳ 正在下載並初始化本機 AI 模型（約 4MB）…</div>
-                  )}
-                  {faceStatus === 'detected' && (
-                    <div className="beauty-status-pill ok">✓ 已偵測到人臉（468 特徵點已對齊）</div>
-                  )}
-                  {faceStatus === 'no-face' && (
-                    <div className="beauty-status-pill warn">
-                      未偵測到正面人臉，瘦臉與大眼暫不套用（自然磨皮與畫質增強仍可使用）
-                    </div>
-                  )}
-                  {faceStatus === 'error' && (
-                    <button type="button" className="btn-secondary btn-full" onClick={handleEnableFaceDetect}>
-                      載入失敗，點擊重試
-                    </button>
-                  )}
                 </div>
-
-                <div className="slider-group">
-                  {BEAUTY_SLIDERS.map((s) => {
-                    const val = adjustments[s.key] ?? s.defaultVal;
-                    const needsFace =
-                      s.key === 'beautySlim' || s.key === 'beautyEyes' || s.key === 'beautyBrightEyes';
-                    return (
-                      <label
-                        key={s.key}
-                        className="slider-row"
-                        onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
-                        title="雙擊恢復預設值 (0)"
+              ) : (
+                <>
+                  <div className="beauty-notice-box">
+                    <strong>本機 AI 人像精修（100% 離線運算）</strong>
+                    <p>
+                      初次使用人像美顏需下載約 4MB 本機 AI 模型，載入約需數秒（載入後會自動快取加速；所有照片 100% 僅在你的裝置處理，絕不上傳）。
+                    </p>
+                    {faceStatus === 'idle' && (
+                      <button
+                        type="button"
+                        className="btn-primary btn-full"
+                        disabled={!activePhoto}
+                        onClick={handleEnableFaceDetect}
                       >
-                        <div className="slider-row-head">
-                          <span>{s.label}</span>
-                          <output className={`slider-val ${val !== s.defaultVal ? 'changed' : ''}`}>{val}</output>
-                        </div>
-                        <input
-                          type="range"
-                          className="slider-input"
-                          min={s.min}
-                          max={s.max}
-                          value={val}
-                          onChange={(e) => {
-                            const nextVal = Number(e.target.value);
-                            if (needsFace && faceStatus === 'idle' && nextVal > 0) {
-                              handleEnableFaceDetect();
-                            }
-                            handleSliderChange(s.key, nextVal);
-                          }}
-                        />
-                      </label>
-                    );
-                  })}
-                </div>
-              </>
+                        ✦ 啟用本機 AI 人臉偵測（瘦臉／大眼）
+                      </button>
+                    )}
+                    {faceStatus === 'loading' && (
+                      <div className="beauty-status-pill loading">⏳ 正在下載並初始化本機 AI 模型（約 4MB）…</div>
+                    )}
+                    {faceStatus === 'detected' && (
+                      <div className="beauty-status-pill ok">✓ 已偵測到人臉（468 特徵點已對齊）</div>
+                    )}
+                    {faceStatus === 'no-face' && (
+                      <div className="beauty-status-pill warn">
+                        未偵測到正面人臉，瘦臉與大眼暫不套用（自然磨皮與畫質增強仍可使用）
+                      </div>
+                    )}
+                    {faceStatus === 'error' && (
+                      <button type="button" className="btn-secondary btn-full" onClick={handleEnableFaceDetect}>
+                        載入失敗，點擊重試
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="slider-group">
+                    {BEAUTY_SLIDERS.map((s) => {
+                      const val = adjustments[s.key] ?? s.defaultVal;
+                      const needsFace =
+                        s.key === 'beautySlim' || s.key === 'beautyEyes' || s.key === 'beautyBrightEyes';
+                      return (
+                        <label
+                          key={s.key}
+                          className="slider-row"
+                          onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
+                          title="雙擊恢復預設值 (0)"
+                        >
+                          <div className="slider-row-head">
+                            <span>{s.label}</span>
+                            <output className={`slider-val ${val !== s.defaultVal ? 'changed' : ''}`}>{val}</output>
+                          </div>
+                          <input
+                            type="range"
+                            className="slider-input"
+                            min={s.min}
+                            max={s.max}
+                            value={val}
+                            onChange={(e) => {
+                              const nextVal = Number(e.target.value);
+                              if (needsFace && faceStatus === 'idle' && nextVal > 0) {
+                                handleEnableFaceDetect();
+                              }
+                              handleSliderChange(s.key, nextVal);
+                            }}
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+                </>
+              )
             )}
 
             {inspectorTab === 'film' && (
@@ -4901,6 +5690,7 @@ export default function Home() {
           onUploadWatermarkImage={() => watermarkInputRef.current?.click()}
           faceStatus={faceStatus}
           onEnableFaceDetect={handleEnableFaceDetect}
+          isActiveVideo={isActiveVideo}
           miniBatchBar={
             isBatchMode ? (
               <div className="mobile-mini-batch-bar" aria-label="手機迷你批次縮圖列">
@@ -4946,6 +5736,11 @@ export default function Home() {
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
                             <img src={photo.thumbUrl} alt={photo.name} draggable={false} />
+                            {photo.mediaType === 'video' && (
+                              <span className="batch-video-badge">
+                                ▶ {formatDuration(photo.duration ?? 0)}
+                              </span>
+                            )}
                           </button>
                           {isCurrent && (
                             <button
@@ -5213,7 +6008,7 @@ export default function Home() {
         ref={fileInputRef}
         className="sr-only"
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"
         multiple
         onChange={onPhotoInputChange}
       />
