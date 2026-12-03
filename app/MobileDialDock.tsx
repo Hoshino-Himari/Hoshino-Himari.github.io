@@ -465,6 +465,7 @@ export type MobileDialDockProps = {
   // Crop
   activeCrop: CropState;
   hasActivePhoto: boolean;
+  isActiveVideo?: boolean;
   onSelectAspect: (aspectId: AspectPresetId) => void;
   onSwapAspect: () => void;
   onStraightenChange: (deg: number) => void;
@@ -523,6 +524,7 @@ export default function MobileDialDock({
   onRandomLightLeak,
   activeCrop,
   hasActivePhoto,
+  isActiveVideo = false,
   onSelectAspect,
   onSwapAspect,
   onStraightenChange,
@@ -890,6 +892,13 @@ export default function MobileDialDock({
 
         {mobileTab === 'beauty' && (
           <div className="mobile-dial-panel">
+            {isActiveVideo ? (
+              <div className="mobile-video-beauty-guard">
+                <span>✨ 人像美顏僅支援靜態照片</span>
+                <small>影片模式可使用全部 3D LUT、光影、補光、銀鹽顆粒、漏光、裁切與相框功能</small>
+              </div>
+            ) : (
+            <>
             {/* Lazy-Load AI Face Detection Status / Notice Bar */}
             <div className="mobile-beauty-banner">
               {faceStatus === 'idle' && (
@@ -980,6 +989,8 @@ export default function MobileDialDock({
                 }}
                 onCommit={onDialCommit}
               />
+            )}
+            </>
             )}
           </div>
         )}
