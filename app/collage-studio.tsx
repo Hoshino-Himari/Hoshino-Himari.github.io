@@ -515,7 +515,12 @@ export function CollageStudio({
     if (st.kind === 'grid-focus' && !st.moved) {
       if (swapSourceIndex === null) {
         setSwapSourceIndex(st.cellIndex);
-        showToast(`已選取第 ${st.cellIndex + 1} 格，再點另一格即可互換位置`, 2200);
+        showToast(
+          items.length > 1
+            ? `已選取第 ${st.cellIndex + 1} 格，可縮放框內畫面或點另一格互換`
+            : `已選取第 ${st.cellIndex + 1} 格，可縮放或拖曳微調框內畫面`,
+          2200,
+        );
       } else if (swapSourceIndex === st.cellIndex) {
         setSwapSourceIndex(null);
       } else {
@@ -1474,13 +1479,84 @@ export function CollageStudio({
                   {isVideoPlaying ? '⏸ 暫停' : '▶ 播放'}
                 </button>
               )}
-              <div className="collage-stage-hint">
-                {config.mode === 'grid'
-                  ? swapSourceIndex !== null
-                    ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
-                    : '點格內素材微調焦點 · 點框外移動整體 · 雙指縮放畫布'
-                  : '點造型小圖移動位置 · 點空白處移動整體 · 雙指縮放畫布'}
-              </div>
+              {config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex % items.length] ? (() => {
+                const targetIdx = swapSourceIndex % items.length;
+                const cellItem = items[targetIdx];
+                const curZoom = cellItem.mediaZoom ?? 1;
+                const setZoom = (next: number) => {
+                  const clamped = Math.round(Math.max(0.5, Math.min(3, next)) * 100) / 100;
+                  onItemsChange((prev) =>
+                    prev.map((it, idx) => (idx === targetIdx ? { ...it, mediaZoom: clamped } : it)),
+                  );
+                };
+                return (
+                  <div
+                    className="collage-cell-zoom-bar desktop-only-float"
+                    role="toolbar"
+                    aria-label="框內素材縮放控制"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <span className="collage-cell-zoom-tag">第 {swapSourceIndex + 1} 格</span>
+                    <button
+                      type="button"
+                      className="collage-cell-zoom-btn"
+                      onClick={() => setZoom(curZoom - 0.15)}
+                      disabled={curZoom <= 0.5}
+                      aria-label="縮小框內畫面"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="range"
+                      className="collage-cell-zoom-slider"
+                      min={0.5}
+                      max={3}
+                      step={0.05}
+                      value={curZoom}
+                      aria-label="框內素材縮放比例"
+                      onChange={(e) => setZoom(Number(e.target.value))}
+                    />
+                    <button
+                      type="button"
+                      className="collage-cell-zoom-btn"
+                      onClick={() => setZoom(curZoom + 0.15)}
+                      disabled={curZoom >= 3}
+                      aria-label="放大框內畫面"
+                    >
+                      ＋
+                    </button>
+                    <button
+                      type="button"
+                      className="collage-cell-zoom-pct"
+                      title="點擊重設為 100% 並置中"
+                      onClick={() =>
+                        onItemsChange((prev) =>
+                          prev.map((it, idx) =>
+                            idx === targetIdx ? { ...it, mediaZoom: 1, focusX: 0, focusY: 0 } : it,
+                          ),
+                        )
+                      }
+                    >
+                      {Math.round(curZoom * 100)}%
+                    </button>
+                    {items.length > 1 && <span className="collage-cell-swap-tip">點他格互換</span>}
+                    <button
+                      type="button"
+                      className="collage-cell-zoom-close"
+                      aria-label="取消選取此格"
+                      onClick={() => setSwapSourceIndex(null)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })() : (
+                <div className="collage-stage-hint desktop-only-float">
+                  {config.mode === 'grid'
+                    ? '點格內素材縮放或互換 · 拖曳微調焦點 · 雙指縮放畫布'
+                    : '點造型小圖移動位置 · 點空白處移動整體 · 雙指縮放畫布'}
+                </div>
+              )}
             </>
           ) : (
             <div className="collage-empty">
@@ -2343,6 +2419,84 @@ export function CollageStudio({
 
       {/* ==================== Mobile One-Screen Collage Dock (<= 960px) ==================== */}
       <div className="mobile-collage-dock">
+        {/* Floating hint or selected-cell zoom bar anchored cleanly above the dock (never occluded) */}
+        {items.length > 0 && (
+          <div className="mobile-collage-floating-bar" onPointerDown={(e) => e.stopPropagation()}>
+            {config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex % items.length] ? (() => {
+              const targetIdx = swapSourceIndex % items.length;
+              const cellItem = items[targetIdx];
+              const curZoom = cellItem.mediaZoom ?? 1;
+              const setZoom = (next: number) => {
+                const clamped = Math.round(Math.max(0.5, Math.min(3, next)) * 100) / 100;
+                onItemsChange((prev) =>
+                  prev.map((it, idx) => (idx === targetIdx ? { ...it, mediaZoom: clamped } : it)),
+                );
+              };
+              return (
+                <div className="collage-cell-zoom-bar" role="toolbar" aria-label="框內素材縮放控制">
+                  <span className="collage-cell-zoom-tag">第 {swapSourceIndex + 1} 格</span>
+                  <button
+                    type="button"
+                    className="collage-cell-zoom-btn"
+                    onClick={() => setZoom(curZoom - 0.15)}
+                    disabled={curZoom <= 0.5}
+                    aria-label="縮小框內畫面"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="range"
+                    className="collage-cell-zoom-slider"
+                    min={0.5}
+                    max={3}
+                    step={0.05}
+                    value={curZoom}
+                    aria-label="框內素材縮放比例"
+                    onChange={(e) => setZoom(Number(e.target.value))}
+                  />
+                  <button
+                    type="button"
+                    className="collage-cell-zoom-btn"
+                    onClick={() => setZoom(curZoom + 0.15)}
+                    disabled={curZoom >= 3}
+                    aria-label="放大框內畫面"
+                  >
+                    ＋
+                  </button>
+                  <button
+                    type="button"
+                    className="collage-cell-zoom-pct"
+                    title="點擊重設為 100% 並置中"
+                    onClick={() =>
+                      onItemsChange((prev) =>
+                        prev.map((it, idx) =>
+                          idx === targetIdx ? { ...it, mediaZoom: 1, focusX: 0, focusY: 0 } : it,
+                        ),
+                      )
+                    }
+                  >
+                    {Math.round(curZoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    className="collage-cell-zoom-close"
+                    aria-label="取消選取此格"
+                    onClick={() => setSwapSourceIndex(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })() : (
+              <div className="collage-stage-hint-mobile">
+                {config.mode === 'grid'
+                  ? '點格內可縮放或互換 · 拖曳微調焦點'
+                  : '點造型小圖移動位置 · 雙指縮放畫布'}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Persistent Compact Mini Photo Strip (Always visible between canvas & tool dock) */}
         <div className="mobile-collage-mini-strip" aria-label="拼貼照片素材列">
           <MobileHScroll wrapClassName="flex-1" className="mobile-collage-photo-strip" ariaLabel="拼貼照片列表">
