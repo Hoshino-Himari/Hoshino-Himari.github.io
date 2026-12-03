@@ -14,7 +14,10 @@ import {
 import dynamic from 'next/dynamic';
 import {
   DEFAULT_COLLAGE_CONFIG,
+  MAX_VIDEO_FILE_BYTES,
   createCollageItemFromCanvas,
+  createCollageVideoItem,
+  disposeCollageItem,
   pickDefaultGridLayout,
   type CollageConfig,
   type CollageItem,
@@ -342,6 +345,17 @@ export default function Home() {
   const [collageItems, setCollageItems] = useState<CollageItem[]>([]);
   const [collageConfig, setCollageConfig] = useState<CollageConfig>(DEFAULT_COLLAGE_CONFIG);
   const [collageOverlays, setCollageOverlays] = useState<CollageOverlay[]>([]);
+  const collageItemsRef = useRef<CollageItem[]>([]);
+  useEffect(() => {
+    collageItemsRef.current = collageItems;
+  }, [collageItems]);
+  useEffect(() => {
+    return () => {
+      for (const item of collageItemsRef.current) {
+        disposeCollageItem(item);
+      }
+    };
+  }, []);
 
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [activePhotoId, setActivePhotoId] = useState<string>('');
@@ -2184,7 +2198,65 @@ export default function Home() {
 
   // Add extra local image files directly inside Collage Studio (also syncs to Darkroom photos)
   const handleAddCollageFiles = async (fileList: FileList | File[]) => {
-    await handleFiles(fileList, { syncToCollage: true });
+    const allFiles = Array.from(fileList);
+    if (allFiles.length === 0) return;
+
+    const isVideoFile = (f: File) =>
+      f.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(f.name);
+    const videoFiles = allFiles.filter(isVideoFile);
+    const imageFiles = allFiles.filter((f) => !isVideoFile(f));
+
+    if (imageFiles.length > 0) {
+      await handleFiles(imageFiles, { syncToCollage: true });
+    }
+
+    if (videoFiles.length > 0) {
+      const hasExistingVideo = collageItems.some((it) => it.mediaType === 'video');
+      const addedVideos: CollageItem[] = [];
+      let videoIdx = 0;
+
+      for (const vf of videoFiles) {
+        if (vf.size > MAX_VIDEO_FILE_BYTES) {
+          const mb = (vf.size / (1024 * 1024)).toFixed(1);
+          showToast(`「${vf.name}」（${mb}MB）超過 100MB 上限，請壓縮或縮短後再試`, 4200);
+          continue;
+        }
+        try {
+          const baseName = vf.name.replace(/\.[^.]+$/, '');
+          const id = `collage-vid-${Date.now()}-${videoIdx}`;
+          const item = await createCollageVideoItem(
+            id,
+            baseName,
+            vf,
+            collageItems.length + addedVideos.length,
+            hasExistingVideo || addedVideos.length > 0,
+          );
+          addedVideos.push(item);
+          videoIdx += 1;
+        } catch {
+          showToast(`無法讀取影片「${vf.name}」，請確認為 MP4 / MOV / WebM 格式`, 3600);
+        }
+      }
+
+      if (addedVideos.length > 0) {
+        setCollageItems((prev) => {
+          const onlySamples = prev.length > 0 && prev.every((it) => it.id.startsWith('collage-sample-'));
+          const base = onlySamples ? [] : prev;
+          const next = [...base, ...addedVideos];
+          setCollageConfig((cfg) => ({
+            ...cfg,
+            gridLayoutId: pickDefaultGridLayout(next.length),
+          }));
+          return next;
+        });
+        showToast(
+          addedVideos.length === 1
+            ? `已加入影片「${addedVideos[0].name}」（可於面板裁剪秒數與開關原聲）`
+            : `已加入 ${addedVideos.length} 段影片素材`,
+          2800,
+        );
+      }
+    }
   };
 
   // Export a single photo (defaults to currently viewed photo)

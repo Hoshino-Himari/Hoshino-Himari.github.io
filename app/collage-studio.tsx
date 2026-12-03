@@ -10,8 +10,11 @@ import {
   COLLAGE_STICKERS,
   GRID_LAYOUTS,
   GRID_LAYOUT_CATEGORIES,
+  MAX_VIDEO_TRIM_SEC,
   buildAutoGridCells,
+  disposeCollageItem,
   drawVectorSticker,
+  formatDuration,
   getCollageBaseAspect,
   getCollageDimensions,
   getGridCategoryForCount,
@@ -34,7 +37,7 @@ import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
 
 type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
 type MobileStyleDialKey = 'padding' | 'gap' | 'radius';
-type OverlaySubTab = 'pip' | 'sticker' | 'shaped-base';
+type OverlaySubTab = 'pip' | 'sticker' | 'shaped-base' | 'video';
 
 type TransformDragState =
   | {
@@ -871,7 +874,141 @@ export function CollageStudio({
     moveItemOrder(idx, delta);
   };
 
+  const [isVideoPlaying, setIsVideoPlaying] = useState(true);
+  const [videoExportProgress, setVideoExportProgress] = useState<{
+    percent: number;
+    remainingSec: number;
+  } | null>(null);
+  const cancelVideoExportRef = useRef(false);
+  const activeRecorderRef = useRef<MediaRecorder | null>(null);
+
+  const hasVideo = useMemo(() => items.some((it) => it.mediaType === 'video'), [items]);
+
+  const selectedVideoItem = useMemo(
+    () =>
+      items.find((it) => it.id === selectedId && it.mediaType === 'video') ??
+      items.find((it) => it.mediaType === 'video') ??
+      null,
+    [items, selectedId],
+  );
+
+  const exportVideoDurationSec = useMemo(() => {
+    const videos = items.filter((it) => it.mediaType === 'video');
+    if (videos.length === 0) return 0;
+    const maxLen = videos.reduce((acc, it) => {
+      const start = it.trimStart ?? 0;
+      const end = it.trimEnd ?? Math.min(30, it.duration ?? 5);
+      return Math.max(acc, Math.max(0.5, end - start));
+    }, 0.5);
+    return Math.min(MAX_VIDEO_TRIM_SEC, Math.round(maxLen * 10) / 10);
+  }, [items]);
+
+  // 30fps live dynamic preview loop whenever collage contains video items
+  useEffect(() => {
+    if (!hasVideo || exporting) return;
+    const videos = items.filter((it) => it.mediaType === 'video' && it.videoEl);
+    if (videos.length === 0) return;
+
+    if (!isVideoPlaying) {
+      for (const it of videos) {
+        it.videoEl?.pause();
+      }
+      return;
+    }
+
+    for (const it of videos) {
+      const v = it.videoEl!;
+      const start = it.trimStart ?? 0;
+      const end = it.trimEnd ?? Math.min(30, it.duration ?? 5);
+      if (v.currentTime < start || v.currentTime >= end) {
+        v.currentTime = start;
+      }
+      v.muted = Boolean(it.muted);
+      void v.play().catch(() => {
+        // Autoplay with sound may be blocked before user gesture; fall back to muted playback
+        v.muted = true;
+        void v.play().catch(() => {});
+      });
+    }
+
+    let rafId = 0;
+    let lastDraw = 0;
+    const loop = (now: number) => {
+      if (now - lastDraw >= 32) {
+        lastDraw = now;
+        for (const it of videos) {
+          const v = it.videoEl!;
+          const start = it.trimStart ?? 0;
+          const end = it.trimEnd ?? Math.min(30, it.duration ?? 5);
+          if (v.currentTime < start - 0.08 || v.currentTime >= end) {
+            v.currentTime = start;
+          }
+          if (v.paused && isVideoPlaying) {
+            void v.play().catch(() => {});
+          }
+        }
+        const canvas = previewCanvasRef.current;
+        if (canvas) {
+          renderCollageCanvas(canvas, items, config, isCanvasDragging ? 720 : 1080, {
+            selectedId: null,
+            selectedOverlayId: null,
+            swapSourceIndex: config.mode === 'grid' ? swapSourceIndex : null,
+            showGuides: true,
+            overlays,
+          });
+        }
+      }
+      rafId = window.requestAnimationFrame(loop);
+    };
+    rafId = window.requestAnimationFrame(loop);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      for (const it of videos) {
+        it.videoEl?.pause();
+      }
+    };
+  }, [hasVideo, isVideoPlaying, exporting, items, config, overlays, swapSourceIndex, isCanvasDragging]);
+
+  const updateVideoTrim = (id: string, rawStart: number, rawEnd: number) => {
+    onItemsChange((prev) =>
+      prev.map((it) => {
+        if (it.id !== id || it.mediaType !== 'video') return it;
+        const dur = Math.max(0.5, it.duration ?? 5);
+        let start = Math.max(0, Math.min(dur - 0.5, Math.round(rawStart * 10) / 10));
+        let end = Math.max(start + 0.5, Math.min(dur, Math.round(rawEnd * 10) / 10));
+        if (end - start > MAX_VIDEO_TRIM_SEC) {
+          // Clamp span to 60s max
+          if (rawStart !== (it.trimStart ?? 0)) {
+            end = Math.min(dur, Math.round((start + MAX_VIDEO_TRIM_SEC) * 10) / 10);
+          } else {
+            start = Math.max(0, Math.round((end - MAX_VIDEO_TRIM_SEC) * 10) / 10);
+          }
+        }
+        if (it.videoEl) {
+          it.videoEl.currentTime = start;
+        }
+        return { ...it, trimStart: start, trimEnd: end };
+      }),
+    );
+  };
+
+  const toggleVideoMute = (id: string) => {
+    onItemsChange((prev) =>
+      prev.map((it) => {
+        if (it.id !== id || it.mediaType !== 'video') return it;
+        const nextMuted = !(it.muted ?? true);
+        if (it.videoEl) {
+          it.videoEl.muted = nextMuted;
+        }
+        return { ...it, muted: nextMuted };
+      }),
+    );
+  };
+
   const handleRemoveItem = (id: string) => {
+    const target = items.find((it) => it.id === id);
+    if (target) disposeCollageItem(target);
     onItemsChange((prev) => prev.filter((it) => it.id !== id));
     if (selectedId === id) setSelectedId(null);
     setSwapSourceIndex(null);
@@ -908,7 +1045,246 @@ export function CollageStudio({
     }
   };
 
-  const exportDims = getCollageDimensions(config.aspect, 2400);
+  const handleCancelVideoExport = () => {
+    cancelVideoExportRef.current = true;
+    try {
+      if (activeRecorderRef.current && activeRecorderRef.current.state !== 'inactive') {
+        activeRecorderRef.current.stop();
+      }
+    } catch {
+      // Ignore stop error
+    }
+  };
+
+  const handleExportVideoCollage = async () => {
+    if (items.length === 0 || exporting || !hasVideo) return;
+    if (typeof MediaRecorder === 'undefined') {
+      showToast('目前瀏覽器不支援動態影片錄製，請改用最新版 Safari / Chrome', 4000);
+      return;
+    }
+
+    setExporting(true);
+    cancelVideoExportRef.current = false;
+    const totalSec = Math.min(MAX_VIDEO_TRIM_SEC, Math.max(0.5, exportVideoDurationSec));
+    setVideoExportProgress({ percent: 0, remainingSec: Math.ceil(totalSec) });
+
+    // Pause live preview videos during export
+    for (const it of items) {
+      it.videoEl?.pause();
+    }
+
+    const tempVideos: HTMLVideoElement[] = [];
+    let audioCtx: AudioContext | null = null;
+    let drawTimer: ReturnType<typeof setInterval> | null = null;
+
+    try {
+      // Pick best supported MediaRecorder MIME type (prefer MP4, fallback to WebM)
+      const mimeCandidates = [
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/mp4',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+      ];
+      const mimeType =
+        mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+      const isMp4 = mimeType.includes('mp4');
+      const ext = isMp4 ? 'mp4' : 'webm';
+
+      // Prepare offscreen canvas capped at 1080px long edge (even dimensions for H.264 compatibility)
+      const rawDims = getCollageDimensions(config.aspect, 1080);
+      const exportW = rawDims.width - (rawDims.width % 2);
+      const exportH = rawDims.height - (rawDims.height % 2);
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = Math.max(2, exportW);
+      exportCanvas.height = Math.max(2, exportH);
+
+      // Clone independent <video> elements for clean seeking + Web Audio mixing
+      const cloneMap = new Map<string, HTMLVideoElement>();
+      for (const it of items) {
+        if (it.mediaType === 'video' && it.videoUrl) {
+          const v = document.createElement('video');
+          v.src = it.videoUrl;
+          v.playsInline = true;
+          v.setAttribute('playsinline', '');
+          v.setAttribute('webkit-playsinline', '');
+          v.preload = 'auto';
+          v.crossOrigin = 'anonymous';
+          v.muted = Boolean(it.muted);
+          v.loop = false;
+          tempVideos.push(v);
+          cloneMap.set(it.id, v);
+        }
+      }
+
+      // Wait for cloned videos to load first frame and seek to trimStart
+      await Promise.all(
+        items.map(async (it) => {
+          const v = cloneMap.get(it.id);
+          if (!v) return;
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              v.onloadeddata = null;
+              v.onerror = null;
+              resolve();
+            };
+            v.onloadeddata = done;
+            v.onerror = done;
+            v.load();
+            setTimeout(done, 5000);
+          });
+          v.currentTime = it.trimStart ?? 0;
+        }),
+      );
+
+      const renderItems: CollageItem[] = items.map((it) => {
+        const cloned = cloneMap.get(it.id);
+        return cloned ? { ...it, videoEl: cloned } : it;
+      });
+
+      // Draw initial frame before starting captureStream
+      renderCollageCanvas(exportCanvas, renderItems, config, 1080, {
+        overlays,
+        showGuides: false,
+      });
+
+      const canvasStream = exportCanvas.captureStream(30);
+      const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+
+      // Safely mix audio tracks from unmuted videos (fallback to silent video if unsupported)
+      const unmutedClones = items
+        .filter((it) => it.mediaType === 'video' && !it.muted)
+        .map((it) => cloneMap.get(it.id))
+        .filter((v): v is HTMLVideoElement => Boolean(v));
+
+      if (unmutedClones.length > 0 && typeof AudioContext !== 'undefined') {
+        try {
+          audioCtx = new AudioContext();
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+          }
+          const dest = audioCtx.createMediaStreamDestination();
+          for (const v of unmutedClones) {
+            const srcNode = audioCtx.createMediaElementSource(v);
+            srcNode.connect(dest);
+          }
+          combinedTracks.push(...dest.stream.getAudioTracks());
+        } catch {
+          // Safe fallback: record video-only without throwing
+        }
+      }
+
+      const combinedStream = new MediaStream(combinedTracks);
+      const chunks: BlobPart[] = [];
+      const recorder = mimeType
+        ? new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: 6_000_000 })
+        : new MediaRecorder(combinedStream, { videoBitsPerSecond: 6_000_000 });
+      activeRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const stoppedPromise = new Promise<void>((resolve) => {
+        recorder.onstop = () => resolve();
+        recorder.onerror = () => resolve();
+      });
+
+      // Start playback of all video clones
+      for (const it of items) {
+        const v = cloneMap.get(it.id);
+        if (!v) continue;
+        v.currentTime = it.trimStart ?? 0;
+        await v.play().catch(() => {
+          v.muted = true;
+          return v.play().catch(() => {});
+        });
+      }
+
+      recorder.start(250);
+      const startMs = performance.now();
+      const totalMs = totalSec * 1000;
+
+      // 30fps frame compositor loop
+      drawTimer = setInterval(() => {
+        if (cancelVideoExportRef.current) {
+          if (drawTimer) clearInterval(drawTimer);
+          drawTimer = null;
+          if (recorder.state !== 'inactive') recorder.stop();
+          return;
+        }
+        const elapsedMs = performance.now() - startMs;
+        // Loop shorter clips seamlessly within [trimStart, trimEnd]
+        for (const it of items) {
+          const v = cloneMap.get(it.id);
+          if (!v) continue;
+          const s = it.trimStart ?? 0;
+          const e = it.trimEnd ?? Math.min(30, it.duration ?? 5);
+          if (v.currentTime >= e || v.ended) {
+            v.currentTime = s;
+            if (v.paused) void v.play().catch(() => {});
+          }
+        }
+        renderCollageCanvas(exportCanvas, renderItems, config, 1080, {
+          overlays,
+          showGuides: false,
+        });
+
+        const pct = Math.min(99, Math.round((elapsedMs / totalMs) * 100));
+        const rem = Math.max(0, Math.ceil((totalMs - elapsedMs) / 1000));
+        setVideoExportProgress({ percent: pct, remainingSec: rem });
+
+        if (elapsedMs >= totalMs) {
+          if (drawTimer) clearInterval(drawTimer);
+          drawTimer = null;
+          if (recorder.state !== 'inactive') recorder.stop();
+        }
+      }, 33);
+
+      await stoppedPromise;
+
+      if (!cancelVideoExportRef.current && chunks.length > 0) {
+        const blob = new Blob(chunks, { type: mimeType || (isMp4 ? 'video/mp4' : 'video/webm') });
+        const filename = `filterroom_video_collage_${config.aspect.replace(':', 'x')}.${ext}`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        showToast(`已匯出動態拼貼影片（${totalSec.toFixed(1)} 秒 ${ext.toUpperCase()}）`, 3200);
+      } else if (cancelVideoExportRef.current) {
+        showToast('已取消影片匯出', 1800);
+      }
+    } catch {
+      showToast('動態影片匯出失敗，請再試一次', 4000);
+    } finally {
+      if (drawTimer) clearInterval(drawTimer);
+      activeRecorderRef.current = null;
+      for (const v of tempVideos) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {
+          // Ignore cleanup
+        }
+      }
+      if (audioCtx) {
+        try {
+          await audioCtx.close();
+        } catch {
+          // Ignore close
+        }
+      }
+      setVideoExportProgress(null);
+      setExporting(false);
+    }
+  };
+
+  const exportDims = getCollageDimensions(config.aspect, hasVideo ? 1080 : 2400);
 
   return (
     <div className={`studio-body ${collagePanning || collagePinching ? 'is-collage-panning' : ''}`}>
@@ -1087,24 +1463,35 @@ export function CollageStudio({
                   </button>
                 )}
               </div>
+              {hasVideo && (
+                <button
+                  type="button"
+                  className={`collage-video-play-btn ${isVideoPlaying ? 'playing' : ''}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => setIsVideoPlaying((p) => !p)}
+                  aria-label={isVideoPlaying ? '暫停影片預覽' : '播放影片預覽'}
+                >
+                  {isVideoPlaying ? '⏸ 暫停' : '▶ 播放'}
+                </button>
+              )}
               <div className="collage-stage-hint">
                 {config.mode === 'grid'
                   ? swapSourceIndex !== null
                     ? `已選第 ${swapSourceIndex + 1} 格 · 點另一格互換位置`
-                    : '點格內照片微調焦點 · 點框外移動整體 · 雙指縮放畫布'
+                    : '點格內素材微調焦點 · 點框外移動整體 · 雙指縮放畫布'
                   : '點造型小圖移動位置 · 點空白處移動整體 · 雙指縮放畫布'}
               </div>
             </>
           ) : (
             <div className="collage-empty">
-              <p>尚未加入拼貼照片</p>
+              <p>尚未加入拼貼照片或短影片</p>
               <div className="collage-empty-actions">
                 <button
                   type="button"
                   className="btn-primary"
                   onClick={() => addInputRef.current?.click()}
                 >
-                  ＋ 加入照片
+                  ＋ 加入照片／影片
                 </button>
                 <button
                   type="button"
@@ -1119,11 +1506,11 @@ export function CollageStudio({
         </div>
 
         {/* Persistent Compact Collage Mini Photo Strip (Desktop) */}
-        <div className="collage-tray collage-mini-strip" aria-label="拼貼照片素材列">
+        <div className="collage-tray collage-mini-strip" aria-label="拼貼素材列">
           <input
             ref={addInputRef}
             type="file"
-            accept="image/*"
+            accept="image/*,video/mp4,video/quicktime,video/webm"
             multiple
             className="sr-only"
             onChange={(e) => {
@@ -1150,7 +1537,11 @@ export function CollageStudio({
             {items.map((item, idx) => {
               const isBgPip = config.mode === 'shaped' && config.shapedStyle === 'pip' && idx === 0 && items.length > 1;
               const isSelected =
-                config.mode === 'shaped' ? activeLayer?.id === item.id : swapSourceIndex === idx;
+                config.mode === 'shaped' ? activeLayer?.id === item.id : swapSourceIndex === idx || (item.mediaType === 'video' && selectedId === item.id);
+              const isVideo = item.mediaType === 'video';
+              const clipSec = isVideo
+                ? Math.max(0.5, (item.trimEnd ?? Math.min(30, item.duration ?? 5)) - (item.trimStart ?? 0))
+                : 0;
               return (
                 <div
                   key={item.id}
@@ -1165,27 +1556,37 @@ export function CollageStudio({
                   }}
                   onDragEnd={() => setDragReorderIdx(null)}
                   className={`collage-mini-thumb ${isSelected ? 'active' : ''} ${dragReorderIdx === idx ? 'is-dragging' : ''}`}
-                  title="拖曳可排序，點擊選取／互換"
+                  title={isVideo ? '點擊裁剪影片秒數與原聲，拖曳可排序' : '拖曳可排序，點擊選取／互換'}
                   onClick={() => {
                     setSelectedId(item.id);
                     if (config.mode === 'shaped') {
                       return;
                     } else if (swapSourceIndex === null) {
                       setSwapSourceIndex(idx);
-                      showToast(`已選取 #${idx + 1}，可點「＋ 造型框」套用或再點另一張互換順序`, 2000);
+                      showToast(
+                        isVideo
+                          ? `已選取影片 #${idx + 1}，可於右側裁剪秒數或點另一格互換`
+                          : `已選取 #${idx + 1}，可點「＋ 造型框」套用或再點另一張互換順序`,
+                        2000,
+                      );
                     } else if (swapSourceIndex === idx) {
                       setSwapSourceIndex(null);
                     } else {
                       reorderItems(swapSourceIndex, idx);
                       setSwapSourceIndex(null);
-                      showToast('已互換照片順序', 1500);
+                      showToast('已互換素材順序', 1500);
                     }
                   }}
                 >
                   <CollageThumbCanvas canvas={item.canvas} />
-                  <span className="collage-mini-thumb-idx">
-                    {isBgPip ? '主圖' : `#${idx + 1}`}
+                  <span className={`collage-mini-thumb-idx ${isVideo ? 'is-video' : ''}`}>
+                    {isVideo ? `▶ ${formatDuration(clipSec)}` : isBgPip ? '主圖' : `#${idx + 1}`}
                   </span>
+                  {isVideo && (
+                    <span className="collage-mini-thumb-audio" aria-hidden="true">
+                      {item.muted ? '🔇' : '🔊'}
+                    </span>
+                  )}
                   <button
                     type="button"
                     className="collage-mini-thumb-del"
@@ -1193,8 +1594,8 @@ export function CollageStudio({
                       ev.stopPropagation();
                       handleRemoveItem(item.id);
                     }}
-                    title="移除此張"
-                    aria-label="移除此張"
+                    title="移除此素材"
+                    aria-label="移除此素材"
                   >
                     ×
                   </button>
@@ -1772,35 +2173,166 @@ export function CollageStudio({
             )}
           </div>
 
-          {/* High-Res Export */}
-          <div className="collage-section collage-export-box">
-            <span className="control-label">高畫質匯出（本機合成不上傳）</span>
-            <div className="collage-pill-row" style={{ marginBottom: 10 }}>
-              <button
-                type="button"
-                className={`collage-pill ${exportFormat === 'image/jpeg' ? 'active' : ''}`}
-                onClick={() => setExportFormat('image/jpeg')}
-              >
-                JPG 95%
-              </button>
-              <button
-                type="button"
-                className={`collage-pill ${exportFormat === 'image/png' ? 'active' : ''}`}
-                onClick={() => setExportFormat('image/png')}
-              >
-                PNG 無損
-              </button>
+          {/* Video Trim & Audio Controls (when collage includes videos) */}
+          {hasVideo && selectedVideoItem && (
+            <div className="collage-section collage-video-card">
+              <div className="collage-toggle-row" style={{ marginBottom: 8 }}>
+                <span className="control-label">
+                  🎬 影片裁剪（{selectedVideoItem.name}）
+                </span>
+                <button
+                  type="button"
+                  className={`collage-switch ${!selectedVideoItem.muted ? 'active' : ''}`}
+                  onClick={() => toggleVideoMute(selectedVideoItem.id)}
+                >
+                  {selectedVideoItem.muted ? '🔇 靜音' : '🔊 原聲開'}
+                </button>
+              </div>
+              <div className="collage-video-meta">
+                <span>
+                  區間 {(selectedVideoItem.trimStart ?? 0).toFixed(1)}s ～{' '}
+                  {(selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)).toFixed(1)}s
+                </span>
+                <strong>
+                  {(
+                    (selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)) -
+                    (selectedVideoItem.trimStart ?? 0)
+                  ).toFixed(1)}
+                  s / 上限 60s
+                </strong>
+              </div>
+              <label className="slider-row" style={{ marginTop: 8 }}>
+                <div className="slider-row-head">
+                  <span>起點 Start</span>
+                  <output className="slider-val">{(selectedVideoItem.trimStart ?? 0).toFixed(1)}s</output>
+                </div>
+                <input
+                  type="range"
+                  className="slider-input"
+                  min={0}
+                  max={Math.max(0.5, (selectedVideoItem.duration ?? 5) - 0.5)}
+                  step={0.1}
+                  value={selectedVideoItem.trimStart ?? 0}
+                  onChange={(e) =>
+                    updateVideoTrim(
+                      selectedVideoItem.id,
+                      Number(e.target.value),
+                      selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5),
+                    )
+                  }
+                />
+              </label>
+              <label className="slider-row" style={{ marginTop: 6 }}>
+                <div className="slider-row-head">
+                  <span>終點 End</span>
+                  <output className="slider-val">
+                    {(selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)).toFixed(1)}s
+                  </output>
+                </div>
+                <input
+                  type="range"
+                  className="slider-input"
+                  min={0.5}
+                  max={Math.max(0.5, selectedVideoItem.duration ?? 5)}
+                  step={0.1}
+                  value={selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)}
+                  onChange={(e) =>
+                    updateVideoTrim(
+                      selectedVideoItem.id,
+                      selectedVideoItem.trimStart ?? 0,
+                      Number(e.target.value),
+                    )
+                  }
+                />
+              </label>
             </div>
-            <button
-              type="button"
-              className="btn-primary collage-export-btn"
-              onClick={() => void handleExportCollage()}
-              disabled={items.length === 0 || exporting}
-            >
-              {exporting
-                ? '正在合成高畫質拼貼…'
-                : `匯出拼貼（${exportDims.width}×${exportDims.height}）↓`}
-            </button>
+          )}
+
+          {/* Smart Export (Instant JPG/PNG for Photos; Real-time 30fps MP4/WebM for Video Collages) */}
+          <div className="collage-section collage-export-box">
+            <span className="control-label">
+              {hasVideo ? '動態影片匯出（本機錄製不上傳）' : '高畫質匯出（本機合成不上傳）'}
+            </span>
+            {hasVideo ? (
+              <>
+                {exportVideoDurationSec > 30 && (
+                  <div className="collage-video-warn">
+                    匯出將採等時長錄製（約 {Math.ceil(exportVideoDurationSec)} 秒），過程中請保持螢幕開啟、勿切換分頁。
+                  </div>
+                )}
+                {videoExportProgress ? (
+                  <div className="collage-video-progress-box">
+                    <div className="collage-video-progress-head">
+                      <span>正在錄製合成… {videoExportProgress.percent}%</span>
+                      <span>剩餘約 {videoExportProgress.remainingSec} 秒</span>
+                    </div>
+                    <div className="collage-video-progress-track">
+                      <div
+                        className="collage-video-progress-fill"
+                        style={{ width: `${videoExportProgress.percent}%` }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary collage-export-btn"
+                      style={{ marginTop: 8 }}
+                      onClick={handleCancelVideoExport}
+                    >
+                      取消錄製
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-primary collage-export-btn"
+                      onClick={() => void handleExportVideoCollage()}
+                      disabled={items.length === 0 || exporting}
+                    >
+                      🎬 匯出動態拼貼影片（約 {exportVideoDurationSec.toFixed(1)} 秒）↓
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary collage-export-btn"
+                      style={{ marginTop: 6 }}
+                      onClick={() => void handleExportCollage()}
+                      disabled={items.length === 0 || exporting}
+                    >
+                      匯出靜態封面 JPG
+                    </button>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="collage-pill-row" style={{ marginBottom: 10 }}>
+                  <button
+                    type="button"
+                    className={`collage-pill ${exportFormat === 'image/jpeg' ? 'active' : ''}`}
+                    onClick={() => setExportFormat('image/jpeg')}
+                  >
+                    JPG 95%
+                  </button>
+                  <button
+                    type="button"
+                    className={`collage-pill ${exportFormat === 'image/png' ? 'active' : ''}`}
+                    onClick={() => setExportFormat('image/png')}
+                  >
+                    PNG 無損
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="btn-primary collage-export-btn"
+                  onClick={() => void handleExportCollage()}
+                  disabled={items.length === 0 || exporting}
+                >
+                  {exporting
+                    ? '正在合成高畫質拼貼…'
+                    : `匯出拼貼（${exportDims.width}×${exportDims.height}）↓`}
+                </button>
+              </>
+            )}
           </div>
 
           <div className="privacy-foot">
@@ -1817,36 +2349,51 @@ export function CollageStudio({
             {items.map((item, idx) => {
               const isBgPip =
                 config.mode === 'shaped' && config.shapedStyle === 'pip' && idx === 0 && items.length > 1;
+              const isVideo = item.mediaType === 'video';
+              const clipSec = isVideo
+                ? Math.max(0.5, (item.trimEnd ?? Math.min(30, item.duration ?? 5)) - (item.trimStart ?? 0))
+                : 0;
               const isSelected =
                 config.mode === 'shaped'
                   ? activeLayer?.id === item.id
-                  : swapSourceIndex === idx;
+                  : swapSourceIndex === idx || (isVideo && selectedId === item.id);
               return (
                 <div
                   key={item.id}
                   className={`mobile-collage-photo-chip ${isSelected ? 'active' : ''}`}
                   onClick={() => {
                     setSelectedId(item.id);
+                    if (isVideo) {
+                      setMobileTab('layers');
+                      setOverlaySubTab('video');
+                    }
                     if (config.mode === 'shaped') {
                       return;
                     } else if (swapSourceIndex === null) {
                       setSwapSourceIndex(idx);
-                      showToast(`已選取 #${idx + 1}，可點「＋ 造型框」套用或再點另一張互換順序`, 2000);
+                      showToast(
+                        isVideo
+                          ? `已選取影片 #${idx + 1}，可裁剪秒數或點另一格互換`
+                          : `已選取 #${idx + 1}，可點「＋ 造型框」套用或再點另一張互換順序`,
+                        2000,
+                      );
                     } else if (swapSourceIndex === idx) {
                       setSwapSourceIndex(null);
                     } else {
                       reorderItems(swapSourceIndex, idx);
                       setSwapSourceIndex(null);
-                      showToast('已互換照片順序', 1500);
+                      showToast('已互換素材順序', 1500);
                     }
                   }}
                 >
                   <CollageThumbCanvas canvas={item.canvas} />
-                  <span className="mobile-collage-photo-tag">{isBgPip ? '主圖' : `#${idx + 1}`}</span>
+                  <span className={`mobile-collage-photo-tag ${isVideo ? 'is-video' : ''}`}>
+                    {isVideo ? `▶${formatDuration(clipSec)}` : isBgPip ? '主圖' : `#${idx + 1}`}
+                  </span>
                   <button
                     type="button"
                     className="mobile-collage-photo-del"
-                    aria-label="移除此張"
+                    aria-label="移除此素材"
                     onClick={(ev) => {
                       ev.stopPropagation();
                       handleRemoveItem(item.id);
@@ -1861,7 +2408,7 @@ export function CollageStudio({
               type="button"
               className="mobile-collage-mini-add"
               onClick={() => addInputRef.current?.click()}
-              aria-label="加入新照片"
+              aria-label="加入新照片或影片"
             >
               ＋
             </button>
@@ -2041,8 +2588,26 @@ export function CollageStudio({
                   >
                     ✨ 貼紙
                   </button>
+                  {hasVideo && (
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${overlaySubTab === 'video' ? 'active' : ''}`}
+                      onClick={() => setOverlaySubTab('video')}
+                    >
+                      🎬 影片
+                    </button>
+                  )}
                 </div>
                 <div className="flex-1" />
+                {overlaySubTab === 'video' && selectedVideoItem && (
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${!selectedVideoItem.muted ? 'active' : ''}`}
+                    onClick={() => toggleVideoMute(selectedVideoItem.id)}
+                  >
+                    {selectedVideoItem.muted ? '🔇 靜音' : '🔊 原聲'}
+                  </button>
+                )}
                 {overlaySubTab === 'pip' && (
                   <>
                     <button
@@ -2062,7 +2627,7 @@ export function CollageStudio({
                     </button>
                   </>
                 )}
-                {selectedOverlay && overlaySubTab !== 'shaped-base' && (
+                {selectedOverlay && overlaySubTab !== 'shaped-base' && overlaySubTab !== 'video' && (
                   <>
                     {overlays.length > 1 && overlays[overlays.length - 1]?.id !== selectedOverlay.id && (
                       <button
@@ -2085,7 +2650,50 @@ export function CollageStudio({
               </div>
 
               {/* Row 2 by active sub-tab (Size/Rotation handled directly via On-Canvas Transform Handles!) */}
-              {overlaySubTab === 'shaped-base' && config.mode === 'shaped' && activeLayer ? (
+              {overlaySubTab === 'video' && selectedVideoItem ? (
+                <div className="mobile-video-trim-panel">
+                  <div className="mobile-video-trim-row">
+                    <span className="mobile-video-trim-lbl">
+                      起點 {(selectedVideoItem.trimStart ?? 0).toFixed(1)}s
+                    </span>
+                    <input
+                      type="range"
+                      className="slider-input flex-1"
+                      min={0}
+                      max={Math.max(0.5, (selectedVideoItem.duration ?? 5) - 0.5)}
+                      step={0.1}
+                      value={selectedVideoItem.trimStart ?? 0}
+                      onChange={(e) =>
+                        updateVideoTrim(
+                          selectedVideoItem.id,
+                          Number(e.target.value),
+                          selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5),
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="mobile-video-trim-row">
+                    <span className="mobile-video-trim-lbl">
+                      終點 {(selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)).toFixed(1)}s
+                    </span>
+                    <input
+                      type="range"
+                      className="slider-input flex-1"
+                      min={0.5}
+                      max={Math.max(0.5, selectedVideoItem.duration ?? 5)}
+                      step={0.1}
+                      value={selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)}
+                      onChange={(e) =>
+                        updateVideoTrim(
+                          selectedVideoItem.id,
+                          selectedVideoItem.trimStart ?? 0,
+                          Number(e.target.value),
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              ) : overlaySubTab === 'shaped-base' && config.mode === 'shaped' && activeLayer ? (
                 <>
                   <div className="mobile-subbar">
                     <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型遮罩">
@@ -2277,39 +2885,92 @@ export function CollageStudio({
 
           {mobileTab === 'export' && (
             <div className="mobile-export-panel">
-              <div className="mobile-export-row">
-                <span className="mobile-export-label">輸出格式</span>
-                <div className="mobile-export-formats">
+              {hasVideo ? (
+                <>
+                  {exportVideoDurationSec > 30 && (
+                    <div className="collage-video-warn compact">
+                      匯出將採等時長錄製（約 {Math.ceil(exportVideoDurationSec)} 秒），請保持螢幕開啟、勿切換分頁
+                    </div>
+                  )}
+                  {videoExportProgress ? (
+                    <div className="collage-video-progress-box">
+                      <div className="collage-video-progress-head">
+                        <span>正在錄製… {videoExportProgress.percent}%</span>
+                        <span>剩餘 {videoExportProgress.remainingSec} 秒</span>
+                      </div>
+                      <div className="collage-video-progress-track">
+                        <div
+                          className="collage-video-progress-fill"
+                          style={{ width: `${videoExportProgress.percent}%` }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary mobile-export-primary"
+                        style={{ width: '100%', marginTop: 6 }}
+                        onClick={handleCancelVideoExport}
+                      >
+                        取消錄製
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="mobile-video-export-actions">
+                      <button
+                        type="button"
+                        className="btn-primary mobile-export-primary flex-1"
+                        onClick={() => void handleExportVideoCollage()}
+                        disabled={items.length === 0 || exporting}
+                      >
+                        🎬 匯出動態影片（約 {exportVideoDurationSec.toFixed(1)} 秒）
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary mobile-export-primary"
+                        onClick={() => void handleExportCollage()}
+                        disabled={items.length === 0 || exporting}
+                      >
+                        封面 JPG
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="mobile-export-row">
+                    <span className="mobile-export-label">輸出格式</span>
+                    <div className="mobile-export-formats">
+                      <button
+                        type="button"
+                        className={`mobile-chip-btn ${exportFormat === 'image/jpeg' ? 'active' : ''}`}
+                        onClick={() => setExportFormat('image/jpeg')}
+                      >
+                        JPG 95%
+                      </button>
+                      <button
+                        type="button"
+                        className={`mobile-chip-btn ${exportFormat === 'image/png' ? 'active' : ''}`}
+                        onClick={() => setExportFormat('image/png')}
+                      >
+                        PNG 無損
+                      </button>
+                    </div>
+                    <span className="mobile-export-label">
+                      {exportDims.width}×{exportDims.height}px
+                    </span>
+                  </div>
                   <button
                     type="button"
-                    className={`mobile-chip-btn ${exportFormat === 'image/jpeg' ? 'active' : ''}`}
-                    onClick={() => setExportFormat('image/jpeg')}
+                    className="btn-primary mobile-export-primary"
+                    style={{ width: '100%' }}
+                    onClick={() => void handleExportCollage()}
+                    disabled={items.length === 0 || exporting}
                   >
-                    JPG 95%
+                    {exporting
+                      ? '正在合成高畫質拼貼…'
+                      : `匯出高畫質拼貼（${exportFormat === 'image/png' ? 'PNG' : 'JPG'}）↓`}
                   </button>
-                  <button
-                    type="button"
-                    className={`mobile-chip-btn ${exportFormat === 'image/png' ? 'active' : ''}`}
-                    onClick={() => setExportFormat('image/png')}
-                  >
-                    PNG 無損
-                  </button>
-                </div>
-                <span className="mobile-export-label">
-                  {exportDims.width}×{exportDims.height}px
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn-primary mobile-export-primary"
-                style={{ width: '100%' }}
-                onClick={() => void handleExportCollage()}
-                disabled={items.length === 0 || exporting}
-              >
-                {exporting
-                  ? '正在合成高畫質拼貼…'
-                  : `匯出高畫質拼貼（${exportFormat === 'image/png' ? 'PNG' : 'JPG'}）↓`}
-              </button>
+                </>
+              )}
             </div>
           )}
         </div>

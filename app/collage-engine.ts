@@ -16,10 +16,27 @@ export type CollageAspect =
 export type CollageBaseAspectId = '1:1' | '4:5' | '3:4' | '2:3' | '9:16' | '21:9';
 export type CollageShapeId = 'original' | 'circle' | 'cloud' | 'heart' | 'scallop' | 'arch' | 'polaroid';
 
+export const MAX_VIDEO_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
+export const MAX_VIDEO_TRIM_SEC = 60; // 60 seconds max clip/export duration
+
 export type CollageItem = {
   id: string;
   name: string;
   canvas: HTMLCanvasElement;
+  /** Media kind: 'image' (default) or 'video' */
+  mediaType?: 'image' | 'video';
+  /** Hidden video element for live playback & frame rendering */
+  videoEl?: HTMLVideoElement;
+  /** ObjectURL for video blob (revoked on remove/unmount) */
+  videoUrl?: string;
+  /** Original full duration in seconds */
+  duration?: number;
+  /** Trim start in seconds (0.1s precision) */
+  trimStart?: number;
+  /** Trim end in seconds (max trimEnd - trimStart <= 60s) */
+  trimEnd?: number;
+  /** Independent audio mute state (first video defaults false, subsequent default true) */
+  muted?: boolean;
   /** Focus offset in grid/background cover-crop (-1..1) */
   focusX: number;
   focusY: number;
@@ -30,9 +47,119 @@ export type CollageItem = {
   y: number;
   /** Diameter/scale relative to canvas short edge (0.18..0.85) */
   size: number;
-  /** Tilt angle in degrees (-25..+25) */
+  /** Tilt angle in degrees (-35..+35) */
   rotation: number;
 };
+
+export function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function disposeCollageItem(item: CollageItem) {
+  if (item.videoEl) {
+    try {
+      item.videoEl.pause();
+      item.videoEl.removeAttribute('src');
+      item.videoEl.load();
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+  if (item.videoUrl) {
+    try {
+      URL.revokeObjectURL(item.videoUrl);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
+export function getItemMediaSource(item: CollageItem): HTMLCanvasElement | HTMLVideoElement {
+  if (
+    item.mediaType === 'video' &&
+    item.videoEl &&
+    item.videoEl.readyState >= 2 &&
+    item.videoEl.videoWidth > 0 &&
+    item.videoEl.videoHeight > 0
+  ) {
+    return item.videoEl;
+  }
+  return item.canvas;
+}
+
+export async function createCollageVideoItem(
+  id: string,
+  name: string,
+  file: File,
+  index: number,
+  hasExistingVideo: boolean,
+): Promise<CollageItem> {
+  const videoUrl = URL.createObjectURL(file);
+  const videoEl = document.createElement('video');
+  videoEl.src = videoUrl;
+  videoEl.playsInline = true;
+  videoEl.setAttribute('playsinline', '');
+  videoEl.setAttribute('webkit-playsinline', '');
+  videoEl.muted = true;
+  videoEl.loop = true;
+  videoEl.preload = 'auto';
+  videoEl.crossOrigin = 'anonymous';
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('video load timeout')), 15000);
+      const cleanup = () => {
+        clearTimeout(timeout);
+        videoEl.onloadeddata = null;
+        videoEl.onerror = null;
+      };
+      videoEl.onloadeddata = () => {
+        cleanup();
+        resolve();
+      };
+      videoEl.onerror = () => {
+        cleanup();
+        reject(new Error('video decode failed'));
+      };
+      videoEl.load();
+    });
+  } catch (err) {
+    URL.revokeObjectURL(videoUrl);
+    throw err;
+  }
+
+  const vw = Math.max(1, videoEl.videoWidth || 640);
+  const vh = Math.max(1, videoEl.videoHeight || 360);
+  const thumbMax = 480;
+  const scale = Math.min(1, thumbMax / Math.max(vw, vh));
+  const thumbCanvas = document.createElement('canvas');
+  thumbCanvas.width = Math.max(1, Math.round(vw * scale));
+  thumbCanvas.height = Math.max(1, Math.round(vh * scale));
+  const ctx = thumbCanvas.getContext('2d');
+  if (ctx) {
+    ctx.drawImage(videoEl, 0, 0, thumbCanvas.width, thumbCanvas.height);
+  }
+
+  const rawDuration = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 5;
+  const duration = Math.max(0.5, Math.round(rawDuration * 10) / 10);
+  // If original video > 60s, default trim is 0.0s..30.0s (user can expand up to 60.0s)
+  const trimEnd = duration > MAX_VIDEO_TRIM_SEC ? 30 : Math.min(MAX_VIDEO_TRIM_SEC, duration);
+
+  const baseItem = createCollageItemFromCanvas(id, name, thumbCanvas, index);
+  return {
+    ...baseItem,
+    mediaType: 'video',
+    videoEl,
+    videoUrl,
+    duration,
+    trimStart: 0,
+    trimEnd,
+    muted: hasExistingVideo, // First video has sound ON by default; subsequent videos muted
+  };
+}
 
 export type CollageConfig = {
   mode: CollageMode;
@@ -721,7 +848,7 @@ export function traceVectorShapePath(
 
 function drawCoverImage(
   ctx: CanvasRenderingContext2D,
-  img: HTMLCanvasElement,
+  img: HTMLCanvasElement | HTMLVideoElement,
   x: number,
   y: number,
   w: number,
@@ -729,8 +856,9 @@ function drawCoverImage(
   focusX = 0,
   focusY = 0,
 ) {
-  const iw = img.width;
-  const ih = img.height;
+  const isVideo = typeof HTMLVideoElement !== 'undefined' && img instanceof HTMLVideoElement;
+  const iw = isVideo ? img.videoWidth : (img as HTMLCanvasElement).width;
+  const ih = isVideo ? img.videoHeight : (img as HTMLCanvasElement).height;
   if (iw <= 0 || ih <= 0 || w <= 0 || h <= 0) return;
 
   const scale = Math.max(w / iw, h / ih);
@@ -1200,16 +1328,19 @@ function renderOverlaysOnCanvas(
       continue;
     }
 
-    // PiP Shaped Photo Frame Overlay
+    // PiP Shaped Photo/Video Frame Overlay
     const sourceItem = ov.sourceItemId
       ? items.find((it) => it.id === ov.sourceItemId) ?? items[0]
       : items[0];
-    const srcCanvas = ov.customCanvas ?? sourceItem?.canvas;
+    const srcCanvas = ov.customCanvas ?? (sourceItem ? getItemMediaSource(sourceItem) : undefined);
     if (!srcCanvas) {
       ctx.restore();
       continue;
     }
-    const itemAspect = srcCanvas.width / Math.max(1, srcCanvas.height);
+    const isVid = typeof HTMLVideoElement !== 'undefined' && srcCanvas instanceof HTMLVideoElement;
+    const srcW = isVid ? srcCanvas.videoWidth : (srcCanvas as HTMLCanvasElement).width;
+    const srcH = isVid ? srcCanvas.videoHeight : (srcCanvas as HTMLCanvasElement).height;
+    const itemAspect = srcW / Math.max(1, srcH);
     const strokePx = ov.strokeEnabled ? Math.max(2, ov.strokeWidth * scale) : 0;
 
     // Elevation shadow
@@ -1350,7 +1481,7 @@ export function renderCollageCanvas(
       ctx.save();
       traceRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, rad);
       ctx.clip();
-      drawCoverImage(ctx, item.canvas, rect.x, rect.y, rect.w, rect.h, item.focusX, item.focusY);
+      drawCoverImage(ctx, getItemMediaSource(item), rect.x, rect.y, rect.w, rect.h, item.focusX, item.focusY);
       ctx.restore();
 
       if (opts.showGuides && opts.swapSourceIndex === idx) {
@@ -1389,7 +1520,7 @@ export function renderCollageCanvas(
     ctx.save();
     traceRoundedRect(ctx, bx, by, bw, bh, rad);
     ctx.clip();
-    drawCoverImage(ctx, items[0].canvas, bx, by, bw, bh, items[0].focusX, items[0].focusY);
+    drawCoverImage(ctx, getItemMediaSource(items[0]), bx, by, bw, bh, items[0].focusX, items[0].focusY);
     ctx.restore();
   }
 
@@ -1399,7 +1530,11 @@ export function renderCollageCanvas(
     const cx = item.x * width;
     const cy = item.y * height;
     const r = item.size * shortEdge * 0.5;
-    const itemAspect = item.canvas.width / Math.max(1, item.canvas.height);
+    const mediaSrc = getItemMediaSource(item);
+    const isVid = typeof HTMLVideoElement !== 'undefined' && mediaSrc instanceof HTMLVideoElement;
+    const mw = isVid ? mediaSrc.videoWidth : (mediaSrc as HTMLCanvasElement).width;
+    const mh = isVid ? mediaSrc.videoHeight : (mediaSrc as HTMLCanvasElement).height;
+    const itemAspect = mw / Math.max(1, mh);
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -1437,7 +1572,7 @@ export function renderCollageCanvas(
       ctx.save();
       traceRoundedRect(ctx, px, py, pw, ph, r * 0.015);
       ctx.clip();
-      drawCoverImage(ctx, item.canvas, px, py, pw, ph, item.focusX, item.focusY);
+      drawCoverImage(ctx, mediaSrc, px, py, pw, ph, item.focusX, item.focusY);
       ctx.restore();
     } else if (item.shape === 'original') {
       const a = Math.max(0.45, Math.min(2.2, itemAspect || 1));
@@ -1446,7 +1581,7 @@ export function renderCollageCanvas(
       ctx.save();
       traceVectorShapePath(ctx, 'original', r, itemAspect);
       ctx.clip();
-      drawCoverImage(ctx, item.canvas, -hw, -hh, hw * 2, hh * 2, item.focusX, item.focusY);
+      drawCoverImage(ctx, mediaSrc, -hw, -hh, hw * 2, hh * 2, item.focusX, item.focusY);
       ctx.restore();
 
       if (strokePx > 0) {
@@ -1463,7 +1598,7 @@ export function renderCollageCanvas(
       ctx.save();
       traceVectorShapePath(ctx, item.shape, r, itemAspect);
       ctx.clip();
-      drawCoverImage(ctx, item.canvas, -r * 1.06, -r * 1.06, r * 2.12, r * 2.12, item.focusX, item.focusY);
+      drawCoverImage(ctx, mediaSrc, -r * 1.06, -r * 1.06, r * 2.12, r * 2.12, item.focusX, item.focusY);
       ctx.restore();
 
       if (strokePx > 0) {
