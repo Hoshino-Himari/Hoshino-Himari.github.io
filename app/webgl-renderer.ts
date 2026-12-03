@@ -399,20 +399,31 @@ void main() {
     }
 
     if (regionMask > 0.01) {
-      vec2 stepUv = uTexelSize * (1.6 + smoothAmt * 2.2);
-      vec3 acc = baseRgb * 1.4;
-      float wSum = 1.4;
+      // Resolution-independent short-edge normalized UV step so 2880px preview & full-res export match
+      vec2 shortEdgeUnit = uTexelSize / max(max(uTexelSize.x, uTexelSize.y), 1e-6);
+      vec2 stepInner = shortEdgeUnit * (0.0022 + smoothAmt * 0.0026);
+      vec2 stepOuter = stepInner * 1.85;
+      vec3 acc = baseRgb * 1.35;
+      float wSum = 1.35;
       for (int i = 0; i < 8; i++) {
-        float ang = float(i) * 0.78539816;
-        vec2 off = vec2(cos(ang), sin(ang)) * stepUv;
-        vec3 nCol = texture2D(uImage, clamp(sUv + off, 0.0, 1.0)).rgb;
-        vec3 diff = nCol - baseRgb;
-        float w = exp(-dot(diff, diff) * 85.0);
-        acc += nCol * w;
-        wSum += w;
+        float ang1 = float(i) * 0.78539816;
+        vec2 off1 = vec2(cos(ang1), sin(ang1)) * stepInner;
+        vec3 nCol1 = texture2D(uImage, clamp(sUv + off1, 0.0, 1.0)).rgb;
+        vec3 diff1 = nCol1 - baseRgb;
+        float w1 = exp(-dot(diff1, diff1) * 72.0);
+        acc += nCol1 * w1;
+        wSum += w1;
+
+        float ang2 = ang1 + 0.39269908;
+        vec2 off2 = vec2(cos(ang2), sin(ang2)) * stepOuter;
+        vec3 nCol2 = texture2D(uImage, clamp(sUv + off2, 0.0, 1.0)).rgb;
+        vec3 diff2 = nCol2 - baseRgb;
+        float w2 = exp(-dot(diff2, diff2) * 72.0) * 0.62;
+        acc += nCol2 * w2;
+        wSum += w2;
       }
       vec3 smoothed = acc / wSum;
-      baseRgb = mix(baseRgb, smoothed, smoothAmt * 0.78 * regionMask);
+      baseRgb = mix(baseRgb, smoothed, smoothAmt * 0.80 * regionMask);
     }
   }
 

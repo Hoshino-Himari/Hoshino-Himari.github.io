@@ -19,7 +19,7 @@ export const metadata: Metadata = {
   title: '濾光室 Filterroom｜專業 3D LUT 電影底片修圖工作台',
   description:
     'WebGL GPU 即時加速、40+ 款電影感與底片模擬 3D LUT（.cube），支援匯入與匯出 .cube、批次修圖打包下載、照片拼貼、底片顆粒光暈與拍立得相框。所有照片只在你的裝置本機處理。',
-  manifest: '/manifest.webmanifest',
+  manifest: '/manifest.json',
   icons: {
     icon: [
       { url: '/favicon.svg?v=2', type: 'image/svg+xml' },
