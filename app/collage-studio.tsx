@@ -7,18 +7,27 @@ import {
   COLLAGE_BASE_ASPECTS,
   COLLAGE_BG_SWATCHES,
   COLLAGE_SHAPES,
+  COLLAGE_STICKERS,
   GRID_LAYOUTS,
+  GRID_LAYOUT_CATEGORIES,
   buildAutoGridCells,
+  drawVectorSticker,
   getCollageBaseAspect,
   getCollageDimensions,
+  getGridCategoryForCount,
   hitTestGridCell,
+  hitTestOverlay,
   hitTestShapedLayer,
   randomizeShapedCollage,
   renderCollageCanvas,
   swapCollageAspect,
   type CollageConfig,
   type CollageItem,
+  type CollageOverlay,
+  type CollagePipOverlay,
   type CollageShapeId,
+  type CollageStickerId,
+  type GridLayoutCategoryId,
   type GridLayoutSpec,
 } from './collage-engine';
 import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
@@ -26,18 +35,22 @@ import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
 type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
 type MobileLayerDialKey = 'size' | 'rotation';
 type MobileStyleDialKey = 'padding' | 'gap' | 'radius' | 'strokeWidth';
+type OverlaySubTab = 'pip' | 'sticker' | 'shaped-base';
 
 type CollageStudioProps = {
   items: CollageItem[];
   config: CollageConfig;
+  overlays: CollageOverlay[];
   onItemsChange: React.Dispatch<React.SetStateAction<CollageItem[]>>;
   onConfigChange: React.Dispatch<React.SetStateAction<CollageConfig>>;
+  onOverlaysChange: React.Dispatch<React.SetStateAction<CollageOverlay[]>>;
   onAddFiles: (files: FileList | File[]) => Promise<void>;
   onSyncFromDarkroom: () => Promise<void>;
   showToast: (msg: string, ms?: number) => void;
 };
 
 type DragState =
+  | { kind: 'overlay-move'; overlayId: string; startX: number; startY: number; origX: number; origY: number; moved: boolean }
   | { kind: 'grid-focus'; itemIndex: number; cellIndex: number; startX: number; startY: number; origFx: number; origFy: number; moved: boolean }
   | { kind: 'shaped-move'; itemId: string; startX: number; startY: number; origX: number; origY: number; moved: boolean }
   | { kind: 'pip-bg-focus'; startX: number; startY: number; origFx: number; origFy: number; moved: boolean };
@@ -68,8 +81,10 @@ function LayoutMiniSvg({ layout, itemCount = 4 }: { layout: GridLayoutSpec; item
 export function CollageStudio({
   items,
   config,
+  overlays,
   onItemsChange,
   onConfigChange,
+  onOverlaysChange,
   onAddFiles,
   onSyncFromDarkroom,
   showToast,
@@ -77,6 +92,8 @@ export function CollageStudio({
   const collageStageRef = useRef<HTMLDivElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
+  const pipFileInputRef = useRef<HTMLInputElement | null>(null);
+  const overlaySeqRef = useRef(1);
   const dragRef = useRef<DragState | null>(null);
   const stagePanRef = useRef<{
     pointerId: number;
@@ -94,7 +111,11 @@ export function CollageStudio({
     panY0: number;
   } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const [overlaySubTab, setOverlaySubTab] = useState<OverlaySubTab>('pip');
   const [swapSourceIndex, setSwapSourceIndex] = useState<number | null>(null);
+  const [dragReorderIdx, setDragReorderIdx] = useState<number | null>(null);
+  const [userCountCat, setUserCountCat] = useState<{ cat: GridLayoutCategoryId; forCount: number } | null>(null);
   const [exportFormat, setExportFormat] = useState<'image/jpeg' | 'image/png'>('image/jpeg');
   const [exporting, setExporting] = useState(false);
   const [collageZoom, setCollageZoom] = useState(1);
@@ -106,13 +127,20 @@ export function CollageStudio({
   const [mobileLayerDial, setMobileLayerDial] = useState<MobileLayerDialKey>('size');
   const [mobileStyleDial, setMobileStyleDial] = useState<MobileStyleDialKey>('padding');
 
-  const orderedGridLayouts = useMemo(() => {
-    const count = items.length;
-    const autoLayout = GRID_LAYOUTS.find((l) => l.id === 'auto-grid');
-    const exact = GRID_LAYOUTS.filter((l) => l.id !== 'auto-grid' && l.slotCount === count);
-    const rest = GRID_LAYOUTS.filter((l) => l.id !== 'auto-grid' && l.slotCount !== count);
-    return autoLayout ? [...exact, autoLayout, ...rest] : [...exact, ...rest];
-  }, [items.length]);
+  const activeCountCat: GridLayoutCategoryId =
+    userCountCat && userCountCat.forCount === items.length
+      ? userCountCat.cat
+      : getGridCategoryForCount(items.length);
+
+  const filteredGridLayouts = useMemo(
+    () => GRID_LAYOUTS.filter((l) => l.category === activeCountCat),
+    [activeCountCat],
+  );
+
+  const selectedOverlay = useMemo(
+    () => overlays.find((o) => o.id === selectedOverlayId) ?? null,
+    [overlays, selectedOverlayId],
+  );
 
   const collageZoomRef = useRef(collageZoom);
   const collagePanRef = useRef(collagePan);
@@ -283,10 +311,12 @@ export function CollageStudio({
     if (!canvas) return;
     renderCollageCanvas(canvas, items, config, isCanvasDragging ? 840 : 1440, {
       selectedId: config.mode === 'shaped' ? activeLayer?.id ?? null : null,
+      selectedOverlayId,
       swapSourceIndex: config.mode === 'grid' ? swapSourceIndex : null,
       showGuides: true,
+      overlays,
     });
-  }, [items, config, activeLayer?.id, swapSourceIndex, isCanvasDragging]);
+  }, [items, config, overlays, activeLayer?.id, selectedOverlayId, swapSourceIndex, isCanvasDragging]);
 
   // Pointer interaction on Collage Canvas
   const getNormPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -300,11 +330,39 @@ export function CollageStudio({
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (items.length === 0 || collagePinchRef.current) return;
+    if ((items.length === 0 && overlays.length === 0) || collagePinchRef.current) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     const { nx, ny } = getNormPos(e);
+
+    // 1. Always hit-test top-level Overlays (PiP frames & Stickers) first
+    const hitOvId = hitTestOverlay(nx, ny, canvas.width, canvas.height, overlays);
+    if (hitOvId) {
+      const targetOv = overlays.find((o) => o.id === hitOvId);
+      if (targetOv) {
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setSelectedOverlayId(hitOvId);
+        setOverlaySubTab(targetOv.kind);
+        setSwapSourceIndex(null);
+        dragRef.current = {
+          kind: 'overlay-move',
+          overlayId: hitOvId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origX: targetOv.x,
+          origY: targetOv.y,
+          moved: false,
+        };
+        return;
+      }
+    }
+
+    // Deselect active overlay when interacting with underlying collage
+    if (selectedOverlayId) setSelectedOverlayId(null);
+
+    if (items.length === 0) return;
 
     if (config.mode === 'grid') {
       const cellIdx = hitTestGridCell(nx, ny, canvas.width, canvas.height, config, items.length);
@@ -344,7 +402,6 @@ export function CollageStudio({
         moved: false,
       };
     } else if (config.shapedStyle === 'pip' && items[0] && collageZoomRef.current <= 1) {
-      // In PiP mode at 100%, dragging inside the hero photo rect adjusts hero focus; outside pans entire collage
       const shortEdge = Math.min(canvas.width, canvas.height);
       const pad = Math.min(config.padding, 36) * (shortEdge / 1000);
       const px = nx * canvas.width;
@@ -362,7 +419,6 @@ export function CollageStudio({
         };
       }
     }
-    // Otherwise (empty background / freeform empty space / zoomed PiP background): bubble to stage pan
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -381,7 +437,13 @@ export function CollageStudio({
     const scaleX = 1 / Math.max(120, rect.width);
     const scaleY = 1 / Math.max(120, rect.height);
 
-    if (st.kind === 'grid-focus') {
+    if (st.kind === 'overlay-move') {
+      const nextX = Math.max(0.05, Math.min(0.95, st.origX + dx * scaleX));
+      const nextY = Math.max(0.05, Math.min(0.95, st.origY + dy * scaleY));
+      onOverlaysChange((prev) =>
+        prev.map((ov) => (ov.id === st.overlayId ? { ...ov, x: nextX, y: nextY } : ov)),
+      );
+    } else if (st.kind === 'grid-focus') {
       const nextFx = Math.max(-1, Math.min(1, st.origFx + dx * scaleX * 3.2));
       const nextFy = Math.max(-1, Math.min(1, st.origFy + dy * scaleY * 3.2));
       onItemsChange((prev) =>
@@ -441,15 +503,102 @@ export function CollageStudio({
     onItemsChange((prev) => prev.map((it) => (it.id === activeLayer.id ? { ...it, ...patch } : it)));
   };
 
-  const moveItemOrder = (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= items.length) return;
+  const handleAddPipOverlay = (sourceItemId?: string, customCanvas?: HTMLCanvasElement) => {
+    if (!customCanvas && items.length === 0) {
+      showToast('請先加入照片素材或從相簿選取照片', 1800);
+      return;
+    }
+    const shapeCycle: CollageShapeId[] = ['circle', 'heart', 'cloud', 'polaroid', 'arch', 'scallop'];
+    const pipCount = overlays.filter((o) => o.kind === 'pip').length;
+    const id = `pip-${overlaySeqRef.current++}`;
+    const nextOv: CollagePipOverlay = {
+      id,
+      kind: 'pip',
+      sourceItemId: customCanvas ? undefined : sourceItemId ?? items[pipCount % items.length]?.id,
+      customCanvas,
+      shape: shapeCycle[pipCount % shapeCycle.length],
+      x: 0.5 + ((pipCount % 3) - 1) * 0.14,
+      y: 0.5 + (pipCount % 2 === 0 ? 0.12 : -0.12),
+      size: 0.34,
+      rotation: pipCount % 2 === 0 ? -6 : 6,
+      strokeEnabled: true,
+      strokeWidth: 9,
+    };
+    onOverlaysChange((prev) => [...prev, nextOv]);
+    setSelectedOverlayId(id);
+    setOverlaySubTab('pip');
+    showToast('已加入造型照片框，可直接在畫布拖曳位置', 1800);
+  };
+
+  const handlePickPipPhotoFile = async (file: File) => {
+    try {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('decode failed'));
+        img.src = url;
+      });
+      URL.revokeObjectURL(url);
+      const maxEdge = 1600;
+      const scale = Math.min(1, maxEdge / Math.max(1, img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = c.getContext('2d');
+      ctx?.drawImage(img, 0, 0, c.width, c.height);
+      handleAddPipOverlay(undefined, c);
+    } catch {
+      showToast('無法讀取照片，請換一張試試', 2200);
+    }
+  };
+
+  const handleAddStickerOverlay = (stickerId: CollageStickerId) => {
+    const stickerCount = overlays.filter((o) => o.kind === 'sticker').length;
+    const id = `stk-${overlaySeqRef.current++}`;
+    const offset = (stickerCount % 4) * 0.08 - 0.12;
+    onOverlaysChange((prev) => [
+      ...prev,
+      {
+        id,
+        kind: 'sticker',
+        stickerId,
+        x: Math.max(0.18, Math.min(0.82, 0.5 + offset)),
+        y: Math.max(0.18, Math.min(0.82, 0.32 + (stickerCount % 3) * 0.16)),
+        size: 0.22,
+        rotation: stickerCount % 2 === 0 ? -8 : 8,
+      },
+    ]);
+    setSelectedOverlayId(id);
+    setOverlaySubTab('sticker');
+  };
+
+  const updateSelectedOverlay = (
+    patch: Partial<CollagePipOverlay> | { size?: number; rotation?: number; x?: number; y?: number },
+  ) => {
+    if (!selectedOverlayId) return;
+    onOverlaysChange((prev) =>
+      prev.map((ov) => (ov.id === selectedOverlayId ? ({ ...ov, ...patch } as CollageOverlay) : ov)),
+    );
+  };
+
+  const handleDeleteOverlay = (id: string) => {
+    onOverlaysChange((prev) => prev.filter((ov) => ov.id !== id));
+    if (selectedOverlayId === id) setSelectedOverlayId(null);
+  };
+
+  const reorderItems = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= items.length || toIdx >= items.length) return;
     onItemsChange((prev) => {
       const next = [...prev];
-      const [moved] = next.splice(index, 1);
-      next.splice(target, 0, moved);
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
       return next;
     });
+  };
+
+  const moveItemOrder = (index: number, delta: -1 | 1) => {
+    reorderItems(index, index + delta);
   };
 
   const moveActiveLayerZ = (delta: -1 | 1) => {
@@ -481,8 +630,8 @@ export function CollageStudio({
     setExporting(true);
     try {
       const exportCanvas = document.createElement('canvas');
-      // High-resolution export: long edge = 2400px (zero guide lines)
-      renderCollageCanvas(exportCanvas, items, config, 2400, { showGuides: false });
+      // High-resolution export: long edge = 2400px (includes all grid cells, PiP frames, and vector stickers, zero guide lines)
+      renderCollageCanvas(exportCanvas, items, config, 2400, { overlays, showGuides: false });
       const blob = await canvasToBlob(exportCanvas, exportFormat, 0.95);
       const ext = exportFormat === 'image/png' ? 'png' : 'jpg';
       const filename = `filterroom_collage_${config.aspect.replace(':', 'x')}.${ext}`;
@@ -612,8 +761,8 @@ export function CollageStudio({
           )}
         </div>
 
-        {/* Bottom Collage Photo Tray */}
-        <div className="collage-tray" aria-label="拼貼照片列表">
+        {/* Persistent Compact Collage Mini Photo Strip (Desktop) */}
+        <div className="collage-tray collage-mini-strip" aria-label="拼貼照片素材列">
           <input
             ref={addInputRef}
             type="file"
@@ -627,86 +776,91 @@ export function CollageStudio({
               }
             }}
           />
-          <div className="collage-tray-head">
-            <span>拼貼素材（{items.length} 張）</span>
-            <div className="collage-tray-actions">
-              <button
-                type="button"
-                className="batch-mini-btn accent"
-                onClick={() => addInputRef.current?.click()}
-              >
-                ＋ 加入照片
-              </button>
-              <button
-                type="button"
-                className="batch-mini-btn"
-                onClick={() => void onSyncFromDarkroom()}
-                title="重新從暗房帶入最新調色後的已勾選照片"
-              >
-                ↻ 重新帶入暗房已修照
-              </button>
-            </div>
-          </div>
-          <div className="collage-tray-strip">
+          <input
+            ref={pipFileInputRef}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                void handlePickPipPhotoFile(file);
+                e.target.value = '';
+              }
+            }}
+          />
+          <div className="collage-mini-strip-thumbs">
             {items.map((item, idx) => {
               const isBgPip = config.mode === 'shaped' && config.shapedStyle === 'pip' && idx === 0 && items.length > 1;
-              const isSelected = config.mode === 'shaped' && activeLayer?.id === item.id;
+              const isSelected =
+                config.mode === 'shaped' ? activeLayer?.id === item.id : swapSourceIndex === idx;
               return (
                 <div
                   key={item.id}
-                  className={`collage-thumb-card ${isSelected ? 'active' : ''}`}
+                  draggable
+                  onDragStart={() => setDragReorderIdx(idx)}
+                  onDragOver={(ev) => ev.preventDefault()}
+                  onDrop={() => {
+                    if (dragReorderIdx !== null && dragReorderIdx !== idx) {
+                      reorderItems(dragReorderIdx, idx);
+                    }
+                    setDragReorderIdx(null);
+                  }}
+                  onDragEnd={() => setDragReorderIdx(null)}
+                  className={`collage-mini-thumb ${isSelected ? 'active' : ''} ${dragReorderIdx === idx ? 'is-dragging' : ''}`}
+                  title="拖曳可排序，點擊選取／互換"
                   onClick={() => {
-                    if (config.mode === 'shaped') setSelectedId(item.id);
+                    if (config.mode === 'shaped') {
+                      setSelectedId(item.id);
+                    } else if (swapSourceIndex === null) {
+                      setSwapSourceIndex(idx);
+                      showToast(`已選取 #${idx + 1}，再點另一張即可互換順序`, 1800);
+                    } else if (swapSourceIndex === idx) {
+                      setSwapSourceIndex(null);
+                    } else {
+                      reorderItems(swapSourceIndex, idx);
+                      setSwapSourceIndex(null);
+                      showToast('已互換照片順序', 1500);
+                    }
                   }}
                 >
                   <CollageThumbCanvas canvas={item.canvas} />
-                  <span className="collage-thumb-idx">
+                  <span className="collage-mini-thumb-idx">
                     {isBgPip ? '主圖' : `#${idx + 1}`}
                   </span>
-                  <div className="collage-thumb-controls">
-                    <button
-                      type="button"
-                      className="collage-thumb-btn"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        moveItemOrder(idx, -1);
-                      }}
-                      disabled={idx === 0}
-                      title="往前移"
-                      aria-label="往前移"
-                    >
-                      ‹
-                    </button>
-                    <button
-                      type="button"
-                      className="collage-thumb-btn"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        moveItemOrder(idx, 1);
-                      }}
-                      disabled={idx === items.length - 1}
-                      title="往後移"
-                      aria-label="往後移"
-                    >
-                      ›
-                    </button>
-                    <button
-                      type="button"
-                      className="collage-thumb-btn danger"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        handleRemoveItem(item.id);
-                      }}
-                      title="移除此張"
-                      aria-label="移除此張"
-                    >
-                      ×
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    className="collage-mini-thumb-del"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      handleRemoveItem(item.id);
+                    }}
+                    title="移除此張"
+                    aria-label="移除此張"
+                  >
+                    ×
+                  </button>
                 </div>
               );
             })}
+            <button
+              type="button"
+              className="collage-mini-add-btn"
+              onClick={() => addInputRef.current?.click()}
+              title="加入新照片"
+              aria-label="加入新照片"
+            >
+              ＋
+            </button>
           </div>
+          <button
+            type="button"
+            className="collage-mini-sync-btn"
+            onClick={() => void onSyncFromDarkroom()}
+            title="重新從暗房帶入最新調色後的已勾選照片"
+          >
+            ↻ 暗房照
+          </button>
         </div>
       </section>
 
@@ -809,9 +963,23 @@ export function CollageStudio({
           {config.mode === 'grid' ? (
             <>
               <div className="collage-section">
-                <span className="control-label">網格版型（支援 2～12+ 張）</span>
+                <span className="control-label">經典網格版型（依張數分類）</span>
+                <div className="collage-count-tabs" role="tablist" aria-label="網格張數分類">
+                  {GRID_LAYOUT_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeCountCat === cat.id}
+                      className={`collage-count-pill ${activeCountCat === cat.id ? 'active' : ''}`}
+                      onClick={() => setUserCountCat({ cat: cat.id, forCount: items.length })}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
                 <div className="collage-layout-grid">
-                  {orderedGridLayouts.map((layout) => (
+                  {filteredGridLayouts.map((layout) => (
                     <button
                       key={layout.id}
                       type="button"
@@ -1037,6 +1205,215 @@ export function CollageStudio({
             </>
           )}
 
+          {/* Top-Level Overlays: PiP Shaped Photo Frames & Vector Stickers */}
+          <div className="collage-section collage-overlay-box">
+            <div className="collage-toggle-row" style={{ marginBottom: 8 }}>
+              <span className="control-label">頂層疊加（{overlays.length}）</span>
+              <div className="collage-overlay-tabs">
+                <button
+                  type="button"
+                  className={`collage-count-pill ${overlaySubTab !== 'sticker' ? 'active' : ''}`}
+                  onClick={() => setOverlaySubTab('pip')}
+                >
+                  造型框
+                </button>
+                <button
+                  type="button"
+                  className={`collage-count-pill ${overlaySubTab === 'sticker' ? 'active' : ''}`}
+                  onClick={() => setOverlaySubTab('sticker')}
+                >
+                  裝飾貼紙
+                </button>
+              </div>
+            </div>
+
+            {overlaySubTab !== 'sticker' ? (
+              <>
+                <div className="collage-pill-row" style={{ marginBottom: 8 }}>
+                  <button
+                    type="button"
+                    className="collage-pill active"
+                    onClick={() => handleAddPipOverlay()}
+                    disabled={items.length === 0}
+                  >
+                    ＋ 疊加造型照片框
+                  </button>
+                  <button
+                    type="button"
+                    className="collage-pill"
+                    onClick={() => pipFileInputRef.current?.click()}
+                  >
+                    ＋ 從相簿選圖
+                  </button>
+                </div>
+
+                {selectedOverlay && selectedOverlay.kind === 'pip' && (
+                  <div className="collage-layer-card">
+                    <div className="slider-row-head" style={{ marginBottom: 6 }}>
+                      <span className="control-label">已選造型照片框</span>
+                      <button
+                        type="button"
+                        className="batch-mini-btn danger"
+                        onClick={() => handleDeleteOverlay(selectedOverlay.id)}
+                      >
+                        刪除
+                      </button>
+                    </div>
+                    <div className="collage-shape-grid">
+                      {COLLAGE_SHAPES.map((sh) => (
+                        <button
+                          key={sh.id}
+                          type="button"
+                          className={`collage-shape-btn ${selectedOverlay.shape === sh.id ? 'active' : ''}`}
+                          onClick={() => updateSelectedOverlay({ shape: sh.id })}
+                        >
+                          <span>{sh.icon}</span>
+                          <span>{sh.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {items.length > 1 && !selectedOverlay.customCanvas && (
+                      <div className="collage-pip-source-row">
+                        <span className="control-label">框內照片</span>
+                        <div className="collage-pip-source-pills">
+                          {items.map((it, idx) => (
+                            <button
+                              key={it.id}
+                              type="button"
+                              className={`collage-count-pill ${selectedOverlay.sourceItemId === it.id ? 'active' : ''}`}
+                              onClick={() => updateSelectedOverlay({ sourceItemId: it.id })}
+                            >
+                              #{idx + 1}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="collage-toggle-row" style={{ marginTop: 8 }}>
+                      <span className="control-label">白色描邊</span>
+                      <button
+                        type="button"
+                        className={`collage-switch ${selectedOverlay.strokeEnabled ? 'active' : ''}`}
+                        onClick={() =>
+                          updateSelectedOverlay({ strokeEnabled: !selectedOverlay.strokeEnabled })
+                        }
+                      >
+                        {selectedOverlay.strokeEnabled ? '開啟' : '關閉'}
+                      </button>
+                    </div>
+                    {selectedOverlay.strokeEnabled && (
+                      <label className="slider-row" style={{ marginTop: 6 }}>
+                        <div className="slider-row-head">
+                          <span>描邊粗細</span>
+                          <output className="slider-val">{selectedOverlay.strokeWidth}</output>
+                        </div>
+                        <input
+                          type="range"
+                          className="slider-input"
+                          min={2}
+                          max={24}
+                          value={selectedOverlay.strokeWidth}
+                          onChange={(e) => updateSelectedOverlay({ strokeWidth: Number(e.target.value) })}
+                        />
+                      </label>
+                    )}
+                    <label className="slider-row" style={{ marginTop: 8 }}>
+                      <div className="slider-row-head">
+                        <span>框體大小</span>
+                        <output className="slider-val">{Math.round(selectedOverlay.size * 100)}%</output>
+                      </div>
+                      <input
+                        type="range"
+                        className="slider-input"
+                        min={14}
+                        max={78}
+                        value={Math.round(selectedOverlay.size * 100)}
+                        onChange={(e) => updateSelectedOverlay({ size: Number(e.target.value) / 100 })}
+                      />
+                    </label>
+                    <label className="slider-row" style={{ marginTop: 6 }}>
+                      <div className="slider-row-head">
+                        <span>傾斜角度</span>
+                        <output className="slider-val">
+                          {selectedOverlay.rotation > 0 ? `+${selectedOverlay.rotation}°` : `${selectedOverlay.rotation}°`}
+                        </output>
+                      </div>
+                      <input
+                        type="range"
+                        className="slider-input"
+                        min={-35}
+                        max={35}
+                        value={selectedOverlay.rotation}
+                        onChange={(e) => updateSelectedOverlay({ rotation: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="collage-sticker-grid">
+                  {COLLAGE_STICKERS.map((stk) => (
+                    <button
+                      key={stk.id}
+                      type="button"
+                      className="collage-sticker-btn"
+                      onClick={() => handleAddStickerOverlay(stk.id)}
+                      title={`加入「${stk.label}」貼紙`}
+                    >
+                      <StickerThumbCanvas stickerId={stk.id} />
+                      <span>{stk.label}</span>
+                    </button>
+                  ))}
+                </div>
+                {selectedOverlay && selectedOverlay.kind === 'sticker' && (
+                  <div className="collage-layer-card" style={{ marginTop: 8 }}>
+                    <div className="slider-row-head" style={{ marginBottom: 6 }}>
+                      <span className="control-label">已選貼紙</span>
+                      <button
+                        type="button"
+                        className="batch-mini-btn danger"
+                        onClick={() => handleDeleteOverlay(selectedOverlay.id)}
+                      >
+                        刪除
+                      </button>
+                    </div>
+                    <label className="slider-row">
+                      <div className="slider-row-head">
+                        <span>貼紙大小</span>
+                        <output className="slider-val">{Math.round(selectedOverlay.size * 100)}%</output>
+                      </div>
+                      <input
+                        type="range"
+                        className="slider-input"
+                        min={8}
+                        max={48}
+                        value={Math.round(selectedOverlay.size * 100)}
+                        onChange={(e) => updateSelectedOverlay({ size: Number(e.target.value) / 100 })}
+                      />
+                    </label>
+                    <label className="slider-row" style={{ marginTop: 6 }}>
+                      <div className="slider-row-head">
+                        <span>旋轉角度</span>
+                        <output className="slider-val">
+                          {selectedOverlay.rotation > 0 ? `+${selectedOverlay.rotation}°` : `${selectedOverlay.rotation}°`}
+                        </output>
+                      </div>
+                      <input
+                        type="range"
+                        className="slider-input"
+                        min={-35}
+                        max={35}
+                        value={selectedOverlay.rotation}
+                        onChange={(e) => updateSelectedOverlay({ rotation: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
           {/* High-Res Export */}
           <div className="collage-section collage-export-box">
             <span className="control-label">高畫質匯出（本機合成不上傳）</span>
@@ -1076,11 +1453,75 @@ export function CollageStudio({
 
       {/* ==================== Mobile One-Screen Collage Dock (<= 960px) ==================== */}
       <div className="mobile-collage-dock">
+        {/* Persistent Compact Mini Photo Strip (Always visible between canvas & tool dock) */}
+        <div className="mobile-collage-mini-strip" aria-label="拼貼照片素材列">
+          <MobileHScroll wrapClassName="flex-1" className="mobile-collage-photo-strip" ariaLabel="拼貼照片列表">
+            {items.map((item, idx) => {
+              const isBgPip =
+                config.mode === 'shaped' && config.shapedStyle === 'pip' && idx === 0 && items.length > 1;
+              const isSelected =
+                config.mode === 'shaped'
+                  ? activeLayer?.id === item.id
+                  : swapSourceIndex === idx;
+              return (
+                <div
+                  key={item.id}
+                  className={`mobile-collage-photo-chip ${isSelected ? 'active' : ''}`}
+                  onClick={() => {
+                    if (config.mode === 'shaped') {
+                      setSelectedId(item.id);
+                    } else if (swapSourceIndex === null) {
+                      setSwapSourceIndex(idx);
+                      showToast(`已選取 #${idx + 1}，再點另一張即可互換順序`, 1800);
+                    } else if (swapSourceIndex === idx) {
+                      setSwapSourceIndex(null);
+                    } else {
+                      reorderItems(swapSourceIndex, idx);
+                      setSwapSourceIndex(null);
+                      showToast('已互換照片順序', 1500);
+                    }
+                  }}
+                >
+                  <CollageThumbCanvas canvas={item.canvas} />
+                  <span className="mobile-collage-photo-tag">{isBgPip ? '主圖' : `#${idx + 1}`}</span>
+                  <button
+                    type="button"
+                    className="mobile-collage-photo-del"
+                    aria-label="移除此張"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      handleRemoveItem(item.id);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              className="mobile-collage-mini-add"
+              onClick={() => addInputRef.current?.click()}
+              aria-label="加入新照片"
+            >
+              ＋
+            </button>
+          </MobileHScroll>
+          <button
+            type="button"
+            className="mobile-chip-btn mobile-collage-mini-sync"
+            onClick={() => void onSyncFromDarkroom()}
+            title="重新帶入暗房已修照"
+          >
+            ↻ 暗房
+          </button>
+        </div>
+
         <div className="mobile-tool-tray" role="tabpanel" aria-label="手機拼貼工具面板">
           {mobileTab === 'layout' && (
             <div className="mobile-collage-panel">
               <div className="mobile-subbar">
-                <div className="mobile-collage-submode" role="tablist" aria-label="拼貼子模式">
+                <div className="mobile-collage-submode-compact" role="tablist" aria-label="拼貼子模式">
                   <button
                     type="button"
                     role="tab"
@@ -1106,7 +1547,20 @@ export function CollageStudio({
                     ✦ 畫中畫
                   </button>
                 </div>
-                {config.mode === 'shaped' && (
+                {config.mode === 'grid' ? (
+                  <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="張數分類">
+                    {GRID_LAYOUT_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        className={`mobile-chip-btn ${activeCountCat === cat.id ? 'active' : ''}`}
+                        onClick={() => setUserCountCat({ cat: cat.id, forCount: items.length })}
+                      >
+                        {cat.shortLabel}
+                      </button>
+                    ))}
+                  </MobileHScroll>
+                ) : (
                   <button
                     type="button"
                     className="mobile-chip-btn active"
@@ -1160,7 +1614,7 @@ export function CollageStudio({
 
               {config.mode === 'grid' ? (
                 <MobileHScroll className="mobile-collage-layout-strip" ariaLabel="網格版型">
-                  {orderedGridLayouts.map((layout) => (
+                  {filteredGridLayouts.map((layout) => (
                     <button
                       key={layout.id}
                       type="button"
@@ -1202,69 +1656,66 @@ export function CollageStudio({
 
           {mobileTab === 'layers' && (
             <div className="mobile-collage-panel">
-              {/* Horizontally scrollable photo items (smooth native pan-x scroll + tap to select/swap) */}
+              {/* Row 1: Sub-tab Switcher (造型框 ｜ 貼紙 [｜ 底層造型]) + Quick Add/Delete */}
               <div className="mobile-subbar">
-                <MobileHScroll wrapClassName="flex-1" className="mobile-collage-photo-strip" ariaLabel="拼貼照片列表">
-                  {items.map((item, idx) => {
-                    const isBgPip =
-                      config.mode === 'shaped' && config.shapedStyle === 'pip' && idx === 0 && items.length > 1;
-                    const isSelected =
-                      config.mode === 'shaped'
-                        ? activeLayer?.id === item.id
-                        : swapSourceIndex === idx;
-                    return (
-                      <div
-                        key={item.id}
-                        className={`mobile-collage-photo-chip ${isSelected ? 'active' : ''}`}
-                        onClick={() => {
-                          if (config.mode === 'shaped') {
-                            setSelectedId(item.id);
-                          } else if (swapSourceIndex === null) {
-                            setSwapSourceIndex(idx);
-                            showToast(`已選取 #${idx + 1}，再點另一張即可互換順序`, 1800);
-                          } else if (swapSourceIndex === idx) {
-                            setSwapSourceIndex(null);
-                          } else {
-                            onItemsChange((prev) => {
-                              const next = [...prev];
-                              const tmp = next[swapSourceIndex];
-                              next[swapSourceIndex] = next[idx];
-                              next[idx] = tmp;
-                              return next;
-                            });
-                            setSwapSourceIndex(null);
-                            showToast('已互換照片順序', 1500);
-                          }
-                        }}
-                      >
-                        <CollageThumbCanvas canvas={item.canvas} />
-                        <span className="mobile-collage-photo-tag">{isBgPip ? '主圖' : `#${idx + 1}`}</span>
-                        <button
-                          type="button"
-                          className="mobile-collage-photo-del"
-                          aria-label="移除此張"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            handleRemoveItem(item.id);
-                          }}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    );
-                  })}
-                </MobileHScroll>
-                <button
-                  type="button"
-                  className="mobile-chip-btn active"
-                  onClick={() => addInputRef.current?.click()}
-                >
-                  ＋ 加入
-                </button>
+                <div className="mobile-collage-submode-compact">
+                  {config.mode === 'shaped' && (
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${overlaySubTab === 'shaped-base' ? 'active' : ''}`}
+                      onClick={() => setOverlaySubTab('shaped-base')}
+                    >
+                      ✦ 底層
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${overlaySubTab === 'pip' ? 'active' : ''}`}
+                    onClick={() => setOverlaySubTab('pip')}
+                  >
+                    🖼 造型框
+                  </button>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${overlaySubTab === 'sticker' ? 'active' : ''}`}
+                    onClick={() => setOverlaySubTab('sticker')}
+                  >
+                    ✨ 貼紙
+                  </button>
+                </div>
+                <div className="flex-1" />
+                {overlaySubTab === 'pip' && (
+                  <>
+                    <button
+                      type="button"
+                      className="mobile-chip-btn active"
+                      onClick={() => handleAddPipOverlay()}
+                      disabled={items.length === 0}
+                    >
+                      ＋ 造型框
+                    </button>
+                    <button
+                      type="button"
+                      className="mobile-chip-btn"
+                      onClick={() => pipFileInputRef.current?.click()}
+                    >
+                      ＋ 選圖
+                    </button>
+                  </>
+                )}
+                {selectedOverlay && overlaySubTab !== 'shaped-base' && (
+                  <button
+                    type="button"
+                    className="mobile-chip-btn danger"
+                    onClick={() => handleDeleteOverlay(selectedOverlay.id)}
+                  >
+                    刪除
+                  </button>
+                )}
               </div>
 
-              {/* Shaped Layer Controls + CameraDial */}
-              {config.mode === 'shaped' && activeLayer && (
+              {/* Row 2 & 3 by active sub-tab */}
+              {overlaySubTab === 'shaped-base' && config.mode === 'shaped' && activeLayer ? (
                 <>
                   <div className="mobile-subbar">
                     <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型遮罩">
@@ -1280,26 +1731,13 @@ export function CollageStudio({
                         </button>
                       ))}
                     </MobileHScroll>
-                    <button
-                      type="button"
-                      className="mobile-chip-btn"
-                      onClick={() => moveActiveLayerZ(1)}
-                      title="置頂／移至上層"
-                      aria-label="移至上層"
-                    >
+                    <button type="button" className="mobile-chip-btn" onClick={() => moveActiveLayerZ(1)} aria-label="移至上層">
                       ↑
                     </button>
-                    <button
-                      type="button"
-                      className="mobile-chip-btn"
-                      onClick={() => moveActiveLayerZ(-1)}
-                      title="移至下層"
-                      aria-label="移至下層"
-                    >
+                    <button type="button" className="mobile-chip-btn" onClick={() => moveActiveLayerZ(-1)} aria-label="移至下層">
                       ↓
                     </button>
                   </div>
-
                   <div className="mobile-collage-dial-row">
                     <div className="mobile-collage-mini-circles">
                       <button
@@ -1307,11 +1745,6 @@ export function CollageStudio({
                         className={`mobile-circle-btn compact ${mobileLayerDial === 'size' ? 'active' : ''}`}
                         onClick={() => setMobileLayerDial('size')}
                       >
-                        <span className="mobile-circle-icon">
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                            <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
-                          </svg>
-                        </span>
                         <span className="mobile-circle-label">大小</span>
                       </button>
                       <button
@@ -1319,13 +1752,6 @@ export function CollageStudio({
                         className={`mobile-circle-btn compact ${mobileLayerDial === 'rotation' ? 'active' : ''}`}
                         onClick={() => setMobileLayerDial('rotation')}
                       >
-                        <span className="mobile-circle-icon">
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                            <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
-                            <path d="M21 3v5h-5" />
-                          </svg>
-                          {activeLayer.rotation !== 0 && <i className="mobile-circle-dot" />}
-                        </span>
                         <span className="mobile-circle-label">傾斜</span>
                       </button>
                     </div>
@@ -1344,8 +1770,8 @@ export function CollageStudio({
                         <CameraDial
                           label="傾斜角度"
                           value={activeLayer.rotation}
-                          min={-25}
-                          max={25}
+                          min={-35}
+                          max={35}
                           defaultValue={0}
                           unit="°"
                           signed
@@ -1355,6 +1781,137 @@ export function CollageStudio({
                     </div>
                   </div>
                 </>
+              ) : overlaySubTab === 'sticker' ? (
+                <>
+                  <MobileHScroll className="mobile-sticker-strip" ariaLabel="裝飾貼紙">
+                    {COLLAGE_STICKERS.map((stk) => (
+                      <button
+                        key={stk.id}
+                        type="button"
+                        className="mobile-sticker-btn"
+                        onClick={() => handleAddStickerOverlay(stk.id)}
+                      >
+                        <StickerThumbCanvas stickerId={stk.id} />
+                        <span>{stk.label}</span>
+                      </button>
+                    ))}
+                  </MobileHScroll>
+                  {selectedOverlay && selectedOverlay.kind === 'sticker' && (
+                    <div className="mobile-collage-dial-row">
+                      <div className="mobile-collage-mini-circles">
+                        <button
+                          type="button"
+                          className={`mobile-circle-btn compact ${mobileLayerDial === 'size' ? 'active' : ''}`}
+                          onClick={() => setMobileLayerDial('size')}
+                        >
+                          <span className="mobile-circle-label">大小</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mobile-circle-btn compact ${mobileLayerDial === 'rotation' ? 'active' : ''}`}
+                          onClick={() => setMobileLayerDial('rotation')}
+                        >
+                          <span className="mobile-circle-label">角度</span>
+                        </button>
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        {mobileLayerDial === 'size' ? (
+                          <CameraDial
+                            label="貼紙大小"
+                            value={Math.round(selectedOverlay.size * 100)}
+                            min={8}
+                            max={48}
+                            defaultValue={22}
+                            unit="%"
+                            onChange={(v) => updateSelectedOverlay({ size: v / 100 })}
+                          />
+                        ) : (
+                          <CameraDial
+                            label="旋轉角度"
+                            value={selectedOverlay.rotation}
+                            min={-35}
+                            max={35}
+                            defaultValue={0}
+                            unit="°"
+                            signed
+                            onChange={(v) => updateSelectedOverlay({ rotation: v })}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : selectedOverlay && selectedOverlay.kind === 'pip' ? (
+                <>
+                  <div className="mobile-subbar">
+                    <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型框形狀">
+                      {COLLAGE_SHAPES.map((sh) => (
+                        <button
+                          key={sh.id}
+                          type="button"
+                          className={`mobile-chip-btn ${selectedOverlay.shape === sh.id ? 'active' : ''}`}
+                          onClick={() => updateSelectedOverlay({ shape: sh.id })}
+                        >
+                          <span>{sh.icon}</span>
+                          <span>{sh.label}</span>
+                        </button>
+                      ))}
+                    </MobileHScroll>
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${selectedOverlay.strokeEnabled ? 'active' : ''}`}
+                      onClick={() => updateSelectedOverlay({ strokeEnabled: !selectedOverlay.strokeEnabled })}
+                    >
+                      {selectedOverlay.strokeEnabled ? '● 白邊' : '○ 白邊'}
+                    </button>
+                  </div>
+                  <div className="mobile-collage-dial-row">
+                    <div className="mobile-collage-mini-circles">
+                      <button
+                        type="button"
+                        className={`mobile-circle-btn compact ${mobileLayerDial === 'size' ? 'active' : ''}`}
+                        onClick={() => setMobileLayerDial('size')}
+                      >
+                        <span className="mobile-circle-label">大小</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`mobile-circle-btn compact ${mobileLayerDial === 'rotation' ? 'active' : ''}`}
+                        onClick={() => setMobileLayerDial('rotation')}
+                      >
+                        <span className="mobile-circle-label">傾斜</span>
+                      </button>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      {mobileLayerDial === 'size' ? (
+                        <CameraDial
+                          label="造型框大小"
+                          value={Math.round(selectedOverlay.size * 100)}
+                          min={14}
+                          max={78}
+                          defaultValue={34}
+                          unit="%"
+                          onChange={(v) => updateSelectedOverlay({ size: v / 100 })}
+                        />
+                      ) : (
+                        <CameraDial
+                          label="傾斜角度"
+                          value={selectedOverlay.rotation}
+                          min={-35}
+                          max={35}
+                          defaultValue={0}
+                          unit="°"
+                          signed
+                          onChange={(v) => updateSelectedOverlay({ rotation: v })}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="mobile-overlay-empty-hint">
+                  點上方「＋ 造型框」或「＋ 選圖」，即可在網格上方疊加圓形、愛心、拍立得等畫中畫相框！
+                </div>
               )}
             </div>
           )}
@@ -1593,4 +2150,22 @@ function CollageThumbCanvas({ canvas }: { canvas: HTMLCanvasElement }) {
     ctx.drawImage(canvas, (el.width - dw) * 0.5, (el.height - dh) * 0.5, dw, dh);
   }, [canvas]);
   return <canvas ref={ref} className="collage-thumb-canvas" />;
+}
+
+function StickerThumbCanvas({ stickerId }: { stickerId: CollageStickerId }) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.width = 64;
+    el.height = 64;
+    const ctx = el.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 64, 64);
+    ctx.save();
+    ctx.translate(32, 32);
+    drawVectorSticker(ctx, stickerId, 24);
+    ctx.restore();
+  }, [stickerId]);
+  return <canvas ref={ref} className="collage-sticker-canvas" />;
 }

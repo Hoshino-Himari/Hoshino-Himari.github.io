@@ -11,15 +11,21 @@ import {
   useRef,
   useState,
 } from 'react';
+import dynamic from 'next/dynamic';
 import {
   DEFAULT_COLLAGE_CONFIG,
   createCollageItemFromCanvas,
   pickDefaultGridLayout,
   type CollageConfig,
   type CollageItem,
+  type CollageOverlay,
 } from './collage-engine';
-import { CollageStudio } from './collage-studio';
 import MobileDialDock, { type MobileTabId } from './MobileDialDock';
+
+const CollageStudio = dynamic(
+  () => import('./collage-studio').then((m) => m.CollageStudio),
+  { ssr: false },
+);
 import {
   ASPECT_PRESETS,
   computeCenteredAspectRect,
@@ -335,6 +341,7 @@ export default function Home() {
   const [studioMode, setStudioMode] = useState<'darkroom' | 'collage'>('darkroom');
   const [collageItems, setCollageItems] = useState<CollageItem[]>([]);
   const [collageConfig, setCollageConfig] = useState<CollageConfig>(DEFAULT_COLLAGE_CONFIG);
+  const [collageOverlays, setCollageOverlays] = useState<CollageOverlay[]>([]);
 
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [activePhotoId, setActivePhotoId] = useState<string>('');
@@ -588,7 +595,7 @@ export default function Home() {
     return promise;
   }, []);
 
-  // Load initial category sample image on startup & preload remaining categories in background
+  // Load ONLY the initial category sample image on startup (other categories load on-demand when switched)
   useEffect(() => {
     let cancelled = false;
     const initialCat = getSampleCategoryForPreset(BUILTIN_PRESETS[0]);
@@ -597,11 +604,6 @@ export default function Home() {
       if (cancelled || !sampleItem) return;
       setPhotos((prev) => (prev.length === 0 || prev.every((p) => p.isSample) ? [sampleItem] : prev));
       setActivePhotoId((prev) => (prev && !prev.startsWith('sample-') ? prev : sampleItem.id));
-
-      const otherCats = (Object.keys(CATEGORY_SAMPLES) as SampleCategory[]).filter((c) => c !== initialCat);
-      for (const cat of otherCats) {
-        void loadSamplePhoto(cat);
-      }
     });
 
     return () => {
@@ -1071,7 +1073,7 @@ export default function Home() {
     return () => window.removeEventListener('paste', onPaste);
   }, []);
 
-  // Lazily fetch the selected preset's real .cube LUT if not yet cached
+  // Lazily fetch the selected preset's real .cube LUT FIRST so main canvas renders immediately
   useEffect(() => {
     if (getCachedPresetLut(selectedPreset) || !selectedPreset.lutUrl) return;
     let cancelled = false;
@@ -1083,18 +1085,60 @@ export default function Home() {
     };
   }, [selectedPreset]);
 
-  // Lazily fetch visible preset LUTs for real-time GPU thumbnail previews
+  // After active LUT is ready, drip-feed remaining visible preset LUTs in batches of 3 via requestIdleCallback
   useEffect(() => {
-    const missing = visiblePresets.filter((p) => !getCachedPresetLut(p) && p.lutUrl);
+    const missing = visiblePresets.filter(
+      (p) => p.id !== selectedPreset.id && !getCachedPresetLut(p) && p.lutUrl,
+    );
     if (missing.length === 0) return;
+
     let cancelled = false;
-    void Promise.all(missing.map((p) => loadPresetLut(p))).then(() => {
-      if (!cancelled) setLutCacheVersion((v) => v + 1);
-    });
+    let idleId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let cursor = 0;
+    const BATCH_SIZE = 3;
+
+    const schedule = (fn: () => void) => {
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        idleId = (window as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number })
+          .requestIdleCallback(fn, { timeout: 600 });
+      } else {
+        timerId = setTimeout(fn, 90);
+      }
+    };
+
+    const runNextBatch = () => {
+      if (cancelled || cursor >= missing.length) return;
+      const batch = missing.slice(cursor, cursor + BATCH_SIZE);
+      cursor += BATCH_SIZE;
+      void Promise.all(batch.map((p) => loadPresetLut(p))).then(() => {
+        if (cancelled) return;
+        setLutCacheVersion((v) => v + 1);
+        if (cursor < missing.length) {
+          schedule(runNextBatch);
+        }
+      });
+    };
+
+    const startAfterPrimary = async () => {
+      if (selectedPreset.lutUrl && !getCachedPresetLut(selectedPreset)) {
+        await loadPresetLut(selectedPreset);
+      }
+      if (!cancelled) {
+        schedule(runNextBatch);
+      }
+    };
+
+    void startAfterPrimary();
+
     return () => {
       cancelled = true;
+      if (idleId !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+        (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) clearTimeout(timerId);
     };
-  }, [visiblePresets]);
+  }, [visiblePresets, selectedPreset]);
 
   // Upgrade ONLY the currently active photo to a high-DPI preview (2880-3200px) on-demand,
   // keeping background batch photos lightweight for memory safety.
@@ -2933,8 +2977,10 @@ export default function Home() {
         <CollageStudio
           items={collageItems}
           config={collageConfig}
+          overlays={collageOverlays}
           onItemsChange={setCollageItems}
           onConfigChange={setCollageConfig}
+          onOverlaysChange={setCollageOverlays}
           onAddFiles={handleAddCollageFiles}
           onSyncFromDarkroom={handleSendToCollage}
           showToast={showToast}
