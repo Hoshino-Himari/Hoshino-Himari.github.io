@@ -33,7 +33,7 @@ import {
 import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
 
 type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
-type MobileStyleDialKey = 'padding' | 'gap' | 'radius' | 'strokeWidth';
+type MobileStyleDialKey = 'padding' | 'gap' | 'radius';
 type OverlaySubTab = 'pip' | 'sticker' | 'shaped-base';
 
 type TransformDragState =
@@ -2086,27 +2086,43 @@ export function CollageStudio({
 
               {/* Row 2 by active sub-tab (Size/Rotation handled directly via On-Canvas Transform Handles!) */}
               {overlaySubTab === 'shaped-base' && config.mode === 'shaped' && activeLayer ? (
-                <div className="mobile-subbar">
-                  <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型遮罩">
-                    {COLLAGE_SHAPES.map((sh) => (
-                      <button
-                        key={sh.id}
-                        type="button"
-                        className={`mobile-chip-btn ${activeLayer.shape === sh.id ? 'active' : ''}`}
-                        onClick={() => updateActiveLayer({ shape: sh.id as CollageShapeId })}
-                      >
-                        <span>{sh.icon}</span>
-                        <span>{sh.label}</span>
-                      </button>
-                    ))}
-                  </MobileHScroll>
-                  <button type="button" className="mobile-chip-btn" onClick={() => moveActiveLayerZ(1)} aria-label="移至上層">
-                    ↑
-                  </button>
-                  <button type="button" className="mobile-chip-btn" onClick={() => moveActiveLayerZ(-1)} aria-label="移至下層">
-                    ↓
-                  </button>
-                </div>
+                <>
+                  <div className="mobile-subbar">
+                    <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型遮罩">
+                      {COLLAGE_SHAPES.map((sh) => (
+                        <button
+                          key={sh.id}
+                          type="button"
+                          className={`mobile-chip-btn ${activeLayer.shape === sh.id ? 'active' : ''}`}
+                          onClick={() => updateActiveLayer({ shape: sh.id as CollageShapeId })}
+                        >
+                          <span>{sh.icon}</span>
+                          <span>{sh.label}</span>
+                        </button>
+                      ))}
+                    </MobileHScroll>
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${config.strokeEnabled ? 'active' : ''}`}
+                      onClick={() => onConfigChange((p) => ({ ...p, strokeEnabled: !p.strokeEnabled }))}
+                    >
+                      {config.strokeEnabled ? '● 白邊' : '○ 白邊'}
+                    </button>
+                    <button type="button" className="mobile-chip-btn" onClick={() => moveActiveLayerZ(1)} aria-label="移至上層">
+                      ↑
+                    </button>
+                  </div>
+                  {config.strokeEnabled && (
+                    <CameraDial
+                      label="白邊粗細"
+                      value={config.strokeWidth}
+                      min={2}
+                      max={24}
+                      defaultValue={9}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, strokeWidth: v }))}
+                    />
+                  )}
+                </>
               ) : overlaySubTab === 'sticker' ? (
                 <MobileHScroll className="mobile-sticker-strip" ariaLabel="裝飾貼紙">
                   {COLLAGE_STICKERS.map((stk) => (
@@ -2122,28 +2138,40 @@ export function CollageStudio({
                   ))}
                 </MobileHScroll>
               ) : selectedOverlay && selectedOverlay.kind === 'pip' ? (
-                <div className="mobile-subbar">
-                  <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型框形狀">
-                    {COLLAGE_SHAPES.map((sh) => (
-                      <button
-                        key={sh.id}
-                        type="button"
-                        className={`mobile-chip-btn ${selectedOverlay.shape === sh.id ? 'active' : ''}`}
-                        onClick={() => updateSelectedOverlay({ shape: sh.id })}
-                      >
-                        <span>{sh.icon}</span>
-                        <span>{sh.label}</span>
-                      </button>
-                    ))}
-                  </MobileHScroll>
-                  <button
-                    type="button"
-                    className={`mobile-chip-btn ${selectedOverlay.strokeEnabled ? 'active' : ''}`}
-                    onClick={() => updateSelectedOverlay({ strokeEnabled: !selectedOverlay.strokeEnabled })}
-                  >
-                    {selectedOverlay.strokeEnabled ? '● 白邊' : '○ 白邊'}
-                  </button>
-                </div>
+                <>
+                  <div className="mobile-subbar">
+                    <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型框形狀">
+                      {COLLAGE_SHAPES.map((sh) => (
+                        <button
+                          key={sh.id}
+                          type="button"
+                          className={`mobile-chip-btn ${selectedOverlay.shape === sh.id ? 'active' : ''}`}
+                          onClick={() => updateSelectedOverlay({ shape: sh.id })}
+                        >
+                          <span>{sh.icon}</span>
+                          <span>{sh.label}</span>
+                        </button>
+                      ))}
+                    </MobileHScroll>
+                    <button
+                      type="button"
+                      className={`mobile-chip-btn ${selectedOverlay.strokeEnabled ? 'active' : ''}`}
+                      onClick={() => updateSelectedOverlay({ strokeEnabled: !selectedOverlay.strokeEnabled })}
+                    >
+                      {selectedOverlay.strokeEnabled ? '● 白邊' : '○ 白邊'}
+                    </button>
+                  </div>
+                  {selectedOverlay.strokeEnabled && (
+                    <CameraDial
+                      label="白邊粗細"
+                      value={selectedOverlay.strokeWidth}
+                      min={2}
+                      max={24}
+                      defaultValue={9}
+                      onChange={(v) => updateSelectedOverlay({ strokeWidth: v })}
+                    />
+                  )}
+                </>
               ) : (
                 <div className="mobile-overlay-empty-hint">
                   點上方「＋ 造型框」或「＋ 選圖」加入後，可直接在畫布拖曳右上角 ⤢ 縮放旋轉、左上角 × 刪除
@@ -2154,7 +2182,7 @@ export function CollageStudio({
 
           {mobileTab === 'style' && (
             <div className="mobile-collage-panel">
-              {/* Row 1: Background Swatches + optional White Border toggle */}
+              {/* Row 1: Background Swatches */}
               <div className="mobile-subbar">
                 <MobileHScroll wrapClassName="flex-1" className="mobile-collage-swatch-strip" ariaLabel="背景色盤">
                   {COLLAGE_BG_SWATCHES.map((sw) => (
@@ -2169,18 +2197,9 @@ export function CollageStudio({
                     />
                   ))}
                 </MobileHScroll>
-                {mobileStyleDial === 'strokeWidth' && (
-                  <button
-                    type="button"
-                    className={`mobile-chip-btn ${config.strokeEnabled ? 'active' : ''}`}
-                    onClick={() => onConfigChange((p) => ({ ...p, strokeEnabled: !p.strokeEnabled }))}
-                  >
-                    {config.strokeEnabled ? '● 白邊開' : '○ 白邊關'}
-                  </button>
-                )}
               </div>
 
-              {/* Row 2: Circular Param Switcher + CameraDial */}
+              {/* Row 2: 3-Circle Param Switcher (Padding / Gap / Radius) + Wider CameraDial */}
               <div className="mobile-collage-dial-row">
                 <div className="mobile-collage-mini-circles">
                   {(
@@ -2188,7 +2207,6 @@ export function CollageStudio({
                       { id: 'padding', label: '外邊距', modified: config.padding !== 28 },
                       { id: 'gap', label: '格間距', modified: config.gap !== 18 },
                       { id: 'radius', label: '圓角', modified: config.radius !== 10 },
-                      { id: 'strokeWidth', label: '白邊', modified: config.strokeEnabled && config.strokeWidth !== 8 },
                     ] as const
                   ).map((p) => (
                     <button
@@ -2213,11 +2231,6 @@ export function CollageStudio({
                         {p.id === 'radius' && (
                           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
                             <path d="M5 19V11a6 6 0 0 1 6-6h8" />
-                          </svg>
-                        )}
-                        {p.id === 'strokeWidth' && (
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
-                            <circle cx="12" cy="12" r="7.5" />
                           </svg>
                         )}
                         {p.modified && <i className="mobile-circle-dot" />}
@@ -2255,17 +2268,6 @@ export function CollageStudio({
                       max={60}
                       defaultValue={10}
                       onChange={(v) => onConfigChange((p) => ({ ...p, radius: v }))}
-                    />
-                  )}
-                  {mobileStyleDial === 'strokeWidth' && (
-                    <CameraDial
-                      label="白邊粗細"
-                      value={config.strokeWidth}
-                      min={2}
-                      max={24}
-                      defaultValue={8}
-                      disabled={!config.strokeEnabled}
-                      onChange={(v) => onConfigChange((p) => ({ ...p, strokeWidth: v }))}
                     />
                   )}
                 </div>
