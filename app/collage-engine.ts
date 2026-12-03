@@ -122,12 +122,92 @@ export const COLLAGE_SHAPES: { id: CollageShapeId; label: string; icon: string }
 
 export type GridCellSpec = { x: number; y: number; w: number; h: number };
 
+export type GridLayoutCategoryId = '1' | '2' | '3' | '4' | '5-6' | '7+';
+
+export const GRID_LAYOUT_CATEGORIES: { id: GridLayoutCategoryId; label: string; shortLabel: string }[] = [
+  { id: '1', label: '1 張', shortLabel: '1張' },
+  { id: '2', label: '2 張', shortLabel: '2張' },
+  { id: '3', label: '3 張', shortLabel: '3張' },
+  { id: '4', label: '4 張', shortLabel: '4張' },
+  { id: '5-6', label: '5–6 張', shortLabel: '5-6張' },
+  { id: '7+', label: '7+ / 自動', shortLabel: '7+自動' },
+];
+
+export function getGridCategoryForCount(count: number): GridLayoutCategoryId {
+  if (count <= 1) return '1';
+  if (count === 2) return '2';
+  if (count === 3) return '3';
+  if (count === 4) return '4';
+  if (count <= 6) return '5-6';
+  return '7+';
+}
+
 export type GridLayoutSpec = {
   id: string;
   label: string;
   slotCount: number;
+  category: GridLayoutCategoryId;
   cells: GridCellSpec[];
 };
+
+export type CollageStickerId =
+  | 'sparkle'
+  | 'rainbow'
+  | 'tulip'
+  | 'daisy'
+  | 'heart-gloss'
+  | 'ribbon'
+  | 'washi-tape'
+  | 'postmark'
+  | 'film-35mm'
+  | 'rec-badge'
+  | 'date-stamp'
+  | 'star-doodle'
+  | 'cloud-cute'
+  | 'cherry';
+
+export const COLLAGE_STICKERS: { id: CollageStickerId; label: string }[] = [
+  { id: 'sparkle', label: '閃光星' },
+  { id: 'rainbow', label: '彩虹' },
+  { id: 'tulip', label: '鬱金香' },
+  { id: 'daisy', label: '小雛菊' },
+  { id: 'heart-gloss', label: '立體愛心' },
+  { id: 'ribbon', label: '蝴蝶結' },
+  { id: 'washi-tape', label: '紙膠帶' },
+  { id: 'postmark', label: '復古郵戳' },
+  { id: 'film-35mm', label: '35MM' },
+  { id: 'rec-badge', label: 'REC' },
+  { id: 'date-stamp', label: '底片日期' },
+  { id: 'star-doodle', label: '手繪星芒' },
+  { id: 'cloud-cute', label: '軟萌雲' },
+  { id: 'cherry', label: '櫻桃' },
+];
+
+export type CollagePipOverlay = {
+  id: string;
+  kind: 'pip';
+  sourceItemId?: string;
+  customCanvas?: HTMLCanvasElement;
+  shape: CollageShapeId;
+  x: number;
+  y: number;
+  size: number; // 0.14..0.78
+  rotation: number; // -35..+35
+  strokeEnabled: boolean;
+  strokeWidth: number; // 2..24
+};
+
+export type CollageStickerOverlay = {
+  id: string;
+  kind: 'sticker';
+  stickerId: CollageStickerId;
+  x: number;
+  y: number;
+  size: number; // 0.08..0.48
+  rotation: number; // -35..+35
+};
+
+export type CollageOverlay = CollagePipOverlay | CollageStickerOverlay;
 
 export function buildAutoGridCells(count: number, isLandscape = false): GridCellSpec[] {
   const n = Math.max(1, Math.floor(count));
@@ -138,7 +218,6 @@ export function buildAutoGridCells(count: number, isLandscape = false): GridCell
   const extra = n % rows;
 
   const rowCounts: number[] = Array.from({ length: rows }, () => basePerRow);
-  // Distribute remainder rows starting from the middle for a balanced look
   const mid = Math.floor(rows / 2);
   for (let i = 0; i < extra; i++) {
     const offset = i % 2 === 0 ? Math.floor(i / 2) : -Math.ceil(i / 2);
@@ -170,17 +249,41 @@ function makeUniformGrid(cols: number, rows: number): GridCellSpec[] {
 }
 
 export const GRID_LAYOUTS: GridLayoutSpec[] = [
+  // 1 張
   {
-    id: 'auto-grid',
-    label: '自動依張數',
-    slotCount: 0,
-    cells: makeUniformGrid(3, 3),
+    id: 'single-full',
+    label: '滿版單圖',
+    slotCount: 1,
+    category: '1',
+    cells: [{ x: 0, y: 0, w: 1, h: 1 }],
+  },
+  {
+    id: 'single-gallery',
+    label: '藝廊留白',
+    slotCount: 1,
+    category: '1',
+    cells: [{ x: 0.09, y: 0.09, w: 0.82, h: 0.82 }],
+  },
+  {
+    id: 'single-polaroid',
+    label: '拍立得留白',
+    slotCount: 1,
+    category: '1',
+    cells: [{ x: 0.08, y: 0.06, w: 0.84, h: 0.72 }],
+  },
+  {
+    id: 'single-cinema',
+    label: '電影寬幅',
+    slotCount: 1,
+    category: '1',
+    cells: [{ x: 0, y: 0.16, w: 1, h: 0.68 }],
   },
   // 2 張
   {
     id: 'split-h',
     label: '左右雙格',
     slotCount: 2,
+    category: '2',
     cells: [
       { x: 0, y: 0, w: 0.5, h: 1 },
       { x: 0.5, y: 0, w: 0.5, h: 1 },
@@ -190,6 +293,7 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
     id: 'cinema-v',
     label: '上下電影雙格',
     slotCount: 2,
+    category: '2',
     cells: [
       { x: 0, y: 0, w: 1, h: 0.5 },
       { x: 0, y: 0.5, w: 1, h: 0.5 },
@@ -197,37 +301,44 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
   },
   {
     id: 'asym-2-h',
-    label: '左大右小',
+    label: '左大右小 (2:1)',
     slotCount: 2,
+    category: '2',
     cells: [
-      { x: 0, y: 0, w: 0.65, h: 1 },
-      { x: 0.65, y: 0, w: 0.35, h: 1 },
+      { x: 0, y: 0, w: 2 / 3, h: 1 },
+      { x: 2 / 3, y: 0, w: 1 / 3, h: 1 },
     ],
   },
   {
     id: 'asym-2-v',
-    label: '上大下小',
+    label: '上大下小 (2:1)',
     slotCount: 2,
+    category: '2',
     cells: [
-      { x: 0, y: 0, w: 1, h: 0.65 },
-      { x: 0, y: 0.65, w: 1, h: 0.35 },
+      { x: 0, y: 0, w: 1, h: 2 / 3 },
+      { x: 0, y: 2 / 3, w: 1, h: 1 / 3 },
     ],
   },
   // 3 張
   {
-    id: 'hero-2',
-    label: '上大下二',
+    id: 'filmstrip-3',
+    label: '三格橫條',
     slotCount: 3,
-    cells: [
-      { x: 0, y: 0, w: 1, h: 0.58 },
-      { x: 0, y: 0.58, w: 0.5, h: 0.42 },
-      { x: 0.5, y: 0.58, w: 0.5, h: 0.42 },
-    ],
+    category: '3',
+    cells: makeUniformGrid(1, 3),
+  },
+  {
+    id: 'cols-3',
+    label: '三格直欄',
+    slotCount: 3,
+    category: '3',
+    cells: makeUniformGrid(3, 1),
   },
   {
     id: 'left-hero-2',
-    label: '左大右二',
+    label: '左一大右二小',
     slotCount: 3,
+    category: '3',
     cells: [
       { x: 0, y: 0, w: 0.58, h: 1 },
       { x: 0.58, y: 0, w: 0.42, h: 0.5 },
@@ -235,39 +346,40 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
     ],
   },
   {
-    id: 'cols-3',
-    label: '三欄並列',
+    id: 'hero-2',
+    label: '上大下二小',
     slotCount: 3,
-    cells: makeUniformGrid(3, 1),
+    category: '3',
+    cells: [
+      { x: 0, y: 0, w: 1, h: 0.58 },
+      { x: 0, y: 0.58, w: 0.5, h: 0.42 },
+      { x: 0.5, y: 0.58, w: 0.5, h: 0.42 },
+    ],
   },
   {
-    id: 'filmstrip-3',
-    label: '三格長條',
+    id: 'right-hero-2',
+    label: '左二小右一大',
     slotCount: 3,
-    cells: makeUniformGrid(1, 3),
+    category: '3',
+    cells: [
+      { x: 0, y: 0, w: 0.42, h: 0.5 },
+      { x: 0, y: 0.5, w: 0.42, h: 0.5 },
+      { x: 0.42, y: 0, w: 0.58, h: 1 },
+    ],
   },
   // 4 張
   {
     id: 'grid-2x2',
     label: '2×2 四格',
     slotCount: 4,
+    category: '4',
     cells: makeUniformGrid(2, 2),
   },
   {
-    id: 'hero-3',
-    label: '上大下三',
-    slotCount: 4,
-    cells: [
-      { x: 0, y: 0, w: 1, h: 0.62 },
-      { x: 0, y: 0.62, w: 1 / 3, h: 0.38 },
-      { x: 1 / 3, y: 0.62, w: 1 / 3, h: 0.38 },
-      { x: 2 / 3, y: 0.62, w: 1 / 3, h: 0.38 },
-    ],
-  },
-  {
     id: 'left-hero-3',
-    label: '左大右三',
+    label: '左一大右三小',
     slotCount: 4,
+    category: '4',
     cells: [
       { x: 0, y: 0, w: 0.62, h: 1 },
       { x: 0.62, y: 0, w: 0.38, h: 1 / 3 },
@@ -276,9 +388,29 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
     ],
   },
   {
+    id: 'hero-3',
+    label: '上大下三小',
+    slotCount: 4,
+    category: '4',
+    cells: [
+      { x: 0, y: 0, w: 1, h: 0.62 },
+      { x: 0, y: 0.62, w: 1 / 3, h: 0.38 },
+      { x: 1 / 3, y: 0.62, w: 1 / 3, h: 0.38 },
+      { x: 2 / 3, y: 0.62, w: 1 / 3, h: 0.38 },
+    ],
+  },
+  {
+    id: 'strip-4-v',
+    label: '四格電影長條',
+    slotCount: 4,
+    category: '4',
+    cells: makeUniformGrid(1, 4),
+  },
+  {
     id: 'mosaic-4',
     label: '雜誌錯落四格',
     slotCount: 4,
+    category: '4',
     cells: [
       { x: 0, y: 0, w: 0.62, h: 0.5 },
       { x: 0.62, y: 0, w: 0.38, h: 0.5 },
@@ -286,17 +418,26 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
       { x: 0.38, y: 0.5, w: 0.62, h: 0.5 },
     ],
   },
+  // 5–6 張
   {
-    id: 'strip-4-v',
-    label: '四格長條',
-    slotCount: 4,
-    cells: makeUniformGrid(1, 4),
+    id: 'contact-2x3',
+    label: '2×3 六格',
+    slotCount: 6,
+    category: '5-6',
+    cells: makeUniformGrid(2, 3),
   },
-  // 5 張
+  {
+    id: 'contact-3x2',
+    label: '3×2 六格',
+    slotCount: 6,
+    category: '5-6',
+    cells: makeUniformGrid(3, 2),
+  },
   {
     id: 'editorial-5',
-    label: '上二下三',
+    label: '上二下三 (5張)',
     slotCount: 5,
+    category: '5-6',
     cells: [
       { x: 0, y: 0, w: 0.5, h: 0.54 },
       { x: 0.5, y: 0, w: 0.5, h: 0.54 },
@@ -306,21 +447,10 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
     ],
   },
   {
-    id: 'hero-5-top',
-    label: '一大四小',
-    slotCount: 5,
-    cells: [
-      { x: 0, y: 0, w: 1, h: 0.52 },
-      { x: 0, y: 0.52, w: 0.5, h: 0.24 },
-      { x: 0.5, y: 0.52, w: 0.5, h: 0.24 },
-      { x: 0, y: 0.76, w: 0.5, h: 0.24 },
-      { x: 0.5, y: 0.76, w: 0.5, h: 0.24 },
-    ],
-  },
-  {
     id: 'left-hero-4',
-    label: '左大右四',
+    label: '左一大右四小 (5張)',
     slotCount: 5,
+    category: '5-6',
     cells: [
       { x: 0, y: 0, w: 0.52, h: 1 },
       { x: 0.52, y: 0, w: 0.24, h: 0.5 },
@@ -329,23 +459,11 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
       { x: 0.76, y: 0.5, w: 0.24, h: 0.5 },
     ],
   },
-  // 6 張
-  {
-    id: 'contact-2x3',
-    label: '2×3 六格',
-    slotCount: 6,
-    cells: makeUniformGrid(2, 3),
-  },
-  {
-    id: 'contact-3x2',
-    label: '3×2 橫向六格',
-    slotCount: 6,
-    cells: makeUniformGrid(3, 2),
-  },
   {
     id: 'editorial-6',
     label: '雜誌主圖六格',
     slotCount: 6,
+    category: '5-6',
     cells: [
       { x: 0, y: 0, w: 2 / 3, h: 2 / 3 },
       { x: 2 / 3, y: 0, w: 1 / 3, h: 1 / 3 },
@@ -355,11 +473,19 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
       { x: 2 / 3, y: 2 / 3, w: 1 / 3, h: 1 / 3 },
     ],
   },
-  // 7 張
+  // 7+ / 自動
+  {
+    id: 'auto-grid',
+    label: '自動依張數',
+    slotCount: 0,
+    category: '7+',
+    cells: makeUniformGrid(3, 3),
+  },
   {
     id: 'grid-7',
     label: '2-3-2 七格',
     slotCount: 7,
+    category: '7+',
     cells: [
       { x: 0, y: 0, w: 0.5, h: 1 / 3 },
       { x: 0.5, y: 0, w: 0.5, h: 1 / 3 },
@@ -370,30 +496,32 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
       { x: 0.5, y: 2 / 3, w: 0.5, h: 1 / 3 },
     ],
   },
-  // 8 張
   {
     id: 'grid-2x4',
     label: '2×4 八格',
     slotCount: 8,
+    category: '7+',
     cells: makeUniformGrid(2, 4),
   },
   {
     id: 'grid-4x2',
     label: '4×2 橫向八格',
     slotCount: 8,
+    category: '7+',
     cells: makeUniformGrid(4, 2),
   },
-  // 9 張
   {
     id: 'grid-3x3',
     label: '3×3 九宮格',
     slotCount: 9,
+    category: '7+',
     cells: makeUniformGrid(3, 3),
   },
   {
     id: 'hero-9',
     label: '一大八小九格',
     slotCount: 9,
+    category: '7+',
     cells: [
       { x: 0, y: 0, w: 1, h: 0.46 },
       { x: 0, y: 0.46, w: 0.25, h: 0.27 },
@@ -406,23 +534,25 @@ export const GRID_LAYOUTS: GridLayoutSpec[] = [
       { x: 0.75, y: 0.73, w: 0.25, h: 0.27 },
     ],
   },
-  // 12 張
   {
     id: 'grid-3x4',
     label: '3×4 十二格',
     slotCount: 12,
+    category: '7+',
     cells: makeUniformGrid(3, 4),
   },
   {
     id: 'grid-4x3',
     label: '4×3 橫向十二格',
     slotCount: 12,
+    category: '7+',
     cells: makeUniformGrid(4, 3),
   },
 ];
 
 export function pickDefaultGridLayout(count: number): string {
-  if (count <= 2) return 'split-h';
+  if (count <= 1) return 'single-full';
+  if (count === 2) return 'split-h';
   if (count === 3) return 'hero-2';
   if (count === 4) return 'grid-2x2';
   if (count === 5) return 'editorial-5';
@@ -656,13 +786,527 @@ export function computeGridCellRects(
 }
 
 // ---------------------------------------------------------------------------
+// Pure Canvas 2D High-Resolution Vector Stickers (centered at 0,0, half-size r)
+// ---------------------------------------------------------------------------
+
+export function drawVectorSticker(
+  ctx: CanvasRenderingContext2D,
+  stickerId: CollageStickerId,
+  r: number,
+) {
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.24)';
+  ctx.shadowBlur = r * 0.16;
+  ctx.shadowOffsetY = r * 0.06;
+
+  switch (stickerId) {
+    case 'sparkle': {
+      // Cluster of 3 warm-gold 4-point sparkles
+      const drawStar4 = (sx: number, sy: number, sr: number, fill: string) => {
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.beginPath();
+        for (let i = 0; i < 4; i++) {
+          const a = (i * Math.PI) / 2;
+          const na = a + Math.PI / 4;
+          const px = Math.cos(a) * sr;
+          const py = Math.sin(a) * sr;
+          const cx = Math.cos(na) * sr * 0.22;
+          const cy = Math.sin(na) * sr * 0.22;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+          ctx.quadraticCurveTo(cx, cy, Math.cos(a + Math.PI / 2) * sr, Math.sin(a + Math.PI / 2) * sr);
+        }
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.restore();
+      };
+      drawStar4(-r * 0.12, -r * 0.06, r * 0.68, '#ffe28a');
+      drawStar4(r * 0.48, -r * 0.44, r * 0.32, '#fff5cc');
+      drawStar4(r * 0.44, r * 0.42, r * 0.24, '#ffd166');
+      break;
+    }
+
+    case 'rainbow': {
+      const bands = ['#ff8fa3', '#ffd166', '#95d5b2', '#8ecae6'];
+      const bw = r * 0.16;
+      ctx.lineCap = 'round';
+      bands.forEach((color, idx) => {
+        const rad = r * 0.78 - idx * bw;
+        ctx.beginPath();
+        ctx.arc(0, r * 0.28, rad, Math.PI, 0, false);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = bw * 0.92;
+        ctx.stroke();
+      });
+      // Cute fluffy end clouds
+      const drawMiniCloud = (cx: number, cy: number) => {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(cx - r * 0.14, cy, r * 0.16, 0, Math.PI * 2);
+        ctx.arc(cx + r * 0.14, cy, r * 0.16, 0, Math.PI * 2);
+        ctx.arc(cx, cy - r * 0.08, r * 0.2, 0, Math.PI * 2);
+        ctx.fill();
+      };
+      drawMiniCloud(-r * 0.6, r * 0.34);
+      drawMiniCloud(r * 0.6, r * 0.34);
+      break;
+    }
+
+    case 'tulip': {
+      // Stem & leaves
+      ctx.strokeStyle = '#52b788';
+      ctx.lineWidth = r * 0.1;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, r * 0.06);
+      ctx.lineTo(0, r * 0.82);
+      ctx.stroke();
+      ctx.fillStyle = '#52b788';
+      ctx.beginPath();
+      ctx.ellipse(-r * 0.24, r * 0.56, r * 0.24, r * 0.1, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(r * 0.24, r * 0.5, r * 0.22, r * 0.09, 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      // Tulip petals
+      ctx.fillStyle = '#ff758f';
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.42, -r * 0.14);
+      ctx.quadraticCurveTo(-r * 0.46, r * 0.24, 0, r * 0.24);
+      ctx.quadraticCurveTo(r * 0.46, r * 0.24, r * 0.42, -r * 0.14);
+      ctx.lineTo(r * 0.24, -r * 0.58);
+      ctx.lineTo(r * 0.08, -r * 0.36);
+      ctx.lineTo(0, -r * 0.66);
+      ctx.lineTo(-r * 0.08, -r * 0.36);
+      ctx.lineTo(-r * 0.24, -r * 0.58);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+
+    case 'daisy': {
+      const petals = 8;
+      ctx.fillStyle = '#fffdf7';
+      for (let i = 0; i < petals; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI * 2) / petals);
+        ctx.beginPath();
+        ctx.ellipse(0, -r * 0.46, r * 0.2, r * 0.36, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.28, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffca3a';
+      ctx.fill();
+      break;
+    }
+
+    case 'heart-gloss': {
+      traceVectorShapePath(ctx, 'heart', r * 0.88);
+      const grad = ctx.createLinearGradient(-r * 0.5, -r * 0.6, r * 0.5, r * 0.7);
+      grad.addColorStop(0, '#ff8fab');
+      grad.addColorStop(1, '#fb6f92');
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = r * 0.08;
+      ctx.stroke();
+      // Gloss highlight
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
+      ctx.beginPath();
+      ctx.ellipse(-r * 0.3, -r * 0.24, r * 0.13, r * 0.07, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'ribbon': {
+      ctx.fillStyle = '#f4a2b8';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = r * 0.06;
+      // Left & right loops
+      ctx.beginPath();
+      ctx.ellipse(-r * 0.42, -r * 0.1, r * 0.42, r * 0.28, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(r * 0.42, -r * 0.1, r * 0.42, r * 0.28, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Tails
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.1, r * 0.06);
+      ctx.lineTo(-r * 0.44, r * 0.72);
+      ctx.lineTo(-r * 0.16, r * 0.62);
+      ctx.lineTo(0, r * 0.14);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(r * 0.1, r * 0.06);
+      ctx.lineTo(r * 0.44, r * 0.72);
+      ctx.lineTo(r * 0.16, r * 0.62);
+      ctx.lineTo(0, r * 0.14);
+      ctx.closePath();
+      ctx.fill();
+      // Center knot
+      ctx.beginPath();
+      ctx.arc(0, -r * 0.04, r * 0.18, 0, Math.PI * 2);
+      ctx.fillStyle = '#ec8ca6';
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+
+    case 'washi-tape': {
+      // Translucent vintage striped masking tape with torn zig-zag ends
+      const hw = r * 1.15;
+      const hh = r * 0.34;
+      ctx.fillStyle = 'rgba(245, 232, 200, 0.88)';
+      ctx.beginPath();
+      ctx.moveTo(-hw, -hh);
+      ctx.lineTo(hw, -hh);
+      // Right jagged edge
+      for (let i = 0; i < 6; i++) {
+        const yy = -hh + ((i + 0.5) * (hh * 2)) / 6;
+        ctx.lineTo(hw - (i % 2 === 0 ? r * 0.09 : 0), yy);
+      }
+      ctx.lineTo(hw, hh);
+      ctx.lineTo(-hw, hh);
+      // Left jagged edge
+      for (let i = 5; i >= 0; i--) {
+        const yy = -hh + ((i + 0.5) * (hh * 2)) / 6;
+        ctx.lineTo(-hw + (i % 2 === 0 ? r * 0.09 : 0), yy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      // Diagonal pastel stripes
+      ctx.save();
+      ctx.clip();
+      ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = 'rgba(218, 165, 110, 0.38)';
+      ctx.lineWidth = r * 0.09;
+      for (let x = -hw * 1.6; x < hw * 1.6; x += r * 0.28) {
+        ctx.beginPath();
+        ctx.moveTo(x, -hh * 1.5);
+        ctx.lineTo(x + hh * 2, hh * 1.5);
+        ctx.stroke();
+      }
+      ctx.restore();
+      break;
+    }
+
+    case 'postmark': {
+      // Vintage circular film airmail stamp
+      ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = 'rgba(220, 175, 108, 0.92)';
+      ctx.fillStyle = 'rgba(220, 175, 108, 0.92)';
+      ctx.lineWidth = r * 0.07;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.84, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.lineWidth = r * 0.035;
+      ctx.setLineDash([r * 0.1, r * 0.08]);
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.66, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = `700 ${Math.round(r * 0.24)}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('AIR MAIL', 0, -r * 0.22);
+      ctx.font = `700 ${Math.round(r * 0.26)}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText('35MM', 0, r * 0.14);
+      ctx.lineWidth = r * 0.035;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.52, -r * 0.02);
+      ctx.lineTo(r * 0.52, -r * 0.02);
+      ctx.stroke();
+      break;
+    }
+
+    case 'film-35mm': {
+      const hw = r * 0.98;
+      const hh = r * 0.44;
+      traceRoundedRect(ctx, -hw, -hh, hw * 2, hh * 2, r * 0.14);
+      ctx.fillStyle = '#14161a';
+      ctx.fill();
+      ctx.strokeStyle = '#f5a524';
+      ctx.lineWidth = r * 0.07;
+      ctx.stroke();
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = '#f5a524';
+      ctx.font = `800 ${Math.round(r * 0.46)}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('35MM', 0, r * 0.03);
+      break;
+    }
+
+    case 'rec-badge': {
+      const hw = r * 0.96;
+      const hh = r * 0.42;
+      traceRoundedRect(ctx, -hw, -hh, hw * 2, hh * 2, r * 0.16);
+      ctx.fillStyle = 'rgba(15, 17, 22, 0.86)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+      ctx.lineWidth = r * 0.05;
+      ctx.stroke();
+      ctx.shadowColor = 'transparent';
+      ctx.beginPath();
+      ctx.arc(-r * 0.48, 0, r * 0.16, 0, Math.PI * 2);
+      ctx.fillStyle = '#ff4d4f';
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 ${Math.round(r * 0.42)}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('REC', -r * 0.2, r * 0.03);
+      break;
+    }
+
+    case 'date-stamp': {
+      const now = new Date();
+      const yy = String(now.getFullYear()).slice(-2);
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
+      const dd = String(now.getDate()).padStart(2, '0');
+      const label = `'${yy} ${mm} ${dd}`;
+      ctx.shadowColor = 'rgba(255, 108, 28, 0.72)';
+      ctx.shadowBlur = r * 0.24;
+      ctx.shadowOffsetY = 0;
+      ctx.fillStyle = '#ff7b29';
+      ctx.font = `800 ${Math.round(r * 0.44)}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, 0);
+      break;
+    }
+
+    case 'star-doodle': {
+      ctx.strokeStyle = '#fff5d6';
+      ctx.fillStyle = '#ffe082';
+      ctx.lineWidth = r * 0.08;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      const spikes = 5;
+      for (let i = 0; i < spikes * 2; i++) {
+        const rad = i % 2 === 0 ? r * 0.82 : r * 0.36;
+        const a = (i * Math.PI) / spikes - Math.PI / 2;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+
+    case 'cloud-cute': {
+      traceVectorShapePath(ctx, 'cloud', r * 0.86);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      // Tiny kawaii eyes & rosy cheeks
+      ctx.fillStyle = '#3c4048';
+      ctx.beginPath();
+      ctx.arc(-r * 0.2, r * 0.02, r * 0.055, 0, Math.PI * 2);
+      ctx.arc(r * 0.2, r * 0.02, r * 0.055, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 140, 168, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(-r * 0.34, r * 0.12, r * 0.09, r * 0.055, 0, 0, Math.PI * 2);
+      ctx.ellipse(r * 0.34, r * 0.12, r * 0.09, r * 0.055, 0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'cherry': {
+      // Stems
+      ctx.strokeStyle = '#52b788';
+      ctx.lineWidth = r * 0.08;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.34, r * 0.26);
+      ctx.quadraticCurveTo(-r * 0.18, -r * 0.36, r * 0.06, -r * 0.66);
+      ctx.quadraticCurveTo(r * 0.28, -r * 0.3, r * 0.34, r * 0.26);
+      ctx.stroke();
+      // Leaf
+      ctx.fillStyle = '#52b788';
+      ctx.beginPath();
+      ctx.ellipse(r * 0.28, -r * 0.56, r * 0.24, r * 0.11, -0.35, 0, Math.PI * 2);
+      ctx.fill();
+      // Two cherries
+      const drawBerry = (bx: number, by: number) => {
+        ctx.beginPath();
+        ctx.arc(bx, by, r * 0.3, 0, Math.PI * 2);
+        ctx.fillStyle = '#e63946';
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.beginPath();
+        ctx.arc(bx - r * 0.1, by - r * 0.1, r * 0.075, 0, Math.PI * 2);
+        ctx.fill();
+      };
+      drawBerry(-r * 0.34, r * 0.36);
+      drawBerry(r * 0.32, r * 0.42);
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Top-Level Overlay Renderer (PiP Shaped Photo Frames + Vector Stickers)
+// ---------------------------------------------------------------------------
+
+function renderOverlaysOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  items: CollageItem[],
+  overlays: CollageOverlay[],
+  opts: RenderCollageOptions,
+) {
+  if (!overlays || overlays.length === 0) return;
+  const shortEdge = Math.min(width, height);
+  const scale = shortEdge / 1000;
+
+  for (const ov of overlays) {
+    const cx = ov.x * width;
+    const cy = ov.y * height;
+    const r = ov.size * shortEdge * 0.5;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate((ov.rotation * Math.PI) / 180);
+
+    if (ov.kind === 'sticker') {
+      drawVectorSticker(ctx, ov.stickerId, r);
+      if (opts.showGuides && opts.selectedOverlayId === ov.id) {
+        ctx.save();
+        ctx.strokeStyle = '#f5a524';
+        ctx.lineWidth = Math.max(2, 3 * scale);
+        ctx.setLineDash([9 * scale, 6 * scale]);
+        traceRoundedRect(ctx, -r * 1.15, -r * 1.05, r * 2.3, r * 2.1, r * 0.18);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    // PiP Shaped Photo Frame Overlay
+    const sourceItem = ov.sourceItemId
+      ? items.find((it) => it.id === ov.sourceItemId) ?? items[0]
+      : items[0];
+    const srcCanvas = ov.customCanvas ?? sourceItem?.canvas;
+    if (!srcCanvas) {
+      ctx.restore();
+      continue;
+    }
+    const itemAspect = srcCanvas.width / Math.max(1, srcCanvas.height);
+    const strokePx = ov.strokeEnabled ? Math.max(2, ov.strokeWidth * scale) : 0;
+
+    // Elevation shadow
+    ctx.save();
+    traceVectorShapePath(ctx, ov.shape, r, itemAspect);
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.36)';
+    ctx.shadowBlur = 28 * scale;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 12 * scale;
+    ctx.fillStyle = ov.shape === 'polaroid' ? '#ffffff' : 'rgba(255,255,255,0.01)';
+    ctx.fill();
+    ctx.restore();
+
+    if (ov.shape === 'polaroid') {
+      const hw = r * 0.88;
+      const hh = r * 1.06;
+      const borderSide = r * 0.1;
+      const borderTop = r * 0.11;
+      const borderBottom = r * 0.32;
+      traceRoundedRect(ctx, -hw, -hh, hw * 2, hh * 2, r * 0.045);
+      ctx.fillStyle = '#fcfbf8';
+      ctx.fill();
+      if (strokePx > 0) {
+        ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+        ctx.lineWidth = Math.max(1, scale * 1.5);
+        ctx.stroke();
+      }
+      const px = -hw + borderSide;
+      const py = -hh + borderTop;
+      const pw = hw * 2 - borderSide * 2;
+      const ph = hh * 2 - borderTop - borderBottom;
+      ctx.save();
+      traceRoundedRect(ctx, px, py, pw, ph, r * 0.015);
+      ctx.clip();
+      drawCoverImage(ctx, srcCanvas, px, py, pw, ph, 0, 0);
+      ctx.restore();
+    } else if (ov.shape === 'original') {
+      const a = Math.max(0.45, Math.min(2.2, itemAspect || 1));
+      const hw = a >= 1 ? r : r * a;
+      const hh = a >= 1 ? r / a : r;
+      ctx.save();
+      traceVectorShapePath(ctx, 'original', r, itemAspect);
+      ctx.clip();
+      drawCoverImage(ctx, srcCanvas, -hw, -hh, hw * 2, hh * 2, 0, 0);
+      ctx.restore();
+      if (strokePx > 0) {
+        ctx.save();
+        traceVectorShapePath(ctx, 'original', r, itemAspect);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = strokePx;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else {
+      ctx.save();
+      traceVectorShapePath(ctx, ov.shape, r, itemAspect);
+      ctx.clip();
+      drawCoverImage(ctx, srcCanvas, -r * 1.06, -r * 1.06, r * 2.12, r * 2.12, 0, 0);
+      ctx.restore();
+      if (strokePx > 0) {
+        ctx.save();
+        traceVectorShapePath(ctx, ov.shape, r, itemAspect);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = strokePx;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (opts.showGuides && opts.selectedOverlayId === ov.id) {
+      ctx.save();
+      traceVectorShapePath(ctx, ov.shape, r + strokePx * 0.5 + 4 * scale, itemAspect);
+      ctx.strokeStyle = '#f5a524';
+      ctx.lineWidth = Math.max(2, 3.2 * scale);
+      ctx.setLineDash([10 * scale, 7 * scale]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Main Collage Renderer (used for BOTH live preview & 2400px+ high-res export)
 // ---------------------------------------------------------------------------
 
 export type RenderCollageOptions = {
   selectedId?: string | null;
+  selectedOverlayId?: string | null;
   swapSourceIndex?: number | null;
   showGuides?: boolean;
+  overlays?: CollageOverlay[];
 };
 
 export function renderCollageCanvas(
@@ -688,6 +1332,9 @@ export function renderCollageCanvas(
   ctx.fillRect(0, 0, width, height);
 
   if (items.length === 0) {
+    if (opts.overlays && opts.overlays.length > 0) {
+      renderOverlaysOnCanvas(ctx, width, height, items, opts.overlays, opts);
+    }
     return;
   }
 
@@ -716,6 +1363,10 @@ export function renderCollageCanvas(
         ctx.restore();
       }
     });
+
+    if (opts.overlays && opts.overlays.length > 0) {
+      renderOverlaysOnCanvas(ctx, width, height, items, opts.overlays, opts);
+    }
     return;
   }
 
@@ -766,7 +1417,6 @@ export function renderCollageCanvas(
     ctx.restore();
 
     if (item.shape === 'polaroid') {
-      // Polaroid card: crisp white frame + wider bottom chin + inset photo window
       const hw = r * 0.88;
       const hh = r * 1.06;
       const borderSide = r * 0.1;
@@ -810,14 +1460,12 @@ export function renderCollageCanvas(
         ctx.restore();
       }
     } else {
-      // Clipped vector cutout
       ctx.save();
       traceVectorShapePath(ctx, item.shape, r, itemAspect);
       ctx.clip();
       drawCoverImage(ctx, item.canvas, -r * 1.06, -r * 1.06, r * 2.12, r * 2.12, item.focusX, item.focusY);
       ctx.restore();
 
-      // Optional crisp white solid stroke outline
       if (strokePx > 0) {
         ctx.save();
         traceVectorShapePath(ctx, item.shape, r, itemAspect);
@@ -830,7 +1478,6 @@ export function renderCollageCanvas(
       }
     }
 
-    // Subtle interactive selection indicator (preview only)
     if (opts.showGuides && opts.selectedId === item.id) {
       ctx.save();
       traceVectorShapePath(ctx, item.shape, r + strokePx * 0.5 + 4 * scale, itemAspect);
@@ -843,11 +1490,41 @@ export function renderCollageCanvas(
 
     ctx.restore();
   }
+
+  if (opts.overlays && opts.overlays.length > 0) {
+    renderOverlaysOnCanvas(ctx, width, height, items, opts.overlays, opts);
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Hit-Testing for Pointer Drag / Swap
 // ---------------------------------------------------------------------------
+
+export function hitTestOverlay(
+  normX: number,
+  normY: number,
+  width: number,
+  height: number,
+  overlays: CollageOverlay[],
+): string | null {
+  if (!overlays || overlays.length === 0) return null;
+  const shortEdge = Math.min(width, height);
+  const px = normX * width;
+  const py = normY * height;
+
+  for (let i = overlays.length - 1; i >= 0; i--) {
+    const ov = overlays[i];
+    const cx = ov.x * width;
+    const cy = ov.y * height;
+    const r = Math.max(24, ov.size * shortEdge * 0.56);
+    const dx = px - cx;
+    const dy = py - cy;
+    if (dx * dx + dy * dy <= r * r) {
+      return ov.id;
+    }
+  }
+  return null;
+}
 
 export function hitTestGridCell(
   normX: number,
@@ -887,7 +1564,6 @@ export function hitTestShapedLayer(
   const px = normX * width;
   const py = normY * height;
 
-  // Iterate top-to-bottom (last drawn is on top)
   for (let i = overlayItems.length - 1; i >= 0; i--) {
     const item = overlayItems[i];
     const cx = item.x * width;
