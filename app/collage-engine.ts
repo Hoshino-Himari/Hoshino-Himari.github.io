@@ -1502,6 +1502,55 @@ export type RenderCollageOptions = {
   overlays?: CollageOverlay[];
 };
 
+function isLightHexColor(hex: string): boolean {
+  const clean = hex.replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  if (full.length !== 6) return true;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return true;
+  const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luma > 0.54;
+}
+
+function drawEmptyPlaceholderPlus(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  minDim: number,
+  isLight: boolean,
+  scale: number,
+) {
+  const badgeR = Math.max(18 * scale, Math.min(minDim * 0.18, 42 * scale));
+  const arm = badgeR * 0.44;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, badgeR, 0, Math.PI * 2);
+  ctx.fillStyle = isLight ? 'rgba(20, 24, 32, 0.06)' : 'rgba(255, 255, 255, 0.08)';
+  ctx.fill();
+  ctx.strokeStyle = isLight ? 'rgba(20, 24, 32, 0.28)' : 'rgba(255, 255, 255, 0.32)';
+  ctx.lineWidth = Math.max(1.5, 2.2 * scale);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(cx - arm, cy);
+  ctx.lineTo(cx + arm, cy);
+  ctx.moveTo(cx, cy - arm);
+  ctx.lineTo(cx, cy + arm);
+  ctx.strokeStyle = isLight ? 'rgba(20, 24, 32, 0.62)' : 'rgba(255, 255, 255, 0.78)';
+  ctx.lineWidth = Math.max(2.2, 3.6 * scale);
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function renderCollageCanvas(
   canvas: HTMLCanvasElement,
   items: CollageItem[],
@@ -1524,15 +1573,64 @@ export function renderCollageCanvas(
   ctx.fillStyle = config.bgColor;
   ctx.fillRect(0, 0, width, height);
 
+  const shortEdge = Math.min(width, height);
+  const scale = shortEdge / 1000;
+
   if (items.length === 0) {
+    if (opts.showGuides !== false) {
+      const isLight = isLightHexColor(config.bgColor);
+      const fillCol = isLight ? 'rgba(20, 24, 32, 0.045)' : 'rgba(255, 255, 255, 0.055)';
+      const strokeCol = isLight ? 'rgba(20, 24, 32, 0.34)' : 'rgba(255, 255, 255, 0.38)';
+      const dashLen = 13 * scale;
+      const dashGap = 9 * scale;
+      const lineW = Math.max(2, 3 * scale);
+
+      if (config.mode === 'grid') {
+        const rects = computeGridCellRects(width, height, config, 0);
+        const rad = config.radius * scale;
+        rects.forEach((rect) => {
+          ctx.save();
+          traceRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, rad);
+          ctx.fillStyle = fillCol;
+          ctx.fill();
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = lineW;
+          ctx.setLineDash([dashLen, dashGap]);
+          ctx.stroke();
+          ctx.restore();
+          drawEmptyPlaceholderPlus(
+            ctx,
+            rect.x + rect.w * 0.5,
+            rect.y + rect.h * 0.5,
+            Math.min(rect.w, rect.h),
+            isLight,
+            scale,
+          );
+        });
+      } else {
+        // Shaped / PiP empty state: centered dashed circular placeholder + plus icon
+        const cx = width * 0.5;
+        const cy = height * 0.5;
+        const r = shortEdge * 0.28;
+        ctx.save();
+        ctx.translate(cx, cy);
+        traceVectorShapePath(ctx, 'circle', r, 1);
+        ctx.fillStyle = fillCol;
+        ctx.fill();
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = lineW;
+        ctx.setLineDash([dashLen, dashGap]);
+        ctx.stroke();
+        ctx.restore();
+        drawEmptyPlaceholderPlus(ctx, cx, cy, r * 2, isLight, scale);
+      }
+    }
+
     if (opts.overlays && opts.overlays.length > 0) {
       renderOverlaysOnCanvas(ctx, width, height, items, opts.overlays, opts);
     }
     return;
   }
-
-  const shortEdge = Math.min(width, height);
-  const scale = shortEdge / 1000;
 
   if (config.mode === 'grid') {
     const rects = computeGridCellRects(width, height, config, items.length);
