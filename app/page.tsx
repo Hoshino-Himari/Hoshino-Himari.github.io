@@ -3965,7 +3965,7 @@ export default function Home() {
                   const clipDur = Math.max(0.1, tEnd - tStart);
                   return (
                     <div
-                      className="darkroom-video-bar"
+                      className="darkroom-video-bar desktop-only-float"
                       role="region"
                       aria-label="影片播放與秒數裁剪控制列"
                       onPointerDown={(e) => e.stopPropagation()}
@@ -5691,6 +5691,65 @@ export default function Home() {
           faceStatus={faceStatus}
           onEnableFaceDetect={handleEnableFaceDetect}
           isActiveVideo={isActiveVideo}
+          videoControlsBar={
+            isActiveVideo && activePhoto ? (() => {
+              const totalDur = Math.max(0.2, activePhoto.duration ?? 5);
+              const tStart = activePhoto.trimStart ?? 0;
+              const tEnd = activePhoto.trimEnd ?? Math.min(totalDur, MAX_VIDEO_TRIM_SEC);
+              const clipDur = Math.max(0.1, tEnd - tStart);
+              return (
+                <div
+                  className="darkroom-video-bar"
+                  role="region"
+                  aria-label="影片播放與秒數裁剪控制列"
+                >
+                  <div className="darkroom-video-bar-actions">
+                    <button
+                      type="button"
+                      className="darkroom-video-btn"
+                      onClick={() => setDarkroomVideoPlaying((v) => !v)}
+                      aria-label={darkroomVideoPlaying ? '暫停影片' : '播放影片'}
+                    >
+                      {darkroomVideoPlaying ? '⏸' : '▶'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`darkroom-video-btn ${!activePhoto.muted ? 'active' : ''}`}
+                      onClick={toggleActiveVideoMute}
+                      aria-label={activePhoto.muted ? '開啟影片原聲' : '靜音'}
+                    >
+                      {activePhoto.muted ? '🔇' : '🔊'}
+                    </button>
+                    <span className="darkroom-video-dur-pill">{clipDur.toFixed(1)}s</span>
+                  </div>
+                  <div className="darkroom-video-trim-group">
+                    <label className="darkroom-video-trim-item">
+                      <span>起 {tStart.toFixed(1)}s</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, totalDur - 0.1)}
+                        step={0.1}
+                        value={tStart}
+                        onChange={(e) => updateActiveVideoTrim(Number(e.target.value), tEnd)}
+                      />
+                    </label>
+                    <label className="darkroom-video-trim-item">
+                      <span>終 {tEnd.toFixed(1)}s</span>
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={totalDur}
+                        step={0.1}
+                        value={tEnd}
+                        onChange={(e) => updateActiveVideoTrim(tStart, Number(e.target.value))}
+                      />
+                    </label>
+                  </div>
+                </div>
+              );
+            })() : null
+          }
           miniBatchBar={
             isBatchMode ? (
               <div className="mobile-mini-batch-bar" aria-label="手機迷你批次縮圖列">
