@@ -70,10 +70,27 @@ let sharedVideoGradeCanvas: HTMLCanvasElement | null = null;
 let sharedVideoGradeRenderer: WebGLLutRenderer | null = null;
 let sharedVideoGeomCanvas: HTMLCanvasElement | null = null;
 
+const gradedVideoFrameCache = new WeakMap<
+  HTMLVideoElement,
+  { time: number; lutKey: string; maxEdge: number; canvas: HTMLCanvasElement }
+>();
+
 function renderGradedVideoFrame(
   videoEl: HTMLVideoElement,
   grade: CollageVideoGrade,
+  maxEdge = 1080,
 ): HTMLCanvasElement {
+  const curTime = videoEl.currentTime;
+  const cached = gradedVideoFrameCache.get(videoEl);
+  if (
+    cached &&
+    cached.lutKey === grade.lutKey &&
+    cached.maxEdge === maxEdge &&
+    Math.abs(cached.time - curTime) < 0.008
+  ) {
+    return cached.canvas;
+  }
+
   if (!sharedVideoGradeCanvas) {
     sharedVideoGradeCanvas = document.createElement('canvas');
   }
@@ -82,7 +99,6 @@ function renderGradedVideoFrame(
   }
   const vw = Math.max(1, videoEl.videoWidth);
   const vh = Math.max(1, videoEl.videoHeight);
-  const maxEdge = 1080;
   const scale = Math.min(1, maxEdge / Math.max(vw, vh));
   let src: CanvasImageSource = videoEl;
   let w = Math.max(2, Math.round(vw * scale));
@@ -101,7 +117,20 @@ function renderGradedVideoFrame(
 
   sharedVideoGradeRenderer.invalidateSource();
   sharedVideoGradeRenderer.render(src, w, h, grade.lut, grade.lutKey, grade.adjustments);
-  return sharedVideoGradeCanvas;
+
+  // Copy into per-video cached 2D canvas so multiple videos & PiP overlays reuse the graded frame cleanly
+  const cacheCanvas = cached?.canvas ?? document.createElement('canvas');
+  if (cacheCanvas.width !== w) cacheCanvas.width = w;
+  if (cacheCanvas.height !== h) cacheCanvas.height = h;
+  const cCtx = cacheCanvas.getContext('2d');
+  cCtx?.drawImage(sharedVideoGradeCanvas, 0, 0, w, h);
+  gradedVideoFrameCache.set(videoEl, {
+    time: curTime,
+    lutKey: grade.lutKey,
+    maxEdge,
+    canvas: cacheCanvas,
+  });
+  return cacheCanvas;
 }
 
 export function formatDuration(seconds: number): string {
@@ -130,7 +159,10 @@ export function disposeCollageItem(item: CollageItem) {
   }
 }
 
-export function getItemMediaSource(item: CollageItem): HTMLCanvasElement | HTMLVideoElement {
+export function getItemMediaSource(
+  item: CollageItem,
+  videoMaxEdge = 1080,
+): HTMLCanvasElement | HTMLVideoElement {
   if (
     item.mediaType === 'video' &&
     item.videoEl &&
@@ -140,7 +172,7 @@ export function getItemMediaSource(item: CollageItem): HTMLCanvasElement | HTMLV
   ) {
     if (item.videoGrade) {
       try {
-        return renderGradedVideoFrame(item.videoEl, item.videoGrade);
+        return renderGradedVideoFrame(item.videoEl, item.videoGrade, videoMaxEdge);
       } catch {
         return item.videoEl;
       }
@@ -1394,7 +1426,8 @@ function renderOverlaysOnCanvas(
     const sourceItem = ov.sourceItemId
       ? items.find((it) => it.id === ov.sourceItemId) ?? items[0]
       : items[0];
-    const srcCanvas = ov.customCanvas ?? (sourceItem ? getItemMediaSource(sourceItem) : undefined);
+    const srcCanvas =
+      ov.customCanvas ?? (sourceItem ? getItemMediaSource(sourceItem, opts.videoMaxEdge ?? 1080) : undefined);
     if (!srcCanvas) {
       ctx.restore();
       continue;
@@ -1405,15 +1438,22 @@ function renderOverlaysOnCanvas(
     const itemAspect = srcW / Math.max(1, srcH);
     const strokePx = ov.strokeEnabled ? Math.max(2, ov.strokeWidth * scale) : 0;
 
-    // Elevation shadow
+    // Elevation shadow (lightweight offset silhouette during live video/drag preview to avoid heavy mobile CPU blur)
     ctx.save();
-    traceVectorShapePath(ctx, ov.shape, r, itemAspect);
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.36)';
-    ctx.shadowBlur = 28 * scale;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 12 * scale;
-    ctx.fillStyle = ov.shape === 'polaroid' ? '#ffffff' : 'rgba(255,255,255,0.01)';
-    ctx.fill();
+    if (opts.fastPreview) {
+      ctx.translate(0, 8 * scale);
+      traceVectorShapePath(ctx, ov.shape, r, itemAspect);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+      ctx.fill();
+    } else {
+      traceVectorShapePath(ctx, ov.shape, r, itemAspect);
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.36)';
+      ctx.shadowBlur = 28 * scale;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 12 * scale;
+      ctx.fillStyle = ov.shape === 'polaroid' ? '#ffffff' : 'rgba(255,255,255,0.01)';
+      ctx.fill();
+    }
     ctx.restore();
 
     if (ov.shape === 'polaroid') {
@@ -1500,6 +1540,10 @@ export type RenderCollageOptions = {
   swapSourceIndex?: number | null;
   showGuides?: boolean;
   overlays?: CollageOverlay[];
+  /** Skip heavy CPU shadowBlur during live video / drag preview for smooth mobile FPS */
+  fastPreview?: boolean;
+  /** Cap WebGL graded video max edge during live preview (e.g. 720 on mobile, 1080 on export) */
+  videoMaxEdge?: number;
 };
 
 function isLightHexColor(hex: string): boolean {
@@ -1632,6 +1676,8 @@ export function renderCollageCanvas(
     return;
   }
 
+  const vMaxEdge = opts.videoMaxEdge ?? 1080;
+
   if (config.mode === 'grid') {
     const rects = computeGridCellRects(width, height, config, items.length);
     const rad = config.radius * scale;
@@ -1641,7 +1687,7 @@ export function renderCollageCanvas(
       ctx.save();
       traceRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, rad);
       ctx.clip();
-      drawCoverImage(ctx, getItemMediaSource(item), rect.x, rect.y, rect.w, rect.h, item.focusX, item.focusY, item.mediaZoom ?? 1);
+      drawCoverImage(ctx, getItemMediaSource(item, vMaxEdge), rect.x, rect.y, rect.w, rect.h, item.focusX, item.focusY, item.mediaZoom ?? 1);
       ctx.restore();
 
       if (opts.showGuides && opts.swapSourceIndex === idx) {
@@ -1680,7 +1726,7 @@ export function renderCollageCanvas(
     ctx.save();
     traceRoundedRect(ctx, bx, by, bw, bh, rad);
     ctx.clip();
-    drawCoverImage(ctx, getItemMediaSource(items[0]), bx, by, bw, bh, items[0].focusX, items[0].focusY, items[0].mediaZoom ?? 1);
+    drawCoverImage(ctx, getItemMediaSource(items[0], vMaxEdge), bx, by, bw, bh, items[0].focusX, items[0].focusY, items[0].mediaZoom ?? 1);
     ctx.restore();
   }
 
@@ -1690,7 +1736,7 @@ export function renderCollageCanvas(
     const cx = item.x * width;
     const cy = item.y * height;
     const r = item.size * shortEdge * 0.5;
-    const mediaSrc = getItemMediaSource(item);
+    const mediaSrc = getItemMediaSource(item, vMaxEdge);
     const isVid = typeof HTMLVideoElement !== 'undefined' && mediaSrc instanceof HTMLVideoElement;
     const mw = isVid ? mediaSrc.videoWidth : (mediaSrc as HTMLCanvasElement).width;
     const mh = isVid ? mediaSrc.videoHeight : (mediaSrc as HTMLCanvasElement).height;
@@ -1700,15 +1746,22 @@ export function renderCollageCanvas(
     ctx.translate(cx, cy);
     ctx.rotate((item.rotation * Math.PI) / 180);
 
-    // Elevation shadow behind the shaped cutout
+    // Elevation shadow behind the shaped cutout (skip heavy CPU blur during live video/drag preview)
     ctx.save();
-    traceVectorShapePath(ctx, item.shape, r, itemAspect);
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.34)';
-    ctx.shadowBlur = 28 * scale;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 12 * scale;
-    ctx.fillStyle = item.shape === 'polaroid' ? '#ffffff' : 'rgba(255,255,255,0.01)';
-    ctx.fill();
+    if (opts.fastPreview) {
+      ctx.translate(0, 8 * scale);
+      traceVectorShapePath(ctx, item.shape, r, itemAspect);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.20)';
+      ctx.fill();
+    } else {
+      traceVectorShapePath(ctx, item.shape, r, itemAspect);
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.34)';
+      ctx.shadowBlur = 28 * scale;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 12 * scale;
+      ctx.fillStyle = item.shape === 'polaroid' ? '#ffffff' : 'rgba(255,255,255,0.01)';
+      ctx.fill();
+    }
     ctx.restore();
 
     if (item.shape === 'polaroid') {
