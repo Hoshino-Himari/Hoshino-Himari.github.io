@@ -53,6 +53,8 @@ export type CollageItem = {
   /** Focus offset in grid/background cover-crop (-1..1) */
   focusX: number;
   focusY: number;
+  /** In-frame media zoom factor (0.5..3.0, default 1.0 = cover) */
+  mediaZoom?: number;
   /** Shaped mode properties */
   shape: CollageShapeId;
   /** Normalized center position on canvas (0..1) */
@@ -913,21 +915,23 @@ function drawCoverImage(
   h: number,
   focusX = 0,
   focusY = 0,
+  mediaZoom = 1,
 ) {
   const isVideo = typeof HTMLVideoElement !== 'undefined' && img instanceof HTMLVideoElement;
   const iw = isVideo ? img.videoWidth : (img as HTMLCanvasElement).width;
   const ih = isVideo ? img.videoHeight : (img as HTMLCanvasElement).height;
   if (iw <= 0 || ih <= 0 || w <= 0 || h <= 0) return;
 
-  const scale = Math.max(w / iw, h / ih);
+  const z = Math.max(0.5, Math.min(3, mediaZoom));
+  const scale = Math.max(w / iw, h / ih) * z;
   const dw = iw * scale;
   const dh = ih * scale;
-  const maxShiftX = (dw - w) * 0.5;
-  const maxShiftY = (dh - h) * 0.5;
+  const maxShiftX = Math.max(0, (dw - w) * 0.5);
+  const maxShiftY = Math.max(0, (dh - h) * 0.5);
   const fx = Math.max(-1, Math.min(1, focusX));
   const fy = Math.max(-1, Math.min(1, focusY));
-  const dx = x - maxShiftX + fx * maxShiftX;
-  const dy = y - maxShiftY + fy * maxShiftY;
+  const dx = x + (w - dw) * 0.5 + fx * maxShiftX;
+  const dy = y + (h - dh) * 0.5 + fy * maxShiftY;
 
   ctx.drawImage(img, dx, dy, dw, dh);
 }
@@ -1539,7 +1543,7 @@ export function renderCollageCanvas(
       ctx.save();
       traceRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, rad);
       ctx.clip();
-      drawCoverImage(ctx, getItemMediaSource(item), rect.x, rect.y, rect.w, rect.h, item.focusX, item.focusY);
+      drawCoverImage(ctx, getItemMediaSource(item), rect.x, rect.y, rect.w, rect.h, item.focusX, item.focusY, item.mediaZoom ?? 1);
       ctx.restore();
 
       if (opts.showGuides && opts.swapSourceIndex === idx) {
@@ -1578,7 +1582,7 @@ export function renderCollageCanvas(
     ctx.save();
     traceRoundedRect(ctx, bx, by, bw, bh, rad);
     ctx.clip();
-    drawCoverImage(ctx, getItemMediaSource(items[0]), bx, by, bw, bh, items[0].focusX, items[0].focusY);
+    drawCoverImage(ctx, getItemMediaSource(items[0]), bx, by, bw, bh, items[0].focusX, items[0].focusY, items[0].mediaZoom ?? 1);
     ctx.restore();
   }
 
@@ -1630,7 +1634,7 @@ export function renderCollageCanvas(
       ctx.save();
       traceRoundedRect(ctx, px, py, pw, ph, r * 0.015);
       ctx.clip();
-      drawCoverImage(ctx, mediaSrc, px, py, pw, ph, item.focusX, item.focusY);
+      drawCoverImage(ctx, mediaSrc, px, py, pw, ph, item.focusX, item.focusY, item.mediaZoom ?? 1);
       ctx.restore();
     } else if (item.shape === 'original') {
       const a = Math.max(0.45, Math.min(2.2, itemAspect || 1));
@@ -1639,7 +1643,7 @@ export function renderCollageCanvas(
       ctx.save();
       traceVectorShapePath(ctx, 'original', r, itemAspect);
       ctx.clip();
-      drawCoverImage(ctx, mediaSrc, -hw, -hh, hw * 2, hh * 2, item.focusX, item.focusY);
+      drawCoverImage(ctx, mediaSrc, -hw, -hh, hw * 2, hh * 2, item.focusX, item.focusY, item.mediaZoom ?? 1);
       ctx.restore();
 
       if (strokePx > 0) {
@@ -1656,7 +1660,7 @@ export function renderCollageCanvas(
       ctx.save();
       traceVectorShapePath(ctx, item.shape, r, itemAspect);
       ctx.clip();
-      drawCoverImage(ctx, mediaSrc, -r * 1.06, -r * 1.06, r * 2.12, r * 2.12, item.focusX, item.focusY);
+      drawCoverImage(ctx, mediaSrc, -r * 1.06, -r * 1.06, r * 2.12, r * 2.12, item.focusX, item.focusY, item.mediaZoom ?? 1);
       ctx.restore();
 
       if (strokePx > 0) {
