@@ -497,6 +497,7 @@ export type MobileDialDockProps = {
   onEnableFaceDetect: () => void;
   // Permanent 54px mini batch filmstrip bar above the tool tray
   miniBatchBar?: React.ReactNode;
+  videoControlsBar?: React.ReactNode;
 };
 
 export default function MobileDialDock({
@@ -552,6 +553,7 @@ export default function MobileDialDock({
   faceStatus,
   onEnableFaceDetect,
   miniBatchBar = null,
+  videoControlsBar = null,
 }: MobileDialDockProps) {
   const [activeLightTool, setActiveLightTool] = useState<LightToolId>('exposure');
   const [activeRelightSub, setActiveRelightSub] = useState<RelightSubKey>('relightSubject');
@@ -589,6 +591,12 @@ export default function MobileDialDock({
 
   return (
     <div className="mobile-darkroom-dock">
+      {videoControlsBar && (
+        <div className="mobile-darkroom-floating-bar" onPointerDown={(e) => e.stopPropagation()}>
+          {videoControlsBar}
+        </div>
+      )}
+
       {/* ==================== Permanent 48px Mini Batch Strip (Multi-photo mode) ==================== */}
       {miniBatchBar}
 
