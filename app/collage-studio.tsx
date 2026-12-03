@@ -33,9 +33,33 @@ import {
 import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
 
 type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
-type MobileLayerDialKey = 'size' | 'rotation';
 type MobileStyleDialKey = 'padding' | 'gap' | 'radius' | 'strokeWidth';
 type OverlaySubTab = 'pip' | 'sticker' | 'shaped-base';
+
+type TransformDragState =
+  | {
+      mode: 'move';
+      targetKind: 'overlay' | 'shaped';
+      targetId: string;
+      startX: number;
+      startY: number;
+      origX: number;
+      origY: number;
+    }
+  | {
+      mode: 'scale-rotate';
+      targetKind: 'overlay' | 'shaped';
+      targetId: string;
+      cx: number;
+      cy: number;
+      dist0: number;
+      angle0: number;
+      size0: number;
+      rotation0: number;
+      minSize: number;
+      maxSize: number;
+      baseSize: number;
+    };
 
 type CollageStudioProps = {
   items: CollageItem[];
@@ -94,6 +118,8 @@ export function CollageStudio({
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const pipFileInputRef = useRef<HTMLInputElement | null>(null);
   const overlaySeqRef = useRef(1);
+  const transformBoxRef = useRef<HTMLDivElement | null>(null);
+  const transformDragRef = useRef<TransformDragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const stagePanRef = useRef<{
     pointerId: number;
@@ -123,8 +149,8 @@ export function CollageStudio({
   const [collagePanning, setCollagePanning] = useState(false);
   const [collagePinching, setCollagePinching] = useState(false);
   const [isCanvasDragging, setIsCanvasDragging] = useState(false);
+  const [transformHud, setTransformHud] = useState<{ scalePct: number; rotation: number } | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileCollageTab>('layout');
-  const [mobileLayerDial, setMobileLayerDial] = useState<MobileLayerDialKey>('size');
   const [mobileStyleDial, setMobileStyleDial] = useState<MobileStyleDialKey>('padding');
 
   const activeCountCat: GridLayoutCategoryId =
@@ -261,7 +287,12 @@ export function CollageStudio({
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (collagePinchRef.current || items.length === 0) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    if ((e.target as HTMLElement).closest('.collage-zoom-bar, .collage-empty')) return;
+    if ((e.target as HTMLElement).closest('.collage-zoom-bar, .collage-empty, .collage-transform-box')) return;
+    // Tapping empty stage space hides on-canvas transform box
+    if (!(e.target as HTMLElement).closest('.collage-canvas')) {
+      setSelectedOverlayId(null);
+      if (config.mode === 'shaped') setSelectedId(null);
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     stagePanRef.current = {
       pointerId: e.pointerId,
@@ -293,7 +324,7 @@ export function CollageStudio({
     setCollagePanning(false);
   };
 
-  // Resolve active shaped layer (defaults to top-most overlay item)
+  // Resolve active shaped layer (defaults to top-most overlay item for inspector controls)
   const overlayItems =
     config.mode === 'shaped' && config.shapedStyle === 'pip'
       ? items.length > 1
@@ -306,17 +337,18 @@ export function CollageStudio({
     (overlayItems.length > 0 ? overlayItems[overlayItems.length - 1] : null);
 
   // Render live preview canvas (use lightweight 840px while actively dragging for 60fps on mobile, crisp 1440px at rest)
+  // Selection frame + corner handles are rendered via crisp DOM overlay inside .canvas-wrapper (never exported!)
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     renderCollageCanvas(canvas, items, config, isCanvasDragging ? 840 : 1440, {
-      selectedId: config.mode === 'shaped' ? activeLayer?.id ?? null : null,
-      selectedOverlayId,
+      selectedId: null,
+      selectedOverlayId: null,
       swapSourceIndex: config.mode === 'grid' ? swapSourceIndex : null,
       showGuides: true,
       overlays,
     });
-  }, [items, config, overlays, activeLayer?.id, selectedOverlayId, swapSourceIndex, isCanvasDragging]);
+  }, [items, config, overlays, swapSourceIndex, isCanvasDragging]);
 
   // Pointer interaction on Collage Canvas
   const getNormPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -401,22 +433,25 @@ export function CollageStudio({
         origY: target.y,
         moved: false,
       };
-    } else if (config.shapedStyle === 'pip' && items[0] && collageZoomRef.current <= 1) {
-      const shortEdge = Math.min(canvas.width, canvas.height);
-      const pad = Math.min(config.padding, 36) * (shortEdge / 1000);
-      const px = nx * canvas.width;
-      const py = ny * canvas.height;
-      if (px >= pad && px <= canvas.width - pad && py >= pad && py <= canvas.height - pad) {
-        e.stopPropagation();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        dragRef.current = {
-          kind: 'pip-bg-focus',
-          startX: e.clientX,
-          startY: e.clientY,
-          origFx: items[0].focusX,
-          origFy: items[0].focusY,
-          moved: false,
-        };
+    } else {
+      setSelectedId(null);
+      if (config.shapedStyle === 'pip' && items[0] && collageZoomRef.current <= 1) {
+        const shortEdge = Math.min(canvas.width, canvas.height);
+        const pad = Math.min(config.padding, 36) * (shortEdge / 1000);
+        const px = nx * canvas.width;
+        const py = ny * canvas.height;
+        if (px >= pad && px <= canvas.width - pad && py >= pad && py <= canvas.height - pad) {
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          dragRef.current = {
+            kind: 'pip-bg-focus',
+            startX: e.clientX,
+            startY: e.clientY,
+            origFx: items[0].focusX,
+            origFy: items[0].focusY,
+            moved: false,
+          };
+        }
       }
     }
   };
@@ -593,6 +628,225 @@ export function CollageStudio({
     if (selectedOverlayId === id) setSelectedOverlayId(null);
   };
 
+  const bringOverlayToFront = (id: string) => {
+    onOverlaysChange((prev) => {
+      const idx = prev.findIndex((ov) => ov.id === id);
+      if (idx < 0 || idx === prev.length - 1) return prev;
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.push(item);
+      return next;
+    });
+    showToast('已移至最上層', 1200);
+  };
+
+  const activeTransformBox = useMemo(() => {
+    const dims = getCollageDimensions(config.aspect, 1000);
+    const shortEdge = Math.min(dims.width, dims.height);
+
+    const computeBox = (
+      x: number,
+      y: number,
+      size: number,
+      rotation: number,
+      shape?: CollageShapeId,
+      srcAspect?: number,
+    ) => {
+      let boxW = size * shortEdge;
+      let boxH = size * shortEdge;
+      if (shape === 'polaroid') {
+        boxW = size * shortEdge * 0.9;
+        boxH = size * shortEdge * 1.08;
+      } else if (shape === 'original' && srcAspect) {
+        const a = Math.max(0.45, Math.min(2.2, srcAspect));
+        boxW = a >= 1 ? size * shortEdge : size * shortEdge * a;
+        boxH = a >= 1 ? (size * shortEdge) / a : size * shortEdge;
+      }
+      return {
+        leftPct: x * 100,
+        topPct: y * 100,
+        widthPct: Math.max(6, (boxW / dims.width) * 100),
+        heightPct: Math.max(6, (boxH / dims.height) * 100),
+      };
+    };
+
+    if (selectedOverlay) {
+      let srcAspect: number | undefined;
+      if (selectedOverlay.kind === 'pip') {
+        const srcItem = selectedOverlay.sourceItemId
+          ? items.find((it) => it.id === selectedOverlay.sourceItemId) ?? items[0]
+          : items[0];
+        const srcCanvas = selectedOverlay.customCanvas ?? srcItem?.canvas;
+        if (srcCanvas) {
+          srcAspect = srcCanvas.width / Math.max(1, srcCanvas.height);
+        }
+      }
+      const box = computeBox(
+        selectedOverlay.x,
+        selectedOverlay.y,
+        selectedOverlay.size,
+        selectedOverlay.rotation,
+        selectedOverlay.kind === 'pip' ? selectedOverlay.shape : undefined,
+        srcAspect,
+      );
+      return {
+        targetKind: 'overlay' as const,
+        id: selectedOverlay.id,
+        x: selectedOverlay.x,
+        y: selectedOverlay.y,
+        size: selectedOverlay.size,
+        rotation: selectedOverlay.rotation,
+        minSize: selectedOverlay.kind === 'sticker' ? 0.08 : 0.14,
+        maxSize: selectedOverlay.kind === 'sticker' ? 0.48 : 0.78,
+        baseSize: selectedOverlay.kind === 'sticker' ? 0.22 : 0.34,
+        canBringFront: overlays.length > 1 && overlays[overlays.length - 1]?.id !== selectedOverlay.id,
+        ...box,
+      };
+    }
+
+    if (config.mode === 'shaped' && selectedId) {
+      const targetItem = overlayItems.find((it) => it.id === selectedId);
+      if (targetItem) {
+        const srcAspect = targetItem.canvas.width / Math.max(1, targetItem.canvas.height);
+        const box = computeBox(
+          targetItem.x,
+          targetItem.y,
+          targetItem.size,
+          targetItem.rotation,
+          targetItem.shape,
+          srcAspect,
+        );
+        return {
+          targetKind: 'shaped' as const,
+          id: targetItem.id,
+          x: targetItem.x,
+          y: targetItem.y,
+          size: targetItem.size,
+          rotation: targetItem.rotation,
+          minSize: 0.16,
+          maxSize: 0.85,
+          baseSize: 0.38,
+          canBringFront: overlayItems.length > 1 && overlayItems[overlayItems.length - 1]?.id !== targetItem.id,
+          ...box,
+        };
+      }
+    }
+
+    return null;
+  }, [config.aspect, config.mode, selectedOverlay, overlays, selectedId, overlayItems, items]);
+
+  const handleTransformBodyDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activeTransformBox || collagePinchRef.current) return;
+    if ((e.target as HTMLElement).closest('.collage-tf-btn')) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    transformDragRef.current = {
+      mode: 'move',
+      targetKind: activeTransformBox.targetKind,
+      targetId: activeTransformBox.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: activeTransformBox.x,
+      origY: activeTransformBox.y,
+    };
+    setIsCanvasDragging(true);
+  };
+
+  const handleTransformHandleDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!activeTransformBox || collagePinchRef.current) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const boxEl = transformBoxRef.current;
+    if (!boxEl) return;
+    const rect = boxEl.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const dist0 = Math.max(14, Math.hypot(e.clientX - cx, e.clientY - cy));
+    const angle0 = Math.atan2(e.clientY - cy, e.clientX - cx);
+    transformDragRef.current = {
+      mode: 'scale-rotate',
+      targetKind: activeTransformBox.targetKind,
+      targetId: activeTransformBox.id,
+      cx,
+      cy,
+      dist0,
+      angle0,
+      size0: activeTransformBox.size,
+      rotation0: activeTransformBox.rotation,
+      minSize: activeTransformBox.minSize,
+      maxSize: activeTransformBox.maxSize,
+      baseSize: activeTransformBox.baseSize,
+    };
+    setIsCanvasDragging(true);
+    setTransformHud({
+      scalePct: Math.round((activeTransformBox.size / activeTransformBox.baseSize) * 100),
+      rotation: activeTransformBox.rotation,
+    });
+  };
+
+  const handleTransformPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const st = transformDragRef.current;
+    if (!st || collagePinchRef.current) return;
+    e.stopPropagation();
+
+    if (st.mode === 'move') {
+      const canvasEl = previewCanvasRef.current;
+      if (!canvasEl) return;
+      const rect = canvasEl.getBoundingClientRect();
+      const nextX = Math.max(0.05, Math.min(0.95, st.origX + (e.clientX - st.startX) / Math.max(120, rect.width)));
+      const nextY = Math.max(0.05, Math.min(0.95, st.origY + (e.clientY - st.startY) / Math.max(120, rect.height)));
+      if (st.targetKind === 'overlay') {
+        onOverlaysChange((prev) =>
+          prev.map((ov) => (ov.id === st.targetId ? { ...ov, x: nextX, y: nextY } : ov)),
+        );
+      } else {
+        onItemsChange((prev) =>
+          prev.map((it) => (it.id === st.targetId ? { ...it, x: nextX, y: nextY } : it)),
+        );
+      }
+      return;
+    }
+
+    // Simultaneous scale + rotate around object center
+    const dist = Math.hypot(e.clientX - st.cx, e.clientY - st.cy);
+    const nextSize = Math.max(st.minSize, Math.min(st.maxSize, st.size0 * (dist / st.dist0)));
+
+    let deltaDeg = ((Math.atan2(e.clientY - st.cy, e.clientX - st.cx) - st.angle0) * 180) / Math.PI;
+    while (deltaDeg > 180) deltaDeg -= 360;
+    while (deltaDeg < -180) deltaDeg += 360;
+    let nextRot = Math.round(st.rotation0 + deltaDeg);
+    while (nextRot > 180) nextRot -= 360;
+    while (nextRot <= -180) nextRot += 360;
+    // Magnetic snap to 0° within [-3°, +3°]
+    if (Math.abs(nextRot) <= 3) nextRot = 0;
+
+    setTransformHud({
+      scalePct: Math.round((nextSize / st.baseSize) * 100),
+      rotation: nextRot,
+    });
+
+    if (st.targetKind === 'overlay') {
+      onOverlaysChange((prev) =>
+        prev.map((ov) => (ov.id === st.targetId ? { ...ov, size: nextSize, rotation: nextRot } : ov)),
+      );
+    } else {
+      onItemsChange((prev) =>
+        prev.map((it) => (it.id === st.targetId ? { ...it, size: nextSize, rotation: nextRot } : it)),
+      );
+    }
+  };
+
+  const handleTransformPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (!transformDragRef.current) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    transformDragRef.current = null;
+    setIsCanvasDragging(false);
+    setTransformHud(null);
+  };
+
   const reorderItems = (fromIdx: number, toIdx: number) => {
     if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= items.length || toIdx >= items.length) return;
     onItemsChange((prev) => {
@@ -692,6 +946,103 @@ export function CollageStudio({
                   onPointerUp={handleCanvasPointerUp}
                   onPointerCancel={handleCanvasPointerUp}
                 />
+                {activeTransformBox && (
+                  <div
+                    ref={transformBoxRef}
+                    className={`collage-transform-box ${transformHud ? 'is-transforming' : ''}`}
+                    style={{
+                      left: `${activeTransformBox.leftPct}%`,
+                      top: `${activeTransformBox.topPct}%`,
+                      width: `${activeTransformBox.widthPct}%`,
+                      height: `${activeTransformBox.heightPct}%`,
+                      transform: `translate(-50%, -50%) rotate(${activeTransformBox.rotation}deg)`,
+                    }}
+                    onPointerDown={handleTransformBodyDown}
+                    onPointerMove={handleTransformPointerMove}
+                    onPointerUp={handleTransformPointerUp}
+                    onPointerCancel={handleTransformPointerUp}
+                  >
+                    {/* Live Scale & Rotation Readout HUD (counter-rotated & counter-scaled) */}
+                    {transformHud && (
+                      <div
+                        className={`collage-tf-hud ${transformHud.rotation === 0 ? 'snapped' : ''}`}
+                        style={{
+                          transform: `translate(-50%, -100%) rotate(${-activeTransformBox.rotation}deg) scale(${1 / Math.max(0.75, collageZoom)})`,
+                        }}
+                      >
+                        {transformHud.scalePct}% · {transformHud.rotation > 0 ? `+${transformHud.rotation}°` : `${transformHud.rotation}°`}
+                      </div>
+                    )}
+
+                    {/* Top-Left Delete Button (×) */}
+                    <button
+                      type="button"
+                      className="collage-tf-btn is-delete"
+                      style={{
+                        transform: `translate(-50%, -50%) scale(${1 / Math.max(0.75, collageZoom)})`,
+                      }}
+                      aria-label="刪除此物件"
+                      title="刪除"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        if (activeTransformBox.targetKind === 'overlay') {
+                          handleDeleteOverlay(activeTransformBox.id);
+                        } else {
+                          handleRemoveItem(activeTransformBox.id);
+                        }
+                      }}
+                    >
+                      ×
+                    </button>
+
+                    {/* Top-Right Simultaneous Scale + Rotate Handle (⤢) */}
+                    <button
+                      type="button"
+                      className="collage-tf-btn is-transform"
+                      style={{
+                        transform: `translate(50%, -50%) scale(${1 / Math.max(0.75, collageZoom)})`,
+                      }}
+                      aria-label="拖曳縮放與旋轉"
+                      title="按住拖曳縮放大小與旋轉角度"
+                      onPointerDown={handleTransformHandleDown}
+                      onPointerMove={handleTransformPointerMove}
+                      onPointerUp={handleTransformPointerUp}
+                      onPointerCancel={handleTransformPointerUp}
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M15 3h6v6" />
+                        <path d="M9 21H3v-6" />
+                        <path d="M21 3l-7 7" />
+                        <path d="M3 21l7-7" />
+                      </svg>
+                    </button>
+
+                    {/* Bottom-Right Bring-to-Front Shortcut (↑) */}
+                    {activeTransformBox.canBringFront && (
+                      <button
+                        type="button"
+                        className="collage-tf-btn is-front"
+                        style={{
+                          transform: `translate(50%, 50%) scale(${1 / Math.max(0.75, collageZoom)})`,
+                        }}
+                        aria-label="移至最上層"
+                        title="置頂"
+                        onPointerDown={(ev) => ev.stopPropagation()}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          if (activeTransformBox.targetKind === 'overlay') {
+                            bringOverlayToFront(activeTransformBox.id);
+                          } else {
+                            moveActiveLayerZ(1);
+                          }
+                        }}
+                      >
+                        ↑
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               <div
                 className="collage-zoom-bar"
@@ -1712,213 +2063,90 @@ export function CollageStudio({
                   </>
                 )}
                 {selectedOverlay && overlaySubTab !== 'shaped-base' && (
-                  <button
-                    type="button"
-                    className="mobile-chip-btn danger"
-                    onClick={() => handleDeleteOverlay(selectedOverlay.id)}
-                  >
-                    刪除
-                  </button>
+                  <>
+                    {overlays.length > 1 && overlays[overlays.length - 1]?.id !== selectedOverlay.id && (
+                      <button
+                        type="button"
+                        className="mobile-chip-btn"
+                        onClick={() => bringOverlayToFront(selectedOverlay.id)}
+                      >
+                        ↑ 置頂
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="mobile-chip-btn danger"
+                      onClick={() => handleDeleteOverlay(selectedOverlay.id)}
+                    >
+                      刪除
+                    </button>
+                  </>
                 )}
               </div>
 
-              {/* Row 2 & 3 by active sub-tab */}
+              {/* Row 2 by active sub-tab (Size/Rotation handled directly via On-Canvas Transform Handles!) */}
               {overlaySubTab === 'shaped-base' && config.mode === 'shaped' && activeLayer ? (
-                <>
-                  <div className="mobile-subbar">
-                    <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型遮罩">
-                      {COLLAGE_SHAPES.map((sh) => (
-                        <button
-                          key={sh.id}
-                          type="button"
-                          className={`mobile-chip-btn ${activeLayer.shape === sh.id ? 'active' : ''}`}
-                          onClick={() => updateActiveLayer({ shape: sh.id as CollageShapeId })}
-                        >
-                          <span>{sh.icon}</span>
-                          <span>{sh.label}</span>
-                        </button>
-                      ))}
-                    </MobileHScroll>
-                    <button type="button" className="mobile-chip-btn" onClick={() => moveActiveLayerZ(1)} aria-label="移至上層">
-                      ↑
-                    </button>
-                    <button type="button" className="mobile-chip-btn" onClick={() => moveActiveLayerZ(-1)} aria-label="移至下層">
-                      ↓
-                    </button>
-                  </div>
-                  <div className="mobile-collage-dial-row">
-                    <div className="mobile-collage-mini-circles">
+                <div className="mobile-subbar">
+                  <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型遮罩">
+                    {COLLAGE_SHAPES.map((sh) => (
                       <button
+                        key={sh.id}
                         type="button"
-                        className={`mobile-circle-btn compact ${mobileLayerDial === 'size' ? 'active' : ''}`}
-                        onClick={() => setMobileLayerDial('size')}
+                        className={`mobile-chip-btn ${activeLayer.shape === sh.id ? 'active' : ''}`}
+                        onClick={() => updateActiveLayer({ shape: sh.id as CollageShapeId })}
                       >
-                        <span className="mobile-circle-label">大小</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`mobile-circle-btn compact ${mobileLayerDial === 'rotation' ? 'active' : ''}`}
-                        onClick={() => setMobileLayerDial('rotation')}
-                      >
-                        <span className="mobile-circle-label">傾斜</span>
-                      </button>
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      {mobileLayerDial === 'size' ? (
-                        <CameraDial
-                          label="造型大小"
-                          value={Math.round(activeLayer.size * 100)}
-                          min={18}
-                          max={85}
-                          defaultValue={38}
-                          unit="%"
-                          onChange={(v) => updateActiveLayer({ size: v / 100 })}
-                        />
-                      ) : (
-                        <CameraDial
-                          label="傾斜角度"
-                          value={activeLayer.rotation}
-                          min={-35}
-                          max={35}
-                          defaultValue={0}
-                          unit="°"
-                          signed
-                          onChange={(v) => updateActiveLayer({ rotation: v })}
-                        />
-                      )}
-                    </div>
-                  </div>
-                </>
-              ) : overlaySubTab === 'sticker' ? (
-                <>
-                  <MobileHScroll className="mobile-sticker-strip" ariaLabel="裝飾貼紙">
-                    {COLLAGE_STICKERS.map((stk) => (
-                      <button
-                        key={stk.id}
-                        type="button"
-                        className="mobile-sticker-btn"
-                        onClick={() => handleAddStickerOverlay(stk.id)}
-                      >
-                        <StickerThumbCanvas stickerId={stk.id} />
-                        <span>{stk.label}</span>
+                        <span>{sh.icon}</span>
+                        <span>{sh.label}</span>
                       </button>
                     ))}
                   </MobileHScroll>
-                  {selectedOverlay && selectedOverlay.kind === 'sticker' && (
-                    <div className="mobile-collage-dial-row">
-                      <div className="mobile-collage-mini-circles">
-                        <button
-                          type="button"
-                          className={`mobile-circle-btn compact ${mobileLayerDial === 'size' ? 'active' : ''}`}
-                          onClick={() => setMobileLayerDial('size')}
-                        >
-                          <span className="mobile-circle-label">大小</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`mobile-circle-btn compact ${mobileLayerDial === 'rotation' ? 'active' : ''}`}
-                          onClick={() => setMobileLayerDial('rotation')}
-                        >
-                          <span className="mobile-circle-label">角度</span>
-                        </button>
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        {mobileLayerDial === 'size' ? (
-                          <CameraDial
-                            label="貼紙大小"
-                            value={Math.round(selectedOverlay.size * 100)}
-                            min={8}
-                            max={48}
-                            defaultValue={22}
-                            unit="%"
-                            onChange={(v) => updateSelectedOverlay({ size: v / 100 })}
-                          />
-                        ) : (
-                          <CameraDial
-                            label="旋轉角度"
-                            value={selectedOverlay.rotation}
-                            min={-35}
-                            max={35}
-                            defaultValue={0}
-                            unit="°"
-                            signed
-                            onChange={(v) => updateSelectedOverlay({ rotation: v })}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </>
-              ) : selectedOverlay && selectedOverlay.kind === 'pip' ? (
-                <>
-                  <div className="mobile-subbar">
-                    <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型框形狀">
-                      {COLLAGE_SHAPES.map((sh) => (
-                        <button
-                          key={sh.id}
-                          type="button"
-                          className={`mobile-chip-btn ${selectedOverlay.shape === sh.id ? 'active' : ''}`}
-                          onClick={() => updateSelectedOverlay({ shape: sh.id })}
-                        >
-                          <span>{sh.icon}</span>
-                          <span>{sh.label}</span>
-                        </button>
-                      ))}
-                    </MobileHScroll>
+                  <button type="button" className="mobile-chip-btn" onClick={() => moveActiveLayerZ(1)} aria-label="移至上層">
+                    ↑
+                  </button>
+                  <button type="button" className="mobile-chip-btn" onClick={() => moveActiveLayerZ(-1)} aria-label="移至下層">
+                    ↓
+                  </button>
+                </div>
+              ) : overlaySubTab === 'sticker' ? (
+                <MobileHScroll className="mobile-sticker-strip" ariaLabel="裝飾貼紙">
+                  {COLLAGE_STICKERS.map((stk) => (
                     <button
+                      key={stk.id}
                       type="button"
-                      className={`mobile-chip-btn ${selectedOverlay.strokeEnabled ? 'active' : ''}`}
-                      onClick={() => updateSelectedOverlay({ strokeEnabled: !selectedOverlay.strokeEnabled })}
+                      className="mobile-sticker-btn"
+                      onClick={() => handleAddStickerOverlay(stk.id)}
                     >
-                      {selectedOverlay.strokeEnabled ? '● 白邊' : '○ 白邊'}
+                      <StickerThumbCanvas stickerId={stk.id} />
+                      <span>{stk.label}</span>
                     </button>
-                  </div>
-                  <div className="mobile-collage-dial-row">
-                    <div className="mobile-collage-mini-circles">
+                  ))}
+                </MobileHScroll>
+              ) : selectedOverlay && selectedOverlay.kind === 'pip' ? (
+                <div className="mobile-subbar">
+                  <MobileHScroll wrapClassName="flex-1" className="mobile-subbar-scroll" ariaLabel="造型框形狀">
+                    {COLLAGE_SHAPES.map((sh) => (
                       <button
+                        key={sh.id}
                         type="button"
-                        className={`mobile-circle-btn compact ${mobileLayerDial === 'size' ? 'active' : ''}`}
-                        onClick={() => setMobileLayerDial('size')}
+                        className={`mobile-chip-btn ${selectedOverlay.shape === sh.id ? 'active' : ''}`}
+                        onClick={() => updateSelectedOverlay({ shape: sh.id })}
                       >
-                        <span className="mobile-circle-label">大小</span>
+                        <span>{sh.icon}</span>
+                        <span>{sh.label}</span>
                       </button>
-                      <button
-                        type="button"
-                        className={`mobile-circle-btn compact ${mobileLayerDial === 'rotation' ? 'active' : ''}`}
-                        onClick={() => setMobileLayerDial('rotation')}
-                      >
-                        <span className="mobile-circle-label">傾斜</span>
-                      </button>
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      {mobileLayerDial === 'size' ? (
-                        <CameraDial
-                          label="造型框大小"
-                          value={Math.round(selectedOverlay.size * 100)}
-                          min={14}
-                          max={78}
-                          defaultValue={34}
-                          unit="%"
-                          onChange={(v) => updateSelectedOverlay({ size: v / 100 })}
-                        />
-                      ) : (
-                        <CameraDial
-                          label="傾斜角度"
-                          value={selectedOverlay.rotation}
-                          min={-35}
-                          max={35}
-                          defaultValue={0}
-                          unit="°"
-                          signed
-                          onChange={(v) => updateSelectedOverlay({ rotation: v })}
-                        />
-                      )}
-                    </div>
-                  </div>
-                </>
+                    ))}
+                  </MobileHScroll>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${selectedOverlay.strokeEnabled ? 'active' : ''}`}
+                    onClick={() => updateSelectedOverlay({ strokeEnabled: !selectedOverlay.strokeEnabled })}
+                  >
+                    {selectedOverlay.strokeEnabled ? '● 白邊' : '○ 白邊'}
+                  </button>
+                </div>
               ) : (
                 <div className="mobile-overlay-empty-hint">
-                  點上方「＋ 造型框」或「＋ 選圖」，即可在網格上方疊加圓形、愛心、拍立得等畫中畫相框！
+                  點上方「＋ 造型框」或「＋ 選圖」加入後，可直接在畫布拖曳右上角 ⤢ 縮放旋轉、左上角 × 刪除
                 </div>
               )}
             </div>

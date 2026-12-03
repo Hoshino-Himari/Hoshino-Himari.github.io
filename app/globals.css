@@ -5020,6 +5020,107 @@ input:focus-visible {
   }
 }
 
+/* ==================== On-Canvas Transform Box & Corner Handles ==================== */
+
+.collage-transform-box {
+  position: absolute;
+  z-index: 6;
+  border: 1.5px dashed rgba(245, 185, 76, 0.92);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.32);
+  cursor: grab;
+  touch-action: none;
+  box-sizing: border-box;
+}
+
+.collage-transform-box.is-transforming {
+  cursor: grabbing;
+  border-color: #f5a524;
+}
+
+.collage-tf-btn {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  background: rgba(16, 18, 24, 0.92);
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
+  touch-action: none;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.collage-tf-btn.is-delete {
+  top: 0;
+  left: 0;
+  background: rgba(24, 24, 30, 0.94);
+  color: #fca5a5;
+}
+
+.collage-tf-btn.is-delete:hover,
+.collage-tf-btn.is-delete:active {
+  background: #dc2626;
+  border-color: #ffffff;
+  color: #ffffff;
+}
+
+.collage-tf-btn.is-transform {
+  top: 0;
+  right: 0;
+  background: var(--accent);
+  border-color: #ffffff;
+  color: #141518;
+  cursor: nwse-resize;
+}
+
+.collage-tf-btn.is-transform:active {
+  background: #f5a524;
+}
+
+.collage-tf-btn.is-front {
+  bottom: 0;
+  right: 0;
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+  background: rgba(20, 22, 28, 0.92);
+  color: var(--accent);
+  border-color: rgba(224, 184, 120, 0.85);
+}
+
+.collage-tf-hud {
+  position: absolute;
+  top: -12px;
+  left: 50%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(12, 14, 19, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f3f4f6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.collage-tf-hud.snapped {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+
 
 
 
