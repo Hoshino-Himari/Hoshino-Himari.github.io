@@ -511,10 +511,15 @@ export function CollageStudio({
     const shapeCycle: CollageShapeId[] = ['circle', 'heart', 'cloud', 'polaroid', 'arch', 'scallop'];
     const pipCount = overlays.filter((o) => o.kind === 'pip').length;
     const id = `pip-${overlaySeqRef.current++}`;
+    const pickedItemId =
+      sourceItemId ??
+      (swapSourceIndex !== null ? items[swapSourceIndex]?.id : undefined) ??
+      (selectedId && items.some((it) => it.id === selectedId) ? selectedId : undefined) ??
+      items[pipCount % items.length]?.id;
     const nextOv: CollagePipOverlay = {
       id,
       kind: 'pip',
-      sourceItemId: customCanvas ? undefined : sourceItemId ?? items[pipCount % items.length]?.id,
+      sourceItemId: customCanvas ? undefined : pickedItemId,
       customCanvas,
       shape: shapeCycle[pipCount % shapeCycle.length],
       x: 0.5 + ((pipCount % 3) - 1) * 0.14,
@@ -527,6 +532,7 @@ export function CollageStudio({
     onOverlaysChange((prev) => [...prev, nextOv]);
     setSelectedOverlayId(id);
     setOverlaySubTab('pip');
+    setSwapSourceIndex(null);
     showToast('已加入造型照片框，可直接在畫布拖曳位置', 1800);
   };
 
@@ -810,11 +816,12 @@ export function CollageStudio({
                   className={`collage-mini-thumb ${isSelected ? 'active' : ''} ${dragReorderIdx === idx ? 'is-dragging' : ''}`}
                   title="拖曳可排序，點擊選取／互換"
                   onClick={() => {
+                    setSelectedId(item.id);
                     if (config.mode === 'shaped') {
-                      setSelectedId(item.id);
+                      return;
                     } else if (swapSourceIndex === null) {
                       setSwapSourceIndex(idx);
-                      showToast(`已選取 #${idx + 1}，再點另一張即可互換順序`, 1800);
+                      showToast(`已選取 #${idx + 1}，可點「＋ 造型框」套用或再點另一張互換順序`, 2000);
                     } else if (swapSourceIndex === idx) {
                       setSwapSourceIndex(null);
                     } else {
@@ -1468,11 +1475,12 @@ export function CollageStudio({
                   key={item.id}
                   className={`mobile-collage-photo-chip ${isSelected ? 'active' : ''}`}
                   onClick={() => {
+                    setSelectedId(item.id);
                     if (config.mode === 'shaped') {
-                      setSelectedId(item.id);
+                      return;
                     } else if (swapSourceIndex === null) {
                       setSwapSourceIndex(idx);
-                      showToast(`已選取 #${idx + 1}，再點另一張即可互換順序`, 1800);
+                      showToast(`已選取 #${idx + 1}，可點「＋ 造型框」套用或再點另一張互換順序`, 2000);
                     } else if (swapSourceIndex === idx) {
                       setSwapSourceIndex(null);
                     } else {
