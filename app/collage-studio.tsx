@@ -345,12 +345,16 @@ export function CollageStudio({
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
-    renderCollageCanvas(canvas, items, config, isCanvasDragging ? 840 : 1440, {
+    const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 960;
+    const targetEdge = isCanvasDragging ? (isMobileViewport ? 560 : 840) : isMobileViewport ? 960 : 1440;
+    renderCollageCanvas(canvas, items, config, targetEdge, {
       selectedId: null,
       selectedOverlayId: null,
       swapSourceIndex: config.mode === 'grid' ? swapSourceIndex : null,
       showGuides: true,
       overlays,
+      fastPreview: isCanvasDragging,
+      videoMaxEdge: isMobileViewport ? 720 : 1080,
     });
   }, [items, config, overlays, swapSourceIndex, isCanvasDragging]);
 
@@ -929,13 +933,56 @@ export function CollageStudio({
     return Math.min(MAX_VIDEO_TRIM_SEC, Math.round(maxLen * 10) / 10);
   }, [items]);
 
-  // 30fps live dynamic preview loop whenever collage contains video items
+  // Pause all videos & stop RAF whenever the browser tab is hidden/minimized to prevent background heat & battery drain
+  const [isPageVisible, setIsPageVisible] = useState(true);
   useEffect(() => {
-    if (!hasVideo || exporting) return;
-    const videos = items.filter((it) => it.mediaType === 'video' && it.videoEl);
-    if (videos.length === 0) return;
+    const handleVisibility = () => {
+      setIsPageVisible(document.visibilityState === 'visible');
+    };
+    const handlePageHide = () => setIsPageVisible(false);
+    const handlePageShow = () => setIsPageVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, []);
 
-    if (!isVideoPlaying) {
+  const liveRenderRef = useRef({
+    items,
+    config,
+    overlays,
+    swapSourceIndex,
+    isCanvasDragging,
+  });
+  useEffect(() => {
+    liveRenderRef.current = {
+      items,
+      config,
+      overlays,
+      swapSourceIndex,
+      isCanvasDragging,
+    };
+  }, [items, config, overlays, swapSourceIndex, isCanvasDragging]);
+
+  const videoTracksSignature = useMemo(
+    () =>
+      items
+        .filter((it) => it.mediaType === 'video')
+        .map((it) => `${it.id}:${it.trimStart ?? 0}:${it.trimEnd ?? 0}:${it.muted ? 1 : 0}`)
+        .join('|'),
+    [items],
+  );
+
+  // Live dynamic video preview loop (decoupled from overlays/drag so dragging PiP frames never restarts video decoders)
+  useEffect(() => {
+    const videos = liveRenderRef.current.items.filter((it) => it.mediaType === 'video' && it.videoEl);
+    if (!hasVideo || exporting || videos.length === 0) return;
+
+    if (!isVideoPlaying || !isPageVisible) {
       for (const it of videos) {
         it.videoEl?.pause();
       }
@@ -960,8 +1007,17 @@ export function CollageStudio({
     let rafId = 0;
     let lastDraw = 0;
     const loop = (now: number) => {
-      if (now - lastDraw >= 32) {
+      if (document.hidden) {
+        for (const it of videos) {
+          it.videoEl?.pause();
+        }
+        return;
+      }
+      const isMobileViewport = window.innerWidth <= 960;
+      const frameIntervalMs = isMobileViewport ? 41 : 33; // 24fps on mobile saves >30% GPU/thermal, 30fps on desktop
+      if (now - lastDraw >= frameIntervalMs) {
         lastDraw = now;
+        const cur = liveRenderRef.current;
         for (const it of videos) {
           const v = it.videoEl!;
           const start = it.trimStart ?? 0;
@@ -969,18 +1025,27 @@ export function CollageStudio({
           if (v.currentTime < start - 0.08 || v.currentTime >= end) {
             v.currentTime = start;
           }
-          if (v.paused && isVideoPlaying) {
+          if (v.paused && isVideoPlaying && !document.hidden) {
             void v.play().catch(() => {});
           }
         }
         const canvas = previewCanvasRef.current;
         if (canvas) {
-          renderCollageCanvas(canvas, items, config, isCanvasDragging ? 720 : 1080, {
+          const previewEdge = isMobileViewport
+            ? cur.isCanvasDragging
+              ? 540
+              : 720
+            : cur.isCanvasDragging
+              ? 720
+              : 1080;
+          renderCollageCanvas(canvas, cur.items, cur.config, previewEdge, {
             selectedId: null,
             selectedOverlayId: null,
-            swapSourceIndex: config.mode === 'grid' ? swapSourceIndex : null,
+            swapSourceIndex: cur.config.mode === 'grid' ? cur.swapSourceIndex : null,
             showGuides: true,
-            overlays,
+            overlays: cur.overlays,
+            fastPreview: true,
+            videoMaxEdge: isMobileViewport ? 720 : 1080,
           });
         }
       }
@@ -994,7 +1059,7 @@ export function CollageStudio({
         it.videoEl?.pause();
       }
     };
-  }, [hasVideo, isVideoPlaying, exporting, items, config, overlays, swapSourceIndex, isCanvasDragging]);
+  }, [hasVideo, isVideoPlaying, exporting, isPageVisible, videoTracksSignature]);
 
   const updateVideoTrim = (id: string, rawStart: number, rawEnd: number) => {
     onItemsChange((prev) =>

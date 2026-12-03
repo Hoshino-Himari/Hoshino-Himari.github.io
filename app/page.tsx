@@ -1410,13 +1410,43 @@ export default function Home() {
     });
   }, [updateActivePhoto]);
 
-  // 30fps live WebGL 3D LUT video preview loop in Darkroom mode
+  // Pause all Darkroom videos when tab is hidden/minimized to prevent background playback & overheating
+  const [isDarkroomPageVisible, setIsDarkroomPageVisible] = useState(true);
+  useEffect(() => {
+    const pauseAllDarkroomVideos = () => {
+      for (const p of photosRef.current) {
+        p.videoEl?.pause();
+      }
+    };
+    const handleVisibility = () => {
+      const visible = document.visibilityState === 'visible';
+      setIsDarkroomPageVisible(visible);
+      if (!visible) pauseAllDarkroomVideos();
+    };
+    const handlePageHide = () => {
+      setIsDarkroomPageVisible(false);
+      pauseAllDarkroomVideos();
+    };
+    const handlePageShow = () => {
+      setIsDarkroomPageVisible(document.visibilityState === 'visible');
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, []);
+
+  // Live WebGL 3D LUT video preview loop in Darkroom mode (24fps/720px on mobile, 30fps/1080px on desktop)
   useEffect(() => {
     if (studioMode !== 'darkroom' || !isActiveVideo || !activePhoto) return;
     const videoEl = photosRef.current.find((p) => p.id === activePhoto.id)?.videoEl;
     if (!videoEl) return;
 
-    if (!darkroomVideoPlaying || isCropMode || darkroomVideoExportProgress) {
+    if (!darkroomVideoPlaying || !isDarkroomPageVisible || isCropMode || darkroomVideoExportProgress) {
       videoEl.pause();
       return;
     }
@@ -1441,7 +1471,13 @@ export default function Home() {
     const effExif = getEffectiveExifText(activePhoto);
 
     const drawVideoFrame = (now: number) => {
-      if (now - lastDraw >= 32) {
+      if (document.hidden) {
+        videoEl.pause();
+        return;
+      }
+      const isMobileViewport = window.innerWidth <= 960;
+      const frameIntervalMs = isMobileViewport ? 41 : 33;
+      if (now - lastDraw >= frameIntervalMs) {
         lastDraw = now;
         const renderer = glRendererRef.current;
         const glCanvas = glCanvasRef.current;
@@ -1450,14 +1486,14 @@ export default function Home() {
         if (videoEl.currentTime < start - 0.08 || videoEl.currentTime >= end) {
           videoEl.currentTime = start;
         }
-        if (videoEl.paused && darkroomVideoPlaying) {
+        if (videoEl.paused && darkroomVideoPlaying && !document.hidden) {
           void videoEl.play().catch(() => {});
         }
 
         if (renderer && glCanvas && displayCanvas && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
           const vw = videoEl.videoWidth;
           const vh = videoEl.videoHeight;
-          const maxEdge = 1080;
+          const maxEdge = isMobileViewport ? 720 : 1080;
           const scale = Math.min(1, maxEdge / Math.max(vw, vh));
           const fw = Math.max(2, Math.round(vw * scale));
           const fh = Math.max(2, Math.round(vh * scale));
@@ -1547,6 +1583,7 @@ export default function Home() {
     isActiveVideo,
     activePhoto,
     darkroomVideoPlaying,
+    isDarkroomPageVisible,
     isCropMode,
     darkroomVideoExportProgress,
     activeCrop,
