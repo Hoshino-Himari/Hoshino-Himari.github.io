@@ -5670,6 +5670,56 @@ input:focus-visible {
   }
 }
 
+.collage-empty-float-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  padding: 5px 6px 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(12, 14, 18, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.46);
+  color: rgba(244, 244, 246, 0.86);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.collage-empty-sync-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.collage-empty-sync-btn:hover {
+  background: rgba(244, 214, 140, 0.24);
+}
+
+@media (max-width: 960px) {
+  .mobile-collage-floating-bar .collage-empty-float-bar {
+    position: static;
+    transform: none;
+    font-size: 11px;
+    padding: 4px 5px 4px 10px;
+    gap: 6px;
+  }
+}
+
 
 
 

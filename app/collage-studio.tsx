@@ -80,7 +80,8 @@ type DragState =
   | { kind: 'overlay-move'; overlayId: string; startX: number; startY: number; origX: number; origY: number; moved: boolean }
   | { kind: 'grid-focus'; itemIndex: number; cellIndex: number; startX: number; startY: number; origFx: number; origFy: number; moved: boolean }
   | { kind: 'shaped-move'; itemId: string; startX: number; startY: number; origX: number; origY: number; moved: boolean }
-  | { kind: 'pip-bg-focus'; startX: number; startY: number; origFx: number; origFy: number; moved: boolean };
+  | { kind: 'pip-bg-focus'; startX: number; startY: number; origFx: number; origFy: number; moved: boolean }
+  | { kind: 'empty-add'; startX: number; startY: number; moved: boolean };
 
 function LayoutMiniSvg({ layout, itemCount = 4 }: { layout: GridLayoutSpec; itemCount?: number }) {
   const cells =
@@ -365,7 +366,7 @@ export function CollageStudio({
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if ((items.length === 0 && overlays.length === 0) || collagePinchRef.current) return;
+    if (collagePinchRef.current) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
@@ -397,7 +398,22 @@ export function CollageStudio({
     // Deselect active overlay when interacting with underlying collage
     if (selectedOverlayId) setSelectedOverlayId(null);
 
-    if (items.length === 0) return;
+    if (items.length === 0) {
+      // Clicking any placeholder cell (grid) or centered placeholder (shaped) opens the file picker
+      if (config.mode === 'grid') {
+        const cellIdx = hitTestGridCell(nx, ny, canvas.width, canvas.height, config, 0);
+        if (cellIdx < 0) return;
+      }
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragRef.current = {
+        kind: 'empty-add',
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+      };
+      return;
+    }
 
     if (config.mode === 'grid') {
       const cellIdx = hitTestGridCell(nx, ny, canvas.width, canvas.height, config, items.length);
@@ -510,6 +526,11 @@ export function CollageStudio({
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     if (!st) return;
+
+    if (st.kind === 'empty-add' && !st.moved) {
+      addInputRef.current?.click();
+      return;
+    }
 
     // In Grid mode, a quick click without dragging selects/swaps two cells
     if (st.kind === 'grid-focus' && !st.moved) {
@@ -1304,29 +1325,28 @@ export function CollageStudio({
           onPointerCancel={handleStagePointerUp}
           onDoubleClick={resetCollageView}
         >
-          {items.length > 0 ? (
-            <>
-              <div className="stage-badge top-left">
-                {config.mode === 'grid' ? '經典網格拼貼' : '造型畫中畫拼貼'} · {config.aspect}
-              </div>
-              <div className="stage-badge top-right">
-                {exportDims.width} × {exportDims.height}px
-              </div>
-              <div
-                className="canvas-wrapper"
-                style={{
-                  transform: `translate3d(${collagePan.x}px, ${collagePan.y}px, 0) scale(${collageZoom})`,
-                  transition: collagePanning || collagePinching ? 'none' : 'transform 0.14s ease-out',
-                }}
-              >
-                <canvas
-                  ref={previewCanvasRef}
-                  className="stage-canvas collage-canvas"
-                  onPointerDown={handleCanvasPointerDown}
-                  onPointerMove={handleCanvasPointerMove}
-                  onPointerUp={handleCanvasPointerUp}
-                  onPointerCancel={handleCanvasPointerUp}
-                />
+          <div className="stage-badge top-left">
+            {config.mode === 'grid' ? '經典網格拼貼' : '造型畫中畫拼貼'} · {config.aspect}
+          </div>
+          <div className="stage-badge top-right">
+            {exportDims.width} × {exportDims.height}px
+          </div>
+          <div
+            className="canvas-wrapper"
+            style={{
+              transform: `translate3d(${collagePan.x}px, ${collagePan.y}px, 0) scale(${collageZoom})`,
+              transition: collagePanning || collagePinching ? 'none' : 'transform 0.14s ease-out',
+            }}
+          >
+            <canvas
+              ref={previewCanvasRef}
+              className="stage-canvas collage-canvas"
+              style={items.length === 0 ? { cursor: 'pointer' } : undefined}
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerCancel={handleCanvasPointerUp}
+            />
                 {activeTransformBox && (
                   <div
                     ref={transformBoxRef}
@@ -1479,7 +1499,21 @@ export function CollageStudio({
                   {isVideoPlaying ? '⏸ 暫停' : '▶ 播放'}
                 </button>
               )}
-              {config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex % items.length] ? (() => {
+              {items.length === 0 ? (
+                <div
+                  className="collage-empty-float-bar desktop-only-float"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <span>點擊畫布 ＋ 加入照片／短影片</span>
+                  <button
+                    type="button"
+                    className="collage-empty-sync-btn"
+                    onClick={() => void onSyncFromDarkroom()}
+                  >
+                    帶入暗房目前照片
+                  </button>
+                </div>
+              ) : config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex % items.length] ? (() => {
                 const targetIdx = swapSourceIndex % items.length;
                 const cellItem = items[targetIdx];
                 const curZoom = cellItem.mediaZoom ?? 1;
@@ -1557,28 +1591,6 @@ export function CollageStudio({
                     : '點造型小圖移動位置 · 點空白處移動整體 · 雙指縮放畫布'}
                 </div>
               )}
-            </>
-          ) : (
-            <div className="collage-empty">
-              <p>尚未加入拼貼照片或短影片</p>
-              <div className="collage-empty-actions">
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={() => addInputRef.current?.click()}
-                >
-                  ＋ 加入照片／影片
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => void onSyncFromDarkroom()}
-                >
-                  帶入暗房目前照片
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Persistent Compact Collage Mini Photo Strip (Desktop) */}
@@ -2419,10 +2431,20 @@ export function CollageStudio({
 
       {/* ==================== Mobile One-Screen Collage Dock (<= 960px) ==================== */}
       <div className="mobile-collage-dock">
-        {/* Floating hint or selected-cell zoom bar anchored cleanly above the dock (never occluded) */}
-        {items.length > 0 && (
-          <div className="mobile-collage-floating-bar" onPointerDown={(e) => e.stopPropagation()}>
-            {config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex % items.length] ? (() => {
+        {/* Floating hint, empty-state darkroom sync button, or selected-cell zoom bar anchored cleanly above the dock */}
+        <div className="mobile-collage-floating-bar" onPointerDown={(e) => e.stopPropagation()}>
+          {items.length === 0 ? (
+            <div className="collage-empty-float-bar">
+              <span>點畫布 ＋ 加入素材</span>
+              <button
+                type="button"
+                className="collage-empty-sync-btn"
+                onClick={() => void onSyncFromDarkroom()}
+              >
+                帶入暗房目前照片
+              </button>
+            </div>
+          ) : config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex % items.length] ? (() => {
               const targetIdx = swapSourceIndex % items.length;
               const cellItem = items[targetIdx];
               const curZoom = cellItem.mediaZoom ?? 1;
@@ -2494,8 +2516,7 @@ export function CollageStudio({
                   : '點造型小圖移動位置 · 雙指縮放畫布'}
               </div>
             )}
-          </div>
-        )}
+        </div>
 
         {/* Persistent Compact Mini Photo Strip (Always visible between canvas & tool dock) */}
         <div className="mobile-collage-mini-strip" aria-label="拼貼照片素材列">
