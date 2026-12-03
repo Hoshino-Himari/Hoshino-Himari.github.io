@@ -2687,6 +2687,24 @@ export default function Home() {
     let combinedStream: MediaStream | null = null;
     let rafId = 0;
 
+    // Create & unlock AudioContext synchronously inside the user gesture (before any await)
+    // to prevent iOS Safari / mobile browsers from locking the audio track to silence.
+    if (!target.muted) {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          audioCtx = new AudioCtx();
+          if (audioCtx.state === 'suspended') {
+            void audioCtx.resume().catch(() => {});
+          }
+        }
+      } catch {
+        audioCtx = null;
+      }
+    }
+
     try {
       const photoPreset = resolvePhotoPreset(target);
       const lut = await loadPresetLut(photoPreset);
@@ -2804,17 +2822,16 @@ export default function Home() {
       const videoStream = outCanvas.captureStream(30);
       const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
-      if (!target.muted) {
+      if (!target.muted && audioCtx) {
         try {
-          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          if (AudioCtx) {
-            audioCtx = new AudioCtx();
-            const srcNode = audioCtx.createMediaElementSource(recVideo);
-            const destNode = audioCtx.createMediaStreamDestination();
-            srcNode.connect(destNode);
-            for (const at of destNode.stream.getAudioTracks()) {
-              tracks.push(at);
-            }
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+          }
+          const srcNode = audioCtx.createMediaElementSource(recVideo);
+          const destNode = audioCtx.createMediaStreamDestination();
+          srcNode.connect(destNode);
+          for (const at of destNode.stream.getAudioTracks()) {
+            tracks.push(at);
           }
         } catch {
           // Gracefully degrade to video-only if audio capture is restricted
