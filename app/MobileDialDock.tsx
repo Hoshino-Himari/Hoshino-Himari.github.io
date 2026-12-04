@@ -5,6 +5,7 @@ import CameraDial from './CameraDial';
 import { ASPECT_PRESETS, isCropDefault, type AspectPresetId, type CropState } from './crop-utils';
 import { LIGHT_LEAK_STYLES, type LightLeakStyle, type ShaderAdjustments } from './lut-engine';
 import { CATEGORY_LIST, type LutPreset, type PresetCategory } from './lut-presets';
+import { getSliderResetValue } from './slider-defaults';
 import type {
   FrameStyle,
   WatermarkColor,
@@ -573,11 +574,8 @@ export default function MobileDialDock({
   const selectedFilmSpec = FILM_TOOLS.find((t) => t.id === activeFilmTool) ?? FILM_TOOLS[0];
 
   const getFilmDefault = (id: FilmToolId): number => {
-    if (id === 'grain') return selectedPreset.defaultGrain ?? selectedPreset.recipe?.defaultGrain ?? 0;
     if (id === 'grainSize') return 35;
-    if (id === 'halation') return selectedPreset.defaultHalation ?? selectedPreset.recipe?.defaultHalation ?? 0;
-    if (id === 'vignette') return selectedPreset.defaultVignette ?? selectedPreset.recipe?.defaultVignette ?? 0;
-    return 0;
+    return getSliderResetValue(id, selectedPreset, 0);
   };
 
   const navItems: { id: MobileTabId; label: string }[] = [
@@ -1013,7 +1011,7 @@ export default function MobileDialDock({
                     : tool.id === 'grainSize'
                       ? adjustments.grainSize !== 35
                       : tool.key
-                        ? adjustments[tool.key] > 0
+                        ? adjustments[tool.key] !== getFilmDefault(tool.id)
                         : false;
                 return (
                   <button

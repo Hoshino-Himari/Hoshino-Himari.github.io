@@ -589,9 +589,15 @@ export function parseCubeLut(content: string, fallbackTitle = 'Custom LUT'): Lut
     if (/^[+-]?(\d+\.?\d*|\.\d+)/.test(line)) {
       const parts = line.split(/\s+/);
       if (parts.length >= 3) {
-        const r = (parseFloat(parts[0]) - domainMin[0]) / Math.max(1e-6, domainMax[0] - domainMin[0]);
-        const g = (parseFloat(parts[1]) - domainMin[1]) / Math.max(1e-6, domainMax[1] - domainMin[1]);
-        const b = (parseFloat(parts[2]) - domainMin[2]) / Math.max(1e-6, domainMax[2] - domainMin[2]);
+        const rawR = parseFloat(parts[0]);
+        const rawG = parseFloat(parts[1]);
+        const rawB = parseFloat(parts[2]);
+        if (!Number.isFinite(rawR) || !Number.isFinite(rawG) || !Number.isFinite(rawB)) {
+          throw new Error('INVALID_CUBE_FILE');
+        }
+        const r = (rawR - domainMin[0]) / Math.max(1e-6, domainMax[0] - domainMin[0]);
+        const g = (rawG - domainMin[1]) / Math.max(1e-6, domainMax[1] - domainMin[1]);
+        const b = (rawB - domainMin[2]) / Math.max(1e-6, domainMax[2] - domainMin[2]);
         values.push(clamp01(r), clamp01(g), clamp01(b));
       }
     }
@@ -605,9 +611,10 @@ export function parseCubeLut(content: string, fallbackTitle = 'Custom LUT'): Lut
 }
 
 /**
- * Evaluate the exact same color adjustments as the WebGL shader on a single RGB triplet,
- * so exported .cube LUTs include all user slider adjustments (Exposure, Contrast, Highlights,
- * Shadows, Temp, Tint, Saturation, Fade, LUT Intensity).
+ * Evaluate the same *color* adjustments as the WebGL shader on a single RGB triplet
+ * (Exposure, Contrast, Highlights, Shadows, Temp, Tint, Saturation, Fade, LUT Intensity, HSL).
+ * Spatial / film looks (grain, halation, vignette, light leak, beauty, clarity, sharpen) are
+ * not representable in a 3D LUT and are omitted from exported .cube files.
  */
 export function applyAdjustmentsToRgb(
   r0: number,

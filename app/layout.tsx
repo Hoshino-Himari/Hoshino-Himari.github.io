@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Noto_Sans_TC, Playfair_Display } from 'next/font/google';
 import './globals.css';
 
@@ -18,8 +18,10 @@ export const metadata: Metadata = {
   metadataBase: new URL('https://hoshino-himari.github.io'),
   title: '濾光室 Filterroom｜專業 3D LUT 電影底片修圖工作台',
   description:
-    'WebGL GPU 即時加速、40+ 款電影感與底片模擬 3D LUT（.cube），支援匯入與匯出 .cube、批次修圖打包下載、照片拼貼、底片顆粒光暈與拍立得相框。所有照片只在你的裝置本機處理。',
+    'WebGL GPU 即時加速、46 款電影感與底片模擬 3D LUT（.cube），支援匯入與匯出 .cube、批次修圖打包下載、照片拼貼、底片顆粒光暈與拍立得相框。所有照片只在你的裝置本機處理。',
   manifest: '/manifest.json',
+  robots: { index: true, follow: true },
+  alternates: { canonical: '/' },
   icons: {
     icon: [
       { url: '/favicon.svg?v=2', type: 'image/svg+xml' },
@@ -37,7 +39,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: '濾光室 Filterroom｜專業 3D LUT 電影底片修圖工作台',
     description:
-      'WebGL 即時調色、40+ 款底片與電影 3D LUT、照片拼貼、支援 .cube 匯入匯出與批次打包下載，免登入、無浮水印、照片不上傳。',
+      'WebGL 即時調色、46 款底片與電影 3D LUT、照片拼貼、支援 .cube 匯入匯出與批次打包下載，免登入、無浮水印、照片不上傳。',
     type: 'website',
     locale: 'zh_TW',
     images: [
@@ -55,6 +57,10 @@ export const metadata: Metadata = {
     description: 'WebGL 即時調色、支援 .cube 3D LUT、照片拼貼與批次修圖，照片完全本機處理。',
     images: ['/og-image.png'],
   },
+};
+
+export const viewport: Viewport = {
+  themeColor: '#0b0c0e',
 };
 
 export default function RootLayout({

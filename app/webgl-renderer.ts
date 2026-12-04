@@ -782,10 +782,47 @@ export class WebGLLutRenderer {
   private currentLutSize = 17;
   private currentSource: CanvasImageSource | null = null;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
+  private disposed = false;
+  private readonly onContextLost = (e: Event) => {
+    e.preventDefault();
+    this.gl = null;
+    this.program = null;
+    this.imgTex = null;
+    this.lutTex = null;
+    this.currentSource = null;
+    this.currentLutKey = '';
+    this.uniforms = {};
+  };
+  private readonly onContextRestored = () => {
+    if (!this.disposed) this.initGL();
+  };
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
+    this.canvas.addEventListener('webglcontextlost', this.onContextLost, false);
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestored, false);
     this.initGL();
+  }
+
+  public dispose() {
+    this.disposed = true;
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost, false);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored, false);
+    const gl = this.gl;
+    if (gl) {
+      if (this.imgTex) gl.deleteTexture(this.imgTex);
+      if (this.lutTex) gl.deleteTexture(this.lutTex);
+      if (this.program) gl.deleteProgram(this.program);
+      const lose = gl.getExtension('WEBGL_lose_context');
+      lose?.loseContext();
+    }
+    this.gl = null;
+    this.program = null;
+    this.imgTex = null;
+    this.lutTex = null;
+    this.currentSource = null;
+    this.currentLutKey = '';
+    this.uniforms = {};
   }
 
   public isWebGLReady(): boolean {
@@ -824,13 +861,23 @@ export class WebGLLutRenderer {
 
     const vs = compile(gl.VERTEX_SHADER, VERTEX_SHADER);
     const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
-    if (!vs || !fs) return;
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return;
+    }
 
     const prog = gl.createProgram();
-    if (!prog) return;
+    if (!prog) {
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return;
+    }
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       gl.deleteProgram(prog);
       return;
@@ -1468,6 +1515,7 @@ export function computeHistogram(sourceCanvas: HTMLCanvasElement, bins = 48): Hi
     luma: new Array(bins).fill(0),
   };
   if (!ctx || sourceCanvas.width === 0 || sourceCanvas.height === 0) return empty;
+  ctx.imageSmoothingEnabled = false;
   ctx.drawImage(sourceCanvas, 0, 0, 96, 96);
   const data = ctx.getImageData(0, 0, 96, 96).data;
   const r = new Array<number>(bins).fill(0);
@@ -1488,7 +1536,7 @@ export function computeHistogram(sourceCanvas: HTMLCanvasElement, bins = 48): Hi
   }
 
   let maxVal = 1;
-  for (let i = 1; i < bins - 1; i += 1) {
+  for (let i = 0; i < bins; i += 1) {
     maxVal = Math.max(maxVal, r[i], g[i], b[i], luma[i]);
   }
   const norm = (arr: number[]) => arr.map((v) => Math.min(1, v / maxVal));
@@ -1989,4 +2037,35 @@ export async function saveImageBlobsToDevice(
 export async function loadImageFile(file: File): Promise<{ bitmap: ImageBitmap; width: number; height: number }> {
   const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
   return { bitmap, width: bitmap.width, height: bitmap.height };
+}
+
+/** Fast alpha probe on a (usually already downscaled) canvas. */
+export function canvasHasAlpha(canvas: HTMLCanvasElement, threshold = 250): boolean {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || canvas.width === 0 || canvas.height === 0) return false;
+  try {
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const step = Math.max(4, Math.floor(data.length / 80_000) * 4);
+    for (let i = 3; i < data.length; i += step) {
+      if (data[i] < threshold) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+let sharedExportCanvas: HTMLCanvasElement | null = null;
+let sharedExportRenderer: WebGLLutRenderer | null = null;
+
+export function getSharedExportRenderer(): { canvas: HTMLCanvasElement; renderer: WebGLLutRenderer } {
+  if (!sharedExportCanvas) sharedExportCanvas = document.createElement('canvas');
+  if (!sharedExportRenderer) sharedExportRenderer = new WebGLLutRenderer(sharedExportCanvas);
+  return { canvas: sharedExportCanvas, renderer: sharedExportRenderer };
+}
+
+export function disposeSharedExportRenderer() {
+  sharedExportRenderer?.dispose();
+  sharedExportRenderer = null;
+  sharedExportCanvas = null;
 }
