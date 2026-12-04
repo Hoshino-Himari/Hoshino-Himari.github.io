@@ -34,6 +34,7 @@ import {
   type GridLayoutSpec,
 } from './collage-engine';
 import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
+import { COLLAGE_FILE_ACCEPT, WATERMARK_FILE_ACCEPT } from './media-utils';
 
 type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
 type MobileStyleDialKey = 'padding' | 'gap' | 'radius';
@@ -1663,9 +1664,11 @@ export function CollageStudio({
           <input
             ref={addInputRef}
             type="file"
-            accept="image/*,video/mp4,video/quicktime,video/webm"
+            accept={COLLAGE_FILE_ACCEPT}
             multiple
             className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
             onChange={(e) => {
               if (e.target.files && e.target.files.length > 0) {
                 void onAddFiles(e.target.files);
@@ -1676,8 +1679,10 @@ export function CollageStudio({
           <input
             ref={pipFileInputRef}
             type="file"
-            accept="image/*"
+            accept={WATERMARK_FILE_ACCEPT}
             className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
             onChange={(e) => {
               const file = e.target.files?.[0];
               if (file) {

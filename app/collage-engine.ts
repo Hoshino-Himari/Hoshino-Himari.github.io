@@ -108,7 +108,7 @@ function renderGradedVideoFrame(
     if (!sharedVideoGeomCanvas) {
       sharedVideoGeomCanvas = document.createElement('canvas');
     }
-    const geom = renderGeometryCanvas(videoEl, vw, vh, grade.crop, false, sharedVideoGeomCanvas);
+    const geom = renderGeometryCanvas(videoEl, vw, vh, grade.crop, true, sharedVideoGeomCanvas);
     const gScale = Math.min(1, maxEdge / Math.max(1, geom.width, geom.height));
     src = geom;
     w = Math.max(2, Math.round(geom.width * gScale));

@@ -25,9 +25,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Build static site
+      - name: Lint, typecheck, test, build
         run: |
           npm ci
+          npm run lint
+          npm run typecheck
+          npm test
           npm run build
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

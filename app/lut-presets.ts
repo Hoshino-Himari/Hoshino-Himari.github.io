@@ -66,8 +66,9 @@ export type LutPreset = {
 };
 
 /**
- * 35 real-world film & cinema 3D LUTs resampled to 17×17×17 .cube from
- * YahiaAngelo/Film-Luts (G'MIC / Pat David Film Emulation Collection, MIT License).
+ * 46 built-in looks: 37 real-world film & cinema 3D LUTs resampled to 17×17×17
+ * .cube (YahiaAngelo/Film-Luts / G'MIC / Pat David, MIT License; slaycamera CC-BY-4.0;
+ * FujifilmCameraProfiles) plus 9 baked cinematic/portrait recipes.
  */
 export const BUILTIN_PRESETS: LutPreset[] = [
   // ===================== 底片模擬 (Film) =====================
@@ -834,7 +835,24 @@ export const BUILTIN_PRESETS: LutPreset[] = [
 // Memory cache + inflight deduplication for lazily fetched .cube 3D LUTs
 const lutCache = new Map<string, Lut3D>();
 const lutInflight = new Map<string, Promise<Lut3D>>();
+const lutFailed = new Set<string>();
 const IDENTITY_LUT = createIdentityLut(17);
+
+export class LutLoadError extends Error {
+  readonly presetId: string;
+  readonly presetName: string;
+
+  constructor(presetId: string, presetName: string, message?: string) {
+    super(message ?? `LUT_LOAD_FAILED:${presetId}`);
+    this.name = 'LutLoadError';
+    this.presetId = presetId;
+    this.presetName = presetName;
+  }
+}
+
+export function didPresetLutFail(presetId: string): boolean {
+  return lutFailed.has(presetId);
+}
 
 export function getCachedPresetLut(preset: LutPreset): Lut3D | null {
   if (preset.customLut) return preset.customLut;
@@ -868,12 +886,15 @@ export async function loadPresetLut(preset: LutPreset): Promise<Lut3D> {
     .then((text) => {
       const parsed = parseCubeLut(text, preset.nameEn);
       lutCache.set(preset.id, parsed);
+      lutFailed.delete(preset.id);
       lutInflight.delete(preset.id);
       return parsed;
     })
-    .catch(() => {
+    .catch((err: unknown) => {
       lutInflight.delete(preset.id);
-      return IDENTITY_LUT;
+      lutFailed.add(preset.id);
+      if (err instanceof LutLoadError) throw err;
+      throw new LutLoadError(preset.id, preset.name, err instanceof Error ? err.message : undefined);
     });
 
   lutInflight.set(preset.id, promise);

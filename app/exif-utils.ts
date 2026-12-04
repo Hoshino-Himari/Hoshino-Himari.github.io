@@ -1,7 +1,8 @@
 /**
- * Zero-dependency browser JPEG EXIF parser.
- * Reads only the first 128 KB of a JPEG File to extract camera Make/Model,
+ * Zero-dependency EXIF parser for JPEG APP1 and PNG eXIf.
+ * Reads the first 512 KB of a File to extract camera Make/Model,
  * FocalLength, FNumber, ExposureTime, ISO, and DateTimeOriginal.
+ * WebP / HEIC / AVIF camera tags are not parsed.
  */
 
 export type PhotoExif = {
@@ -62,100 +63,135 @@ function parseIfd(
   return map;
 }
 
-export async function parseJpegExif(file: File): Promise<PhotoExif | undefined> {
+function finalizeExif(exif: PhotoExif): PhotoExif | undefined {
+  const hasAny = Boolean(
+    exif.make ||
+      exif.model ||
+      exif.focalLength ||
+      exif.fNumber ||
+      exif.exposureTime ||
+      exif.iso ||
+      exif.dateTimeOriginal,
+  );
+  return hasAny ? exif : undefined;
+}
+
+export function parseTiffExif(view: DataView, tiffStart: number): PhotoExif | undefined {
+  if (tiffStart + 8 > view.byteLength) return undefined;
+  const byteOrder = view.getUint16(tiffStart, false);
+  const littleEndian = byteOrder === 0x4949; // 'II'
+  if (!littleEndian && byteOrder !== 0x4d4d) return undefined;
+  if (view.getUint16(tiffStart + 2, littleEndian) !== 42) return undefined;
+
+  const firstIfdOffset = view.getUint32(tiffStart + 4, littleEndian);
+  const ifd0 = parseIfd(view, tiffStart, firstIfdOffset, littleEndian);
+
+  const exif: PhotoExif = {};
+  const makeEntry = ifd0.get(0x010f);
+  if (makeEntry) exif.make = readAscii(view, makeEntry.valueOffset, makeEntry.count);
+  const modelEntry = ifd0.get(0x0110);
+  if (modelEntry) exif.model = readAscii(view, modelEntry.valueOffset, modelEntry.count);
+
+  const exifPtrEntry = ifd0.get(0x8769);
+  if (exifPtrEntry && exifPtrEntry.valueOffset + 4 <= view.byteLength) {
+    const exifIfdOffset = view.getUint32(exifPtrEntry.valueOffset, littleEndian);
+    const exifIfd = parseIfd(view, tiffStart, exifIfdOffset, littleEndian);
+
+    const expEntry = exifIfd.get(0x829a);
+    if (expEntry) exif.exposureTime = readRational(view, expEntry.valueOffset, littleEndian);
+
+    const fEntry = exifIfd.get(0x829d);
+    if (fEntry) exif.fNumber = readRational(view, fEntry.valueOffset, littleEndian);
+
+    const isoEntry = exifIfd.get(0x8827);
+    if (isoEntry && isoEntry.valueOffset + 2 <= view.byteLength) {
+      exif.iso =
+        isoEntry.type === 3
+          ? view.getUint16(isoEntry.valueOffset, littleEndian)
+          : view.getUint32(isoEntry.valueOffset, littleEndian);
+    }
+
+    const dtEntry = exifIfd.get(0x9003) ?? ifd0.get(0x0132);
+    if (dtEntry) exif.dateTimeOriginal = readAscii(view, dtEntry.valueOffset, dtEntry.count);
+
+    const flEntry = exifIfd.get(0x920a);
+    if (flEntry) exif.focalLength = readRational(view, flEntry.valueOffset, littleEndian);
+
+    const fl35Entry = exifIfd.get(0xa405);
+    if (fl35Entry && fl35Entry.valueOffset + 2 <= view.byteLength) {
+      exif.focalLength35 = view.getUint16(fl35Entry.valueOffset, littleEndian);
+    }
+  }
+
+  return finalizeExif(exif);
+}
+
+function parseJpegExifFromView(view: DataView): PhotoExif | undefined {
+  if (view.byteLength < 12) return undefined;
+  if (view.getUint16(0, false) !== 0xffd8) return undefined;
+
+  let offset = 2;
+  while (offset + 4 < view.byteLength) {
+    const marker = view.getUint16(offset, false);
+    offset += 2;
+    if (marker === 0xffe1) {
+      const segLen = view.getUint16(offset, false);
+      const exifHeaderOffset = offset + 2;
+      if (exifHeaderOffset + 6 <= view.byteLength && readAscii(view, exifHeaderOffset, 4) === 'Exif') {
+        return parseTiffExif(view, exifHeaderOffset + 6);
+      }
+      offset += segLen;
+    } else if ((marker & 0xff00) !== 0xff00) {
+      break;
+    } else if (marker === 0xffda || marker === 0xffd9) {
+      break;
+    } else {
+      const len = view.getUint16(offset, false);
+      if (len < 2) break;
+      offset += len;
+    }
+  }
+  return undefined;
+}
+
+function parsePngExifFromView(view: DataView): PhotoExif | undefined {
+  if (view.byteLength < 16) return undefined;
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let i = 0; i < 8; i += 1) {
+    if (view.getUint8(i) !== sig[i]) return undefined;
+  }
+  let offset = 8;
+  while (offset + 12 <= view.byteLength) {
+    const length = view.getUint32(offset, false);
+    const type = readAscii(view, offset + 4, 4);
+    const dataStart = offset + 8;
+    if (dataStart + length + 4 > view.byteLength) break;
+    if (type === 'eXIf' && length >= 8) {
+      const tiffBytes = new Uint8Array(view.buffer, view.byteOffset + dataStart, length);
+      return parseTiffExif(new DataView(tiffBytes.buffer, tiffBytes.byteOffset, tiffBytes.byteLength), 0);
+    }
+    if (type === 'IEND') break;
+    offset = dataStart + length + 4;
+  }
+  return undefined;
+}
+
+const EXIF_HEAD_BYTES = 512 * 1024;
+
+export async function parsePhotoExif(file: File): Promise<PhotoExif | undefined> {
   try {
-    const slice = file.slice(0, 128 * 1024);
+    const slice = file.slice(0, EXIF_HEAD_BYTES);
     const buf = await slice.arrayBuffer();
     const view = new DataView(buf);
-    if (view.byteLength < 12) return undefined;
-    // Check JPEG SOI marker 0xFFD8
-    if (view.getUint16(0, false) !== 0xffd8) return undefined;
-
-    let offset = 2;
-    while (offset + 4 < view.byteLength) {
-      const marker = view.getUint16(offset, false);
-      offset += 2;
-      if (marker === 0xffe1) {
-        // APP1 segment
-        const segLen = view.getUint16(offset, false);
-        const exifHeaderOffset = offset + 2;
-        if (
-          exifHeaderOffset + 6 <= view.byteLength &&
-          readAscii(view, exifHeaderOffset, 4) === 'Exif'
-        ) {
-          const tiffStart = exifHeaderOffset + 6;
-          if (tiffStart + 8 > view.byteLength) return undefined;
-          const byteOrder = view.getUint16(tiffStart, false);
-          const littleEndian = byteOrder === 0x4949; // 'II'
-          if (!littleEndian && byteOrder !== 0x4d4d) return undefined;
-          if (view.getUint16(tiffStart + 2, littleEndian) !== 42) return undefined;
-
-          const firstIfdOffset = view.getUint32(tiffStart + 4, littleEndian);
-          const ifd0 = parseIfd(view, tiffStart, firstIfdOffset, littleEndian);
-
-          const exif: PhotoExif = {};
-          const makeEntry = ifd0.get(0x010f);
-          if (makeEntry) exif.make = readAscii(view, makeEntry.valueOffset, makeEntry.count);
-          const modelEntry = ifd0.get(0x0110);
-          if (modelEntry) exif.model = readAscii(view, modelEntry.valueOffset, modelEntry.count);
-
-          const exifPtrEntry = ifd0.get(0x8769);
-          if (exifPtrEntry && exifPtrEntry.valueOffset + 4 <= view.byteLength) {
-            const exifIfdOffset = view.getUint32(exifPtrEntry.valueOffset, littleEndian);
-            const exifIfd = parseIfd(view, tiffStart, exifIfdOffset, littleEndian);
-
-            const expEntry = exifIfd.get(0x829a);
-            if (expEntry) exif.exposureTime = readRational(view, expEntry.valueOffset, littleEndian);
-
-            const fEntry = exifIfd.get(0x829d);
-            if (fEntry) exif.fNumber = readRational(view, fEntry.valueOffset, littleEndian);
-
-            const isoEntry = exifIfd.get(0x8827);
-            if (isoEntry && isoEntry.valueOffset + 2 <= view.byteLength) {
-              exif.iso =
-                isoEntry.type === 3
-                  ? view.getUint16(isoEntry.valueOffset, littleEndian)
-                  : view.getUint32(isoEntry.valueOffset, littleEndian);
-            }
-
-            const dtEntry = exifIfd.get(0x9003) ?? ifd0.get(0x0132);
-            if (dtEntry) exif.dateTimeOriginal = readAscii(view, dtEntry.valueOffset, dtEntry.count);
-
-            const flEntry = exifIfd.get(0x920a);
-            if (flEntry) exif.focalLength = readRational(view, flEntry.valueOffset, littleEndian);
-
-            const fl35Entry = exifIfd.get(0xa405);
-            if (fl35Entry && fl35Entry.valueOffset + 2 <= view.byteLength) {
-              exif.focalLength35 = view.getUint16(fl35Entry.valueOffset, littleEndian);
-            }
-          }
-
-          const hasAny = Boolean(
-            exif.make ||
-              exif.model ||
-              exif.focalLength ||
-              exif.fNumber ||
-              exif.exposureTime ||
-              exif.iso ||
-              exif.dateTimeOriginal,
-          );
-          return hasAny ? exif : undefined;
-        }
-        offset += segLen;
-      } else if ((marker & 0xff00) !== 0xff00) {
-        break;
-      } else if (marker === 0xffda || marker === 0xffd9) {
-        break;
-      } else {
-        const len = view.getUint16(offset, false);
-        if (len < 2) break;
-        offset += len;
-      }
-    }
+    return parseJpegExifFromView(view) ?? parsePngExifFromView(view);
   } catch {
     return undefined;
   }
-  return undefined;
+}
+
+/** @deprecated Use parsePhotoExif — kept as an alias. */
+export async function parseJpegExif(file: File): Promise<PhotoExif | undefined> {
+  return parsePhotoExif(file);
 }
 
 export function formatExifCamera(exif?: PhotoExif): string {

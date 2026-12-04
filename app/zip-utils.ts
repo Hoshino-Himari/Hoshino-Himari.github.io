@@ -1,12 +1,23 @@
 /**
  * Minimal zero-dependency ZIP Store archiver for instant client-side batch download.
  * JPEG/PNG/WebP are already compressed, so ZIP Store (method 0) is faster and lossless.
+ * Classic ZIP32 only — archives that would exceed 4 GiB are rejected instead of writing a corrupt file.
  */
 
 export type ZipEntry = {
   name: string;
   data: Uint8Array;
 };
+
+export class ZipTooLargeError extends Error {
+  constructor(message = 'ZIP_TOO_LARGE') {
+    super(message);
+    this.name = 'ZipTooLargeError';
+  }
+}
+
+/** ZIP32 unsigned 32-bit size/offset limit (exclusive). */
+export const ZIP32_MAX_BYTES = 0xffffffff;
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -28,7 +39,29 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+export function estimateZipStoreSize(entries: ZipEntry[]): number {
+  const encoder = new TextEncoder();
+  let total = 22; // EOCD
+  for (const entry of entries) {
+    const nameLen = encoder.encode(entry.name).length;
+    total += 30 + nameLen + entry.data.length + 46 + nameLen;
+  }
+  return total;
+}
+
+export function zipWouldOverflow(entries: ZipEntry[]): boolean {
+  if (entries.length > 0xffff) return true;
+  for (const entry of entries) {
+    if (entry.data.length > ZIP32_MAX_BYTES) return true;
+  }
+  return estimateZipStoreSize(entries) > ZIP32_MAX_BYTES;
+}
+
 export function buildZipBlob(entries: ZipEntry[]): Blob {
+  if (zipWouldOverflow(entries)) {
+    throw new ZipTooLargeError('批次 ZIP 超過 4GB 上限，請改成分批下載或改用 JPG');
+  }
+
   const encoder = new TextEncoder();
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
@@ -36,7 +69,10 @@ export function buildZipBlob(entries: ZipEntry[]): Blob {
 
   const now = new Date();
   const dosTime = ((now.getHours() & 0x1f) << 11) | ((now.getMinutes() & 0x3f) << 5) | ((now.getSeconds() >> 1) & 0x1f);
-  const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) | (((now.getMonth() + 1) & 0x0f) << 5) | (now.getDate() & 0x1f);
+  const dosDate =
+    (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((now.getMonth() + 1) & 0x0f) << 5) |
+    (now.getDate() & 0x1f);
 
   for (const entry of entries) {
     const nameBytes = encoder.encode(entry.name);
@@ -47,9 +83,9 @@ export function buildZipBlob(entries: ZipEntry[]): Blob {
     const local = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(local.buffer);
     lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);      // version needed
-    lv.setUint16(6, 0x0800, true);  // UTF-8 filename flag
-    lv.setUint16(8, 0, true);       // store (no compression)
+    lv.setUint16(4, 20, true); // version needed
+    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+    lv.setUint16(8, 0, true); // store (no compression)
     lv.setUint16(10, dosTime, true);
     lv.setUint16(12, dosDate, true);
     lv.setUint32(14, crc, true);
@@ -99,10 +135,5 @@ export function buildZipBlob(entries: ZipEntry[]): Blob {
   ev.setUint32(16, offset, true);
   ev.setUint16(20, 0, true);
 
-  const blobParts: BlobPart[] = [
-    ...localParts.map((u) => new Uint8Array(u)),
-    ...centralParts.map((u) => new Uint8Array(u)),
-    new Uint8Array(eocd),
-  ];
-  return new Blob(blobParts, { type: 'application/zip' });
+  return new Blob([...localParts, ...centralParts, eocd] as BlobPart[], { type: 'application/zip' });
 }

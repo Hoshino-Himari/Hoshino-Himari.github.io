@@ -1,11 +1,13 @@
 {
   "name": "濾光室 Filterroom",
   "short_name": "濾光室",
-  "description": "專業 3D LUT 電影底片修圖與照片拼貼工作台",
+  "description": "專業 3D LUT 電影底片修圖與動態拼貼工作台，100% 本機離線處理。",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#0e1015",
-  "theme_color": "#14171f",
+  "orientation": "portrait-primary",
+  "background_color": "#0b0c0e",
+  "theme_color": "#0b0c0e",
   "icons": [
     {
       "src": "/icon-192.png",

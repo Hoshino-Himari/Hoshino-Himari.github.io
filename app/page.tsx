@@ -49,9 +49,19 @@ import {
 import {
   formatExifQuartzDate,
   formatExifSummary,
-  parseJpegExif,
+  parsePhotoExif,
   type PhotoExif,
 } from './exif-utils';
+import {
+  PHOTO_FILE_ACCEPT,
+  WATERMARK_FILE_ACCEPT,
+  describeHeicRejection,
+  isHeicFile,
+  isSupportedImageFile,
+  isVideoFile,
+} from './media-utils';
+import { splitByMediaType, formatSkippedVideosToast } from './export-selection';
+import { getSliderResetValue, isSliderChanged } from './slider-defaults';
 import {
   DEFAULT_SHADER_ADJUSTMENTS,
   exportCubeLutString,
@@ -69,17 +79,21 @@ import {
   getPresetLut,
   getSampleCategoryForPreset,
   loadPresetLut,
+  LutLoadError,
   type LutPreset,
   type PresetCategory,
   type SampleCategory,
 } from './lut-presets';
 import {
+  canvasHasAlpha,
   canvasToBlob,
   composeFramedCanvas,
   computeHistogram,
   DEFAULT_WATERMARK,
+  disposeSharedExportRenderer,
   formatQuartzDate,
   getRelightRadii,
+  getSharedExportRenderer,
   isMobilePhotoShareEnv,
   loadImageFile,
   saveImageBlobsToDevice,
@@ -92,7 +106,7 @@ import {
   type WatermarkSettings,
 } from './webgl-renderer';
 import { useHorizontalScroll } from './use-horizontal-scroll';
-import { buildZipBlob, type ZipEntry } from './zip-utils';
+import { buildZipBlob, ZipTooLargeError, type ZipEntry } from './zip-utils';
 import {
   detectFaceGeometry,
   EMPTY_FACE_GEOMETRY,
@@ -121,7 +135,6 @@ const SHORTCUT_ITEMS: { keys: string[]; desc: string }[] = [
   { keys: ['?'], desc: '顯示 / 關閉快捷鍵說明' },
 ];
 
-const SUPPORTED_IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 
 type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
 type InspectorTab = 'color' | 'beauty' | 'crop' | 'film' | 'export';
@@ -171,6 +184,7 @@ type PhotoItem = {
   preview: HTMLCanvasElement;
   thumb: HTMLCanvasElement;
   thumbUrl: string;
+  hasAlpha?: boolean;
   isSample?: boolean;
   sampleCategory?: SampleCategory;
   selected?: boolean;
@@ -442,6 +456,7 @@ export default function Home() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mobileExportMenuOpen, setMobileExportMenuOpen] = useState(false);
   const [mobileMoreMenuOpen, setMobileMoreMenuOpen] = useState(false);
+  const [desktopBatchMenuOpen, setDesktopBatchMenuOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTabId>('lut');
   const [mobileBatchOpen, setMobileBatchOpen] = useState(false);
   const [canPickDirectory, setCanPickDirectory] = useState(false);
@@ -600,8 +615,20 @@ export default function Home() {
       window.cancelAnimationFrame(raf);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (historyDebounceRef.current) window.clearTimeout(historyDebounceRef.current);
+      mainRenderer.dispose();
+      thumbRendererRef.current?.dispose();
+      glRendererRef.current = null;
+      thumbRendererRef.current = null;
+      disposeSharedExportRenderer();
     };
   }, []);
+
+  const gpuWarnedRef = useRef(false);
+  useEffect(() => {
+    if (gpuActive || gpuWarnedRef.current) return;
+    gpuWarnedRef.current = true;
+    showToast('此裝置無法使用 WebGL，已改 CPU 預覽；人像美顏需要 WebGL', 6000);
+  }, [gpuActive, showToast]);
 
   // Auto-scroll active photo thumbnail into view when switching photos
   useEffect(() => {
@@ -1125,6 +1152,7 @@ export default function Home() {
         if (item.kind === 'file' && item.type.startsWith('image/')) {
           const f = item.getAsFile();
           if (f) {
+            if (isHeicFile(f)) continue;
             const ext = f.type.includes('png') ? 'png' : f.type.includes('webp') ? 'webp' : 'jpg';
             const named =
               f.name && f.name !== 'image.png'
@@ -1147,13 +1175,19 @@ export default function Home() {
   useEffect(() => {
     if (getCachedPresetLut(selectedPreset) || !selectedPreset.lutUrl) return;
     let cancelled = false;
-    void loadPresetLut(selectedPreset).then(() => {
-      if (!cancelled) setLutCacheVersion((v) => v + 1);
-    });
+    void loadPresetLut(selectedPreset)
+      .then(() => {
+        if (!cancelled) setLutCacheVersion((v) => v + 1);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        showToast(`濾鏡「${selectedPreset.name}」LUT 載入失敗，請檢查網路後再試`, 5000);
+        setLutCacheVersion((v) => v + 1);
+      });
     return () => {
       cancelled = true;
     };
-  }, [selectedPreset]);
+  }, [selectedPreset, showToast]);
 
   // After active LUT is ready, drip-feed remaining visible preset LUTs in batches of 3 via requestIdleCallback
   useEffect(() => {
@@ -1181,7 +1215,7 @@ export default function Home() {
       if (cancelled || cursor >= missing.length) return;
       const batch = missing.slice(cursor, cursor + BATCH_SIZE);
       cursor += BATCH_SIZE;
-      void Promise.all(batch.map((p) => loadPresetLut(p))).then(() => {
+      void Promise.all(batch.map((p) => loadPresetLut(p).catch(() => undefined))).then(() => {
         if (cancelled) return;
         setLutCacheVersion((v) => v + 1);
         if (cursor < missing.length) {
@@ -1192,7 +1226,11 @@ export default function Home() {
 
     const startAfterPrimary = async () => {
       if (selectedPreset.lutUrl && !getCachedPresetLut(selectedPreset)) {
-        await loadPresetLut(selectedPreset);
+        try {
+          await loadPresetLut(selectedPreset);
+        } catch {
+          // Selected LUT failure is toasted by the dedicated load effect.
+        }
       }
       if (!cancelled) {
         schedule(runNextBatch);
@@ -1753,13 +1791,10 @@ export default function Home() {
 
     const cubeFiles = files.filter((f) => f.name.toLowerCase().endsWith('.cube'));
     const nonCubeFiles = files.filter((f) => !f.name.toLowerCase().endsWith('.cube'));
-    const isVideoFile = (f: File) =>
-      f.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(f.name);
-    const videoFiles = nonCubeFiles.filter(isVideoFile);
-    const imageFiles = nonCubeFiles.filter(
-      (f) => !isVideoFile(f) && (f.type.startsWith('image/') || SUPPORTED_IMG_EXT.test(f.name)),
-    );
-    const unsupportedCount = nonCubeFiles.length - imageFiles.length - videoFiles.length;
+    const heicFiles = nonCubeFiles.filter(isHeicFile);
+    const videoFiles = nonCubeFiles.filter((f) => !isHeicFile(f) && isVideoFile(f));
+    const imageFiles = nonCubeFiles.filter(isSupportedImageFile);
+    const unsupportedCount = nonCubeFiles.length - imageFiles.length - videoFiles.length - heicFiles.length;
 
     // Import .cube LUTs (applies to active photo only)
     for (const cubeFile of cubeFiles) {
@@ -1792,9 +1827,11 @@ export default function Home() {
     }
 
     if (imageFiles.length === 0 && videoFiles.length === 0) {
-      if (unsupportedCount > 0) {
+      if (heicFiles.length > 0) {
+        showToast(`無法載入：${describeHeicRejection(heicFiles.length)}`, 6500);
+      } else if (unsupportedCount > 0) {
         showToast(
-          `無法匯入 ${unsupportedCount} 個不支援的檔案（請使用 JPG / PNG / WebP 或 MP4 / MOV / WebM）`,
+          `無法匯入 ${unsupportedCount} 個不支援的檔案（請使用 JPG / PNG / WebP / GIF / AVIF 或 MP4 / MOV / WebM；HEIC 請先轉檔）`,
           6000,
         );
       }
@@ -1822,7 +1859,7 @@ export default function Home() {
       try {
         const [{ bitmap, width, height }, exif] = await Promise.all([
           loadImageFile(file),
-          parseJpegExif(file),
+          parsePhotoExif(file),
         ]);
         const effScale = width * height > MAX_PIXELS ? Math.sqrt(MAX_PIXELS / (width * height)) : 1;
         const effW = Math.round(width * effScale);
@@ -1831,6 +1868,7 @@ export default function Home() {
         const previewEdge = imageFiles.length === 1 || loaded.length === 0 ? previewMaxEdge : BATCH_LIGHT_PREVIEW_EDGE;
         const preview = makeScaledCanvas(bitmap, width, height, previewEdge);
         const thumb = makeScaledCanvas(bitmap, width, height, THUMB_MAX_EDGE);
+        const hasAlpha = canvasHasAlpha(preview);
         const photoId = `photo-${Date.now()}-${nextIdRef.current++}`;
         const cleanName = file.name.replace(/\.[^.]+$/, '');
 
@@ -1857,7 +1895,8 @@ export default function Home() {
           height: effH,
           preview,
           thumb,
-          thumbUrl: thumb.toDataURL('image/jpeg', 0.85),
+          thumbUrl: hasAlpha ? thumb.toDataURL('image/png') : thumb.toDataURL('image/jpeg', 0.85),
+          hasAlpha,
           selected: true,
           presetId: basePreset.id,
           adjustments: createDefaultAdjustmentsForPreset(basePreset),
@@ -1954,6 +1993,7 @@ export default function Home() {
     const reasons: string[] = [];
     if (tooLargeCount > 0) reasons.push(`${tooLargeCount} 張照片超過 35 MB`);
     if (videoTooLargeCount > 0) reasons.push(`${videoTooLargeCount} 段影片超過 100 MB`);
+    if (heicFiles.length > 0) reasons.push(describeHeicRejection(heicFiles.length));
     if (unsupportedCount > 0) reasons.push(`${unsupportedCount} 個格式不支援`);
     if (decodeErrorCount > 0) reasons.push(`${decodeErrorCount} 個檔案解碼失敗`);
 
@@ -1977,6 +2017,10 @@ export default function Home() {
         });
       }
 
+      if (loaded.some((p) => p.hasAlpha) && exportFormat === 'image/jpeg') {
+        setExportFormat('image/png');
+        showToast('已偵測透明通道，輸出改為 PNG 以免透明變成黑底', 4500);
+      }
       if (reasons.length > 0) {
         showToast(`已載入 ${loaded.length} 張照片（${reasons.join('、')}）`, 6500);
       } else if (shouldSyncCollage) {
@@ -1988,7 +2032,7 @@ export default function Home() {
       }
     } else {
       showToast(
-        `照片載入失敗（${reasons.join('、') || '未知錯誤'}），請確認為 JPG / PNG / WebP 且單張不超過 35 MB`,
+        `照片載入失敗（${reasons.join('、') || '未知錯誤'}），請使用 JPG / PNG / WebP / GIF / AVIF（HEIC 請先轉檔）且單張不超過 35 MB`,
         6500,
       );
     }
@@ -2077,27 +2121,40 @@ export default function Home() {
   // Keyboard shortcuts: ←/→ photos, P pick, [/] LUT, C split compare, Space peek, Undo/Redo, +/-/0 zoom, ? help
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName ?? '';
+      const inputType = tag === 'INPUT' ? (el as HTMLInputElement).type : '';
+      const isTextField =
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        (tag === 'INPUT' && inputType !== 'range' && inputType !== 'checkbox' && inputType !== 'radio' && inputType !== 'button');
+      const isButton =
+        tag === 'BUTTON' || el?.getAttribute('role') === 'button' || Boolean(el?.closest('button'));
 
       if (e.key === 'Escape') {
-        if (lutGridOpen) setLutGridOpen(false);
-        if (shortcutsOpen) setShortcutsOpen(false);
+        setLutGridOpen(false);
+        setShortcutsOpen(false);
+        setMobileExportMenuOpen(false);
+        setMobileMoreMenuOpen(false);
+        setDesktopBatchMenuOpen(false);
         return;
       }
 
       const isMod = e.metaKey || e.ctrlKey;
       if (isMod && e.key.toLowerCase() === 'z') {
+        if (isTextField) return;
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
         return;
       }
       if (isMod && e.key.toLowerCase() === 'y') {
+        if (isTextField) return;
         e.preventDefault();
         handleRedo();
         return;
       }
+      if (isTextField) return;
       if (isMod || e.altKey) return;
 
       if (e.key === '?') {
@@ -2148,6 +2205,7 @@ export default function Home() {
       }
 
       if (e.code === 'Space') {
+        if (isButton) return;
         e.preventDefault();
         setPeekOriginal(true);
       } else if (e.key === '+' || e.key === '=') {
@@ -2484,8 +2542,7 @@ export default function Home() {
     }
     setBusyText(`正在套用調色並帶入 ${targets.length} 張照片至拼貼…`);
     try {
-      const tempCanvas = document.createElement('canvas');
-      const renderer = new WebGLLutRenderer(tempCanvas);
+      const { renderer } = getSharedExportRenderer();
       const nextItems: CollageItem[] = [];
       const MAX_COLLAGE_SRC_EDGE = 2400;
 
@@ -2522,7 +2579,7 @@ export default function Home() {
             gradedThumb.width = tw;
             gradedThumb.height = th;
             const tCtx = gradedThumb.getContext('2d');
-            if (tCtx) tCtx.drawImage(tempCanvas, 0, 0, tw, th);
+            if (tCtx) tCtx.drawImage(renderer.getCanvas(), 0, 0, tw, th);
 
             nextItems.push({
               ...vidItem,
@@ -2580,7 +2637,7 @@ export default function Home() {
           if (ctx) {
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(tempCanvas, 0, 0, outW, outH);
+            ctx.drawImage(renderer.getCanvas(), 0, 0, outW, outH);
           }
           nextItems.push(
             createCollageItemFromCanvas(
@@ -2623,10 +2680,12 @@ export default function Home() {
     const allFiles = Array.from(fileList);
     if (allFiles.length === 0) return;
 
-    const isVideoFile = (f: File) =>
-      f.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(f.name);
-    const videoFiles = allFiles.filter(isVideoFile);
-    const imageFiles = allFiles.filter((f) => !isVideoFile(f));
+    const heicFiles = allFiles.filter(isHeicFile);
+    const videoFiles = allFiles.filter((f) => !isHeicFile(f) && isVideoFile(f));
+    const imageFiles = allFiles.filter(isSupportedImageFile);
+    if (heicFiles.length > 0) {
+      showToast(describeHeicRejection(heicFiles.length), 5000);
+    }
 
     if (imageFiles.length > 0) {
       await handleFiles(imageFiles, { syncToCollage: true });
@@ -2811,8 +2870,7 @@ export default function Home() {
       const frameCtx = frameCanvas.getContext('2d');
 
       const geomCanvas = document.createElement('canvas');
-      const glCanvas = document.createElement('canvas');
-      const renderer = new WebGLLutRenderer(glCanvas);
+      const { canvas: glCanvas, renderer } = getSharedExportRenderer();
       const pFrame = target.frame ?? DEFAULT_PHOTO_FRAME;
       const needsFrame = pFrame.frameStyle !== 'none' || pFrame.dateStamp || !!pFrame.watermark?.enabled;
       const effDate = getEffectiveDateText(target);
@@ -2991,10 +3049,12 @@ export default function Home() {
       await handleExportDarkroomVideo(target);
       return;
     }
+    if (target.hasAlpha && exportFormat === 'image/jpeg') {
+      showToast('此圖含透明通道，JPG 會變成黑底；建議改用 PNG', 4500);
+    }
     setBusyText('正在輸出高畫質成品…');
     try {
-      const exportCanvas = document.createElement('canvas');
-      const renderer = new WebGLLutRenderer(exportCanvas);
+      const { canvas: exportCanvas, renderer } = getSharedExportRenderer();
       const { canvas: finalCanvas, preset: photoPreset } = await renderFullResolution(
         target,
         renderer,
@@ -3022,20 +3082,24 @@ export default function Home() {
       showToast('請先勾選至少一張要下載的照片');
       return;
     }
-    if (list.length === 1) {
-      await handleExportSingle(list[0]);
+    const { images, videos } = splitByMediaType(list);
+    if (images.length === 0) {
+      showToast(formatSkippedVideosToast(0, videos.length, '打包'));
+      return;
+    }
+    if (images.length === 1 && videos.length === 0) {
+      await handleExportSingle(images[0]);
       return;
     }
 
     const entries: ZipEntry[] = [];
-    const exportCanvas = document.createElement('canvas');
-    const renderer = new WebGLLutRenderer(exportCanvas);
+    const { canvas: exportCanvas, renderer } = getSharedExportRenderer();
     const ext = getFileExt();
 
     try {
-      for (let i = 0; i < list.length; i += 1) {
-        const photo = list[i];
-        setBusyText(`打包 ZIP 中 (${i + 1}/${list.length})…`);
+      for (let i = 0; i < images.length; i += 1) {
+        const photo = images[i];
+        setBusyText(`打包 ZIP 中 (${i + 1}/${images.length})…`);
         await new Promise((r) => setTimeout(r, 16));
         const { canvas: finalCanvas, preset: photoPreset } = await renderFullResolution(
           photo,
@@ -3054,12 +3118,16 @@ export default function Home() {
       const url = URL.createObjectURL(zipBlob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `filterroom_${list.length}photos.zip`;
+      a.download = `filterroom_${images.length}photos.zip`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
-      showToast(`已打包下載 ${list.length} 張修圖成品！`);
-    } catch {
-      showToast('批次匯出失敗，請再試一次', 5000);
+      showToast(formatSkippedVideosToast(images.length, videos.length, '已打包下載'));
+    } catch (err) {
+      if (err instanceof ZipTooLargeError) {
+        showToast(err.message, 6000);
+      } else {
+        showToast('批次匯出失敗，請再試一次', 5000);
+      }
     } finally {
       setBusyText('');
     }
@@ -3072,27 +3140,31 @@ export default function Home() {
       showToast('請先勾選至少一張要下載的照片');
       return;
     }
-    if (list.length === 1) {
-      await handleExportSingle(list[0]);
+    const { images, videos } = splitByMediaType(list);
+    if (images.length === 1 && videos.length === 0) {
+      await handleExportSingle(images[0]);
+      return;
+    }
+    if (images.length === 0 && videos.length === 1) {
+      await handleExportSingle(videos[0]);
       return;
     }
 
     const mobileShare = isMobilePhotoShareEnv();
-    if (!mobileShare) {
+    if (!mobileShare && images.length > 1) {
       showToast('開始逐張下載…若瀏覽器跳出詢問請允許「下載多個檔案」', 5000);
     }
-    const exportCanvas = document.createElement('canvas');
-    const renderer = new WebGLLutRenderer(exportCanvas);
+    const { canvas: exportCanvas, renderer } = getSharedExportRenderer();
     const ext = getFileExt();
 
     try {
       const rendered: { blob: Blob; filename: string }[] = [];
-      for (let i = 0; i < list.length; i += 1) {
-        const photo = list[i];
+      for (let i = 0; i < images.length; i += 1) {
+        const photo = images[i];
         setBusyText(
           mobileShare
-            ? `正在輸出成品 (${i + 1}/${list.length})…`
-            : `逐張下載中 (${i + 1}/${list.length})…`,
+            ? `正在輸出成品 (${i + 1}/${images.length})…`
+            : `逐張下載中 (${i + 1}/${images.length})…`,
         );
         const { canvas: finalCanvas, preset: photoPreset } = await renderFullResolution(
           photo,
@@ -3110,20 +3182,24 @@ export default function Home() {
           a.download = filename;
           a.click();
           setTimeout(() => URL.revokeObjectURL(url), 5000);
-          if (i < list.length - 1) {
+          if (i < images.length - 1) {
             await new Promise((r) => setTimeout(r, 300));
           }
         }
       }
-      if (mobileShare) {
+      if (mobileShare && rendered.length > 0) {
         const res = await saveImageBlobsToDevice(rendered);
         if (res === 'shared') {
           showToast(`已開啟系統分享，點「儲存 ${rendered.length} 張影像」即可存入相簿`);
         } else if (res === 'downloaded') {
           showToast(`已匯出完成 ${rendered.length} 張照片！`);
         }
-      } else {
-        showToast(`已逐張下載完成 ${list.length} 張照片！`);
+      } else if (images.length > 0) {
+        showToast(formatSkippedVideosToast(images.length, videos.length, '已逐張下載'));
+      }
+      for (let i = 0; i < videos.length; i += 1) {
+        showToast(`接著匯出影片（${i + 1}/${videos.length}）…`, 2500);
+        await handleExportSingle(videos[i]);
       }
     } catch {
       showToast('逐張下載失敗，請再試一次', 5000);
@@ -3141,6 +3217,11 @@ export default function Home() {
       showToast('請先勾選至少一張要儲存的照片');
       return;
     }
+    const { images, videos } = splitByMediaType(list);
+    if (images.length === 0) {
+      showToast(formatSkippedVideosToast(0, videos.length, '寫入資料夾'));
+      return;
+    }
 
     let dirHandle: FileSystemDirectoryHandleLike;
     try {
@@ -3151,14 +3232,13 @@ export default function Home() {
       return;
     }
 
-    const exportCanvas = document.createElement('canvas');
-    const renderer = new WebGLLutRenderer(exportCanvas);
+    const { canvas: exportCanvas, renderer } = getSharedExportRenderer();
     const ext = getFileExt();
 
     try {
-      for (let i = 0; i < list.length; i += 1) {
-        const photo = list[i];
-        setBusyText(`寫入資料夾 (${i + 1}/${list.length})…`);
+      for (let i = 0; i < images.length; i += 1) {
+        const photo = images[i];
+        setBusyText(`寫入資料夾 (${i + 1}/${images.length})…`);
         await new Promise((r) => setTimeout(r, 16));
         const { canvas: finalCanvas, preset: photoPreset } = await renderFullResolution(
           photo,
@@ -3172,7 +3252,12 @@ export default function Home() {
         await writable.write(blob);
         await writable.close();
       }
-      showToast(`已儲存 ${list.length} 張照片至「${dirHandle.name}」資料夾！`, 5000);
+      showToast(
+        videos.length > 0
+          ? `已儲存 ${images.length} 張照片至「${dirHandle.name}」；已略過 ${videos.length} 段影片`
+          : `已儲存 ${images.length} 張照片至「${dirHandle.name}」資料夾！`,
+        5000,
+      );
     } catch {
       showToast('寫入資料夾失敗，請改用逐張下載或 ZIP', 5000);
     } finally {
@@ -3182,16 +3267,24 @@ export default function Home() {
 
   // Export current look as a standard 33x33x33 .cube 3D LUT file
   const handleExportCube = async () => {
-    const lut = await loadPresetLut(selectedPreset);
-    const cubeStr = exportCubeLutString(lut, adjustments, `Filterroom_${selectedPreset.nameEn}`, 33);
-    const blob = new Blob([cubeStr], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Filterroom_${selectedPreset.id}.cube`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
-    showToast('已匯出標準 33×33×33 .cube 3D LUT 檔');
+    try {
+      const lut = await loadPresetLut(selectedPreset);
+      const cubeStr = exportCubeLutString(lut, adjustments, `Filterroom_${selectedPreset.nameEn}`, 33);
+      const blob = new Blob([cubeStr], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Filterroom_${selectedPreset.id}.cube`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast('已匯出色調 .cube（不含顆粒／光暈／美顏等空間效果）');
+    } catch (err) {
+      if (err instanceof LutLoadError) {
+        showToast(`濾鏡「${selectedPreset.name}」LUT 載入失敗，無法匯出 .cube`, 5000);
+      } else {
+        showToast('匯出 .cube 失敗，請再試一次', 4000);
+      }
+    }
   };
 
   const handleCropPointerDown = (e: PointerEvent<HTMLElement>, handle: CropHandle) => {
@@ -3394,12 +3487,15 @@ export default function Home() {
               className={`tool-btn ${splitMode ? 'active' : ''}`}
               onClick={() => setSplitMode((v) => !v)}
               disabled={!activePhoto}
+              aria-pressed={splitMode}
             >
               ◧ Before / After
             </button>
             <button
               type="button"
-              className={`tool-btn ${peekOriginal ? 'active' : ''}`}
+              className={`tool-btn tool-btn-optional ${peekOriginal ? 'active' : ''}`}
+              aria-pressed={peekOriginal}
+              aria-label="按住暫時檢視原圖"
               style={{ touchAction: 'none' }}
               onPointerDown={(e) => {
                 e.preventDefault();
@@ -3415,7 +3511,7 @@ export default function Home() {
             </button>
             <button
               type="button"
-              className="tool-btn"
+              className="tool-btn tool-btn-optional"
               onClick={handleResetAdjustments}
               disabled={!activePhoto}
             >
@@ -3423,7 +3519,7 @@ export default function Home() {
             </button>
             <button
               type="button"
-              className={`tool-btn ${shortcutsOpen ? 'active' : ''}`}
+              className={`tool-btn tool-btn-optional ${shortcutsOpen ? 'active' : ''}`}
               onClick={() => setShortcutsOpen((v) => !v)}
               title="鍵盤快捷鍵說明 (?)"
               aria-label="鍵盤快捷鍵說明"
@@ -3450,38 +3546,66 @@ export default function Home() {
           >
             ↑ 上傳照片
           </button>
-          {hasUserPhotos && (
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={handleClearAllPhotos}
-              disabled={!!busyText}
-              title="清空全部已上傳的照片，無須重新整理網頁"
-            >
-              清空全部
-            </button>
-          )}
-          {isBatchMode && (
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => void handleExportSingle()}
-              disabled={!activePhoto || !!busyText}
-              title="僅下載目前檢視的這一張照片"
-            >
-              下載此張 ↓
-            </button>
-          )}
-          {isBatchMode && selectedCount > 1 && (
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => void handleExportBatchZip()}
-              disabled={!activePhoto || !!busyText}
-              title="將已勾選照片打包成單一 ZIP 檔下載"
-            >
-              打包 ZIP ({selectedCount})
-            </button>
+          {(hasUserPhotos || isBatchMode) && (
+            <div className="header-batch-anchor mobile-menu-anchor">
+              <button
+                type="button"
+                className="btn-secondary"
+                aria-expanded={desktopBatchMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => {
+                  setMobileExportMenuOpen(false);
+                  setMobileMoreMenuOpen(false);
+                  setDesktopBatchMenuOpen((v) => !v);
+                }}
+              >
+                批次 ▾
+              </button>
+              {desktopBatchMenuOpen && (
+                <div className="mobile-popover-menu" role="menu" aria-label="批次操作">
+                  {hasUserPhotos && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mobile-popover-item"
+                      onClick={() => {
+                        setDesktopBatchMenuOpen(false);
+                        handleClearAllPhotos();
+                      }}
+                      disabled={!!busyText}
+                    >
+                      清空全部
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="mobile-popover-item"
+                    onClick={() => {
+                      setDesktopBatchMenuOpen(false);
+                      void handleExportSingle();
+                    }}
+                    disabled={!activePhoto || !!busyText}
+                  >
+                    下載此張 ↓
+                  </button>
+                  {isBatchMode && selectedCount > 1 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mobile-popover-item"
+                      onClick={() => {
+                        setDesktopBatchMenuOpen(false);
+                        void handleExportBatchZip();
+                      }}
+                      disabled={!activePhoto || !!busyText}
+                    >
+                      打包 ZIP ({selectedCount})
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           )}
           <button
             type="button"
@@ -3636,7 +3760,7 @@ export default function Home() {
                     void handleExportCube();
                   }}
                 >
-                  <span>匯出 .cube 3D LUT</span>
+                  <span>匯出色調 .cube</span>
                   <small>目前調色配方</small>
                 </button>
               </div>
@@ -3699,13 +3823,14 @@ export default function Home() {
         </div>
       </header>
 
-      {(mobileExportMenuOpen || mobileMoreMenuOpen) && (
+      {(mobileExportMenuOpen || mobileMoreMenuOpen || desktopBatchMenuOpen) && (
         <div
           className="mobile-menu-backdrop"
           aria-hidden="true"
           onClick={() => {
             setMobileExportMenuOpen(false);
             setMobileMoreMenuOpen(false);
+            setDesktopBatchMenuOpen(false);
           }}
         />
       )}
@@ -3791,7 +3916,7 @@ export default function Home() {
           {/* Canvas Stage */}
           <div
             ref={stageRef}
-            className={`canvas-stage ${isDragOver ? 'drag-over' : ''} ${zoom > 1 ? (panning ? 'is-panning' : 'can-pan') : ''}`}
+            className={`canvas-stage ${isDragOver ? 'drag-over' : ''} ${zoom > 1 ? (panning ? 'is-panning' : 'can-pan') : ''} ${activePhoto?.hasAlpha ? 'has-alpha' : ''}`}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragOver(true);
@@ -3909,11 +4034,20 @@ export default function Home() {
                         left: `${splitPos}%`,
                         transform: `translateX(-50%) scaleX(${1 / Math.max(0.5, zoom)})`,
                       }}
-                      aria-label="拖曳調整 Before 與 After 分割線"
+                      aria-label="調整 Before 與 After 分割線，可用左右方向鍵"
                       onPointerDown={(e) => {
                         e.stopPropagation();
                         e.currentTarget.setPointerCapture(e.pointerId);
                         setDraggingSplit(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowLeft') {
+                          e.preventDefault();
+                          setSplitPos((p) => Math.max(0, p - 2));
+                        } else if (e.key === 'ArrowRight') {
+                          e.preventDefault();
+                          setSplitPos((p) => Math.min(100, p + 2));
+                        }
                       }}
                     >
                       <span
@@ -4117,7 +4251,7 @@ export default function Home() {
             {isDragOver && (
               <div className="drop-hint-overlay">
                 <strong>放開即可匯入</strong>
-                <span>支援照片（JPG / PNG / WebP）、短影片（MP4 / MOV / WebM）或 .cube 3D LUT 檔</span>
+                <span>支援 JPG / PNG / WebP / GIF / AVIF、短影片（MP4 / MOV / WebM）或 .cube（HEIC 請先轉檔）</span>
               </div>
             )}
 
@@ -4546,14 +4680,16 @@ export default function Home() {
                 <div className="slider-group">
                   {COLOR_SLIDERS.map((s, idx) => {
                     const val = adjustments[s.key];
-                    const isChanged = val !== s.defaultVal;
+                    const isChanged = isSliderChanged(s.key, val, selectedPreset, s.defaultVal);
                     return (
                       <div key={s.key}>
                         {idx === 1 && <div className="slider-divider" />}
                         <label
                           className="slider-row"
-                          onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
-                          title="雙擊快速歸零"
+                          onDoubleClick={() =>
+                            handleSliderChange(s.key, getSliderResetValue(s.key, selectedPreset, s.defaultVal))
+                          }
+                          title="雙擊恢復此濾鏡預設值"
                         >
                           <div className="slider-row-head">
                             <span>{s.label}</span>
@@ -4829,7 +4965,9 @@ export default function Home() {
                   )}
                 </div>
 
-                <p className="slider-tip">小技巧：雙擊任一拉桿名稱可快速歸零（分色微調會一併烘焙進 .cube）</p>
+                <p className="slider-tip">
+                  小技巧：雙擊拉桿名稱可恢復此濾鏡預設。HSL／曝光／對比等色調會烘焙進 .cube；顆粒、光暈、暗角與美顏不會。
+                </p>
               </>
             )}
 
@@ -5013,6 +5151,9 @@ export default function Home() {
                     )}
                   </div>
 
+                  {!gpuActive && (
+                    <div className="beauty-status-pill warn">WebGL 不可用，人像美顏已停用（色調與 LUT 仍可用 CPU 預覽）</div>
+                  )}
                   <div className="slider-group">
                     {BEAUTY_SLIDERS.map((s) => {
                       const val = adjustments[s.key] ?? s.defaultVal;
@@ -5035,6 +5176,7 @@ export default function Home() {
                             min={s.min}
                             max={s.max}
                             value={val}
+                            disabled={!gpuActive}
                             onChange={(e) => {
                               const nextVal = Number(e.target.value);
                               if (needsFace && faceStatus === 'idle' && nextVal > 0) {
@@ -5059,6 +5201,7 @@ export default function Home() {
                 <div className="slider-group">
                   {FILM_SLIDERS.map((s) => {
                     const val = adjustments[s.key] ?? s.defaultVal;
+                    const resetVal = getSliderResetValue(s.key, selectedPreset, s.defaultVal);
                     return (
                       <Fragment key={s.key}>
                         {s.key === 'halation' && (
@@ -5102,8 +5245,8 @@ export default function Home() {
                         )}
                         <label
                           className="slider-row"
-                          onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
-                          title="雙擊恢復預設值"
+                          onDoubleClick={() => handleSliderChange(s.key, resetVal)}
+                          title="雙擊恢復此濾鏡預設值"
                         >
                           <div className="slider-row-head">
                             <span>
@@ -5113,7 +5256,7 @@ export default function Home() {
                                   : '紅光暈強度 Halation'
                                 : s.label}
                             </span>
-                            <output className={`slider-val ${val !== s.defaultVal ? 'changed' : ''}`}>{val}</output>
+                            <output className={`slider-val ${val !== resetVal ? 'changed' : ''}`}>{val}</output>
                           </div>
                           <input
                             type="range"
@@ -5268,7 +5411,7 @@ export default function Home() {
                       <div className="toggle-row" style={{ marginTop: 6 }}>
                         <div className="toggle-row-info">
                           <strong>顯示 EXIF 拍攝資訊</strong>
-                          <span>自動讀取相機型號、焦段、光圈、快門與 ISO</span>
+                          <span>支援 JPEG EXIF 與 PNG eXIf（WebP／HEIC 無相機資訊）</span>
                         </div>
                         <button
                           type="button"
@@ -5281,7 +5424,7 @@ export default function Home() {
                       {showExif && (
                         <div className="exif-preview-chip">
                           {formatExifSummary(activePhoto?.exif) ||
-                            '目前照片無 EXIF 資訊（上傳相機 JPG 將自動讀取，批次時每張各自套用）'}
+                            '目前照片無 EXIF 資訊（相機 JPEG 或含 eXIf 的 PNG 會自動讀取）'}
                         </div>
                       )}
                     </>
@@ -5648,7 +5791,7 @@ export default function Home() {
                     className="btn-secondary btn-full"
                     onClick={() => void handleExportCube()}
                   >
-                    匯出目前調色為 .cube 3D LUT
+                    匯出色調 .cube（不含顆粒／光暈／美顏）
                   </button>
                   <button
                     type="button"
@@ -6121,8 +6264,10 @@ export default function Home() {
         ref={fileInputRef}
         className="sr-only"
         type="file"
-        accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"
+        accept={PHOTO_FILE_ACCEPT}
         multiple
+        tabIndex={-1}
+        aria-hidden="true"
         onChange={onPhotoInputChange}
       />
       <input
@@ -6131,13 +6276,17 @@ export default function Home() {
         type="file"
         accept=".cube"
         multiple
+        tabIndex={-1}
+        aria-hidden="true"
         onChange={onCubeInputChange}
       />
       <input
         ref={watermarkInputRef}
         type="file"
-        accept="image/png,image/webp,image/*"
+        accept={WATERMARK_FILE_ACCEPT}
         style={{ display: 'none' }}
+        tabIndex={-1}
+        aria-hidden="true"
         onChange={(e) => void handleWatermarkImageChange(e)}
       />
     </div>
