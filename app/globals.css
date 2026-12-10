@@ -417,6 +417,55 @@ input:focus-visible {
   color: var(--accent);
 }
 
+/* LUT still downloading for the selected preset (shown below the preset badge) */
+.stage-badge.lut-loading-badge {
+  top: 48px;
+  right: 16px;
+  color: var(--accent);
+}
+
+/* First-screen loading state (stage was black with no hint while the
+   sample photo and LUTs downloaded) */
+.stage-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+  background: radial-gradient(circle at 50% 45%, #16181d 0%, #0b0c0e 72%);
+}
+
+.stage-loading strong {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.stage-loading span:last-child {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.stage-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.16);
+  border-top-color: var(--accent);
+  animation: stage-spin 0.9s linear infinite;
+}
+
+@keyframes stage-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .stage-badge.bottom-left {
   bottom: 12px;
   left: 16px;
@@ -891,6 +940,30 @@ input:focus-visible {
   object-fit: cover;
 }
 
+/* Thumbnail whose LUT has not loaded yet: shimmer skeleton instead of black */
+.lut-thumb-box.is-loading {
+  background: linear-gradient(100deg, #17191e 40%, #23262e 50%, #17191e 60%);
+  background-size: 200% 100%;
+  animation: lut-shimmer 1.4s linear infinite;
+}
+
+@keyframes lut-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.lut-loading-tag {
+  position: absolute;
+  inset: auto 5px 5px 5px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(11, 12, 14, 0.78);
+  color: var(--text-secondary);
+  font-size: 10px;
+  text-align: center;
+}
+
 .lut-tag {
   position: absolute;
   top: 5px;
@@ -941,6 +1014,7 @@ input:focus-visible {
   border-left: 1px solid var(--border);
   background: var(--bg-panel);
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
 
@@ -988,6 +1062,7 @@ input:focus-visible {
 
 .insp-tab {
   height: 34px;
+  min-width: 0;
   padding: 0 4px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -996,6 +1071,8 @@ input:focus-visible {
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: all 0.15s ease;
 }
 
@@ -1013,6 +1090,8 @@ input:focus-visible {
 .inspector-scroll {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
   padding: 16px 18px 20px;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
@@ -1064,6 +1143,83 @@ input:focus-visible {
 
 .slider-row-head span {
   font-weight: 500;
+  cursor: default;
+}
+
+/* Editable numeric value next to each slider label */
+.slider-num-input {
+  width: 62px;
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+}
+
+.slider-num-input:focus {
+  border-color: var(--accent-border);
+}
+
+.slider-num-input.changed {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.slider-num-input:disabled {
+  opacity: 0.45;
+}
+
+/* Relight sliders show stored values even when the feature is off */
+.relight-off-note {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* Batch / .cube entry summary in the export tab */
+.batch-summary-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.batch-summary-box strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.export-filename-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+  word-break: break-all;
+}
+
+/* Collage export clarification */
+.collage-export-note {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 .slider-val {
@@ -4142,8 +4298,11 @@ input:focus-visible {
   margin-top: 8px;
 }
 
+/* Collage inspector has only 2 mode tabs (經典網格 / 畫中畫); the old
+   3-column grid left a phantom third column and could push the tab bar
+   out of the panel. */
 .collage-mode-tabs {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .inspector-tabs.darkroom-5-tabs {
