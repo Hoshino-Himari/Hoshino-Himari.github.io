@@ -417,6 +417,55 @@ input:focus-visible {
   color: var(--accent);
 }
 
+/* LUT still downloading for the selected preset (shown below the preset badge) */
+.stage-badge.lut-loading-badge {
+  top: 48px;
+  right: 16px;
+  color: var(--accent);
+}
+
+/* First-screen loading state (stage was black with no hint while the
+   sample photo and LUTs downloaded) */
+.stage-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+  background: radial-gradient(circle at 50% 45%, #16181d 0%, #0b0c0e 72%);
+}
+
+.stage-loading strong {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.stage-loading span:last-child {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.stage-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.16);
+  border-top-color: var(--accent);
+  animation: stage-spin 0.9s linear infinite;
+}
+
+@keyframes stage-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .stage-badge.bottom-left {
   bottom: 12px;
   left: 16px;
@@ -891,6 +940,30 @@ input:focus-visible {
   object-fit: cover;
 }
 
+/* Thumbnail whose LUT has not loaded yet: shimmer skeleton instead of black */
+.lut-thumb-box.is-loading {
+  background: linear-gradient(100deg, #17191e 40%, #23262e 50%, #17191e 60%);
+  background-size: 200% 100%;
+  animation: lut-shimmer 1.4s linear infinite;
+}
+
+@keyframes lut-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.lut-loading-tag {
+  position: absolute;
+  inset: auto 5px 5px 5px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(11, 12, 14, 0.78);
+  color: var(--text-secondary);
+  font-size: 10px;
+  text-align: center;
+}
+
 .lut-tag {
   position: absolute;
   top: 5px;
@@ -941,6 +1014,7 @@ input:focus-visible {
   border-left: 1px solid var(--border);
   background: var(--bg-panel);
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
 
@@ -988,6 +1062,7 @@ input:focus-visible {
 
 .insp-tab {
   height: 34px;
+  min-width: 0;
   padding: 0 4px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -996,6 +1071,8 @@ input:focus-visible {
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: all 0.15s ease;
 }
 
@@ -1013,6 +1090,8 @@ input:focus-visible {
 .inspector-scroll {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
   padding: 16px 18px 20px;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
@@ -1064,6 +1143,83 @@ input:focus-visible {
 
 .slider-row-head span {
   font-weight: 500;
+  cursor: default;
+}
+
+/* Editable numeric value next to each slider label */
+.slider-num-input {
+  width: 62px;
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+}
+
+.slider-num-input:focus {
+  border-color: var(--accent-border);
+}
+
+.slider-num-input.changed {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.slider-num-input:disabled {
+  opacity: 0.45;
+}
+
+/* Relight sliders show stored values even when the feature is off */
+.relight-off-note {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* Batch / .cube entry summary in the export tab */
+.batch-summary-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.batch-summary-box strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.export-filename-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+  word-break: break-all;
+}
+
+/* Collage export clarification */
+.collage-export-note {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 .slider-val {
@@ -1369,6 +1525,17 @@ input:focus-visible {
 
   .inspector-scroll {
     overflow: visible;
+  }
+
+  /* At <=960px the inspector flows below the stage and the page scrolls,
+     so the mode tabs (經典網格 / 畫中畫) would scroll away while the
+     user scrolls down to the export button. Pin them under the 52px
+     header so the top controls are never cut in half. */
+  .inspector-tabs {
+    position: sticky;
+    top: 52px;
+    z-index: 6;
+    background: var(--bg-panel);
   }
 }
 
@@ -4142,8 +4309,11 @@ input:focus-visible {
   margin-top: 8px;
 }
 
+/* Collage inspector has only 2 mode tabs (經典網格 / 畫中畫); the old
+   3-column grid left a phantom third column and could push the tab bar
+   out of the panel. */
 .collage-mode-tabs {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .inspector-tabs.darkroom-5-tabs {
@@ -5782,3 +5952,259 @@ input:focus-visible {
 
 
 
+
+/* ==================== Collage delete-undo, missing-slot warning, export progress ==================== */
+
+.collage-mini-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.collage-undo-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 14px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--text-primary);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.collage-undo-bar span {
+  flex: 1;
+  min-width: 0;
+}
+
+.collage-undo-btn {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
+  background: rgba(245, 165, 36, 0.16);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.collage-undo-close {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.collage-warn-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 165, 36, 0.4);
+  background: rgba(245, 165, 36, 0.08);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.collage-warn-box strong {
+  color: #fcd34d;
+}
+
+.collage-warn-box span {
+  color: var(--text-secondary);
+}
+
+.collage-warn-box.compact {
+  margin: 8px 10px 0;
+  padding: 8px 10px;
+  font-size: 11.5px;
+}
+
+.collage-warn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.collage-slider-note {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.collage-inline-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.collage-export-progress {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* CameraDial: the value is now a button (tap to type a number). Keep the
+   dial look, but make it obviously tappable and give the input the same
+   footprint so the row does not jump when editing starts. */
+button.camera-dial-value {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.camera-dial-value:hover:not(:disabled),
+button.camera-dial-value:focus-visible {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  outline: none;
+}
+
+.camera-dial-num-input {
+  flex-shrink: 0;
+  width: 64px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+  box-sizing: border-box;
+}
+
+/* ==================== 390px phones: keep header, dock and collage usable ==================== */
+
+@media (max-width: 480px) {
+  .studio-header {
+    padding: 0 8px;
+    gap: 6px;
+  }
+
+  .header-left-group {
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    font-size: 15px;
+  }
+
+  .mode-switch-btn {
+    padding: 5px 7px;
+    font-size: 11px;
+  }
+
+  /* Export / more popovers are anchored to the right edge; at 390px the
+     210px menu would otherwise overflow the left edge on narrow anchors. */
+  .mobile-popover-menu {
+    min-width: 0;
+    width: calc(100vw - 24px);
+    max-width: 280px;
+  }
+
+  /* Filter cards: keep the name readable instead of truncating to one
+     unreadable word, and let the strip scroll smoothly. */
+  .mobile-lut-card {
+    font-size: 10.5px;
+  }
+
+  .mobile-lut-card span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    line-height: 1.25;
+  }
+
+  /* Collage cell zoom bar is the widest floating pill: shrink its slider
+     and hide the swap tip so it fits 390px without horizontal overflow. */
+  .mobile-collage-floating-bar .collage-cell-zoom-slider {
+    width: 56px;
+  }
+
+  .mobile-collage-floating-bar .collage-cell-swap-tip {
+    display: none;
+  }
+
+  .mobile-collage-floating-bar .collage-cell-zoom-bar {
+    gap: 4px;
+    padding: 5px 7px;
+  }
+
+  .collage-stage-hint-mobile {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.35;
+  }
+
+  /* Collage mini strip: the sync button must not squeeze the photo
+     chips off-screen at 390px. */
+  .mobile-collage-mini-sync {
+    padding: 0 8px;
+  }
+
+  /* Darkroom bottom nav labels must fit 6 tabs in 390px. */
+  .mobile-bottom-nav {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+
+  .mobile-nav-btn {
+    min-width: 0;
+    font-size: 10px;
+  }
+
+  .mobile-nav-label {
+    font-size: 10px;
+  }
+
+  /* Inspector tabs (desktop 5-tab darkroom tabs can appear on small
+     tablets): allow horizontal scroll instead of squashing labels. */
+  .inspector-tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .inspector-tabs::-webkit-scrollbar {
+    display: none;
+  }
+}

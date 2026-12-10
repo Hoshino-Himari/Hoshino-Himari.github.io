@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { parseSliderNumberInput, sliderStepValue } from './slider-utils';
 
 export type CameraDialProps = {
   label: string;
@@ -55,12 +56,32 @@ export default function CameraDial({
     changed: boolean;
   } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  // Tap the value to type a number directly (mobile has no keyboard
+  // arrows): Enter commits, Escape cancels, out-of-range input is clamped.
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(String(value));
+  const [lastSyncedValue, setLastSyncedValue] = useState(value);
+  if (value !== lastSyncedValue && !editing) {
+    setLastSyncedValue(value);
+    setDraft(String(value));
+  }
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const commitDraft = useCallback(() => {
+    const next = parseSliderNumberInput(draft, min, max, value, step);
+    setDraft(String(next));
+    setEditing(false);
+    if (next !== value) {
+      onChange(next);
+      onCommit?.();
+    }
+  }, [draft, min, max, value, step, onChange, onCommit]);
 
   const range = Math.max(step, max - min);
   const decimals = decimalsForStep(step);
 
   // Determine tick density and pixels-per-unit for natural one-thumb swipe ergonomics
-  const { tickStep, tickSpacing, pxPerUnit, ticks } = useMemo(() => {
+  const { tickSpacing, pxPerUnit, ticks } = useMemo(() => {
     let tStep = 1;
     let spacing = 7;
 
@@ -91,7 +112,6 @@ export default function CameraDial({
     }
 
     return {
-      tickStep: tStep,
       tickSpacing: spacing,
       pxPerUnit: spacing / tStep,
       ticks: list,
@@ -161,12 +181,13 @@ export default function CameraDial({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
+    // Arrow keys: ±1 step; Shift+Arrow: ±10 steps (same as the desktop
+    // SliderRow), Home/End: min/max, 0/Backspace: preset default.
     let next: number | null = null;
-    const bigStep = e.shiftKey ? tickStep * 2 : step;
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-      next = quantize(value + bigStep, min, max, step);
+      next = sliderStepValue(value, 1, min, max, step, e.shiftKey);
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-      next = quantize(value - bigStep, min, max, step);
+      next = sliderStepValue(value, -1, min, max, step, e.shiftKey);
     } else if (e.key === 'Home') {
       next = min;
     } else if (e.key === 'End') {
@@ -187,7 +208,45 @@ export default function CameraDial({
   return (
     <div className={`camera-dial ${disabled ? 'is-disabled' : ''} ${isDragging ? 'is-dragging' : ''}`}>
       <div className="camera-dial-row">
-        <output className={`camera-dial-value ${!isDefault ? 'changed' : ''}`}>{formattedValue}</output>
+        {editing ? (
+          <input
+            ref={inputRef}
+            type="number"
+            className="camera-dial-num-input"
+            aria-label={`${label}數值，直接輸入`}
+            title="直接輸入數值，按 Enter 確認、Esc 取消"
+            min={min}
+            max={max}
+            step={step}
+            value={draft}
+            autoFocus
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitDraft}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitDraft();
+              } else if (e.key === 'Escape') {
+                setDraft(String(value));
+                setEditing(false);
+              }
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className={`camera-dial-value ${!isDefault ? 'changed' : ''}`}
+            title="點數字直接輸入數值"
+            aria-label={`${label}目前 ${formattedValue}，點一下直接輸入`}
+            disabled={disabled}
+            onClick={() => {
+              setDraft(String(value));
+              setEditing(true);
+            }}
+          >
+            {formattedValue}
+          </button>
+        )}
 
         <div className="camera-dial-main">
           <div
@@ -207,7 +266,7 @@ export default function CameraDial({
             onPointerCancel={finishDrag}
             onDoubleClick={handleReset}
             onKeyDown={handleKeyDown}
-            title="左右滑動微調，雙擊恢復預設值"
+            title="左右滑動微調，點數字直接輸入，方向鍵 ±1、Shift+方向鍵 ±10，雙擊恢復預設值"
           >
             <div
               className="camera-dial-ruler"

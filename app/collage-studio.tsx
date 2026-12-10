@@ -14,15 +14,20 @@ import {
   buildAutoGridCells,
   disposeCollageItem,
   drawVectorSticker,
+  estimateExportSizeLabel,
   formatDuration,
   getCollageBaseAspect,
   getCollageDimensions,
-  getGridCategoryForCount,
+  getGridLayoutSpec,
+  getMissingSlotCount,
+  getPipInsetInfo,
   hitTestGridCell,
   hitTestOverlay,
   hitTestShapedLayer,
+  isGapEffective,
   randomizeShapedCollage,
   renderCollageCanvas,
+  resolveGridLayoutId,
   swapCollageAspect,
   type CollageConfig,
   type CollageItem,
@@ -35,6 +40,8 @@ import {
 } from './collage-engine';
 import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
 import { COLLAGE_FILE_ACCEPT, WATERMARK_FILE_ACCEPT } from './media-utils';
+import SliderRow from './SliderRow';
+import { clampPan } from './pan-utils';
 
 type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
 type MobileStyleDialKey = 'padding' | 'gap' | 'radius';
@@ -74,6 +81,8 @@ type CollageStudioProps = {
   onOverlaysChange: React.Dispatch<React.SetStateAction<CollageOverlay[]>>;
   onAddFiles: (files: FileList | File[]) => Promise<void>;
   onSyncFromDarkroom: () => Promise<void>;
+  /** Load 2+ built-in sample photos into the collage (for trying multi-photo layouts). */
+  onAddSamplePhotos?: () => Promise<void>;
   showToast: (msg: string, ms?: number) => void;
 };
 
@@ -116,6 +125,7 @@ export function CollageStudio({
   onOverlaysChange,
   onAddFiles,
   onSyncFromDarkroom,
+  onAddSamplePhotos,
   showToast,
 }: CollageStudioProps) {
   const collageStageRef = useRef<HTMLDivElement | null>(null);
@@ -146,9 +156,17 @@ export function CollageStudio({
   const [overlaySubTab, setOverlaySubTab] = useState<OverlaySubTab>('pip');
   const [swapSourceIndex, setSwapSourceIndex] = useState<number | null>(null);
   const [dragReorderIdx, setDragReorderIdx] = useState<number | null>(null);
-  const [userCountCat, setUserCountCat] = useState<{ cat: GridLayoutCategoryId; forCount: number } | null>(null);
+  // Snapshot of the last deleted item, for undo. The item is NOT disposed
+  // on delete (only superseded snapshots are disposed) so restoring it
+  // brings the photo — and its per-cell zoom/focus — back intact.
+  const [lastRemoved, setLastRemoved] = useState<{
+    items: CollageItem[];
+    gridLayoutId: string;
+    name: string;
+  } | null>(null);
   const [exportFormat, setExportFormat] = useState<'image/jpeg' | 'image/png'>('image/jpeg');
   const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [collageZoom, setCollageZoom] = useState(1);
   const [collagePan, setCollagePan] = useState({ x: 0, y: 0 });
   const [collagePanning, setCollagePanning] = useState(false);
@@ -158,15 +176,26 @@ export function CollageStudio({
   const [mobileTab, setMobileTab] = useState<MobileCollageTab>('layout');
   const [mobileStyleDial, setMobileStyleDial] = useState<MobileStyleDialKey>('padding');
 
-  const activeCountCat: GridLayoutCategoryId =
-    userCountCat && userCountCat.forCount === items.length
-      ? userCountCat.cat
-      : getGridCategoryForCount(items.length);
+  // The category pill follows the layout actually in use, not the photo
+  // count. The old derivation followed the count (with a `forCount`
+  // recorded at click time), so after delete + bring-back the pill said
+  // "2 張" while the layout had been reset to `single-full` and no
+  // layout button was active. Layout-based derivation keeps preview,
+  // pill and button in sync; a layout with more slots than photos is
+  // shown honestly via the missing-slot warning + empty placeholders.
+  const activeCountCat: GridLayoutCategoryId = getGridLayoutSpec(config.gridLayoutId).category;
 
   const filteredGridLayouts = useMemo(
     () => GRID_LAYOUTS.filter((l) => l.category === activeCountCat),
     [activeCountCat],
   );
+
+  // Slots of the chosen layout that have no photo yet (0 when the layout
+  // matches the photo count). Shown as a warning + empty placeholder
+  // cells instead of silently duplicating one photo into every slot.
+  const missingSlotCount = config.mode === 'grid' ? getMissingSlotCount(config.gridLayoutId, items.length) : 0;
+  const gapEffective = config.mode === 'grid' ? isGapEffective(config.gridLayoutId, items.length) : true;
+  const pipInset = getPipInsetInfo(items.length);
 
   const selectedOverlay = useMemo(
     () => overlays.find((o) => o.id === selectedOverlayId) ?? null,
@@ -259,10 +288,18 @@ export function CollageStudio({
         const cx = rect.left + rect.width * 0.5;
         const cy = rect.top + rect.height * 0.5;
         const ratio = nextZoom / Math.max(0.01, p.zoom0);
-        const nextPan = {
-          x: mx - cx - (p.midX0 - cx - p.panX0) * ratio,
-          y: my - cy - (p.midY0 - cy - p.panY0) * ratio,
-        };
+        const canvasRect = previewCanvasRef.current?.getBoundingClientRect();
+        const nextPan = clampPan(
+          {
+            x: mx - cx - (p.midX0 - cx - p.panX0) * ratio,
+            y: my - cy - (p.midY0 - cy - p.panY0) * ratio,
+          },
+          nextZoom,
+          rect.width,
+          rect.height,
+          (canvasRect?.width ?? rect.width) / Math.max(0.01, nextZoom),
+          (canvasRect?.height ?? rect.height) / Math.max(0.01, nextZoom),
+        );
         collagePanRef.current = nextPan;
         setCollagePan(nextPan);
       }
@@ -313,10 +350,27 @@ export function CollageStudio({
     if (collagePinchRef.current) return;
     const p = stagePanRef.current;
     if (!p || p.pointerId !== e.pointerId) return;
-    setCollagePan({
-      x: p.origX + (e.clientX - p.startX),
-      y: p.origY + (e.clientY - p.startY),
-    });
+    // Same clamp as the darkroom stage: a zoomed collage canvas must not
+    // be draggable completely out of view.
+    const stage = collageStageRef.current;
+    const canvas = previewCanvasRef.current;
+    const nextZoom = collageZoomRef.current;
+    if (!stage || !canvas || !(nextZoom > 1)) {
+      setCollagePan({ x: 0, y: 0 });
+      return;
+    }
+    const stageRect = stage.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    setCollagePan(
+      clampPan(
+        { x: p.origX + (e.clientX - p.startX), y: p.origY + (e.clientY - p.startY) },
+        nextZoom,
+        stageRect.width,
+        stageRect.height,
+        canvasRect.width / Math.max(0.01, nextZoom),
+        canvasRect.height / Math.max(0.01, nextZoom),
+      ),
+    );
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -425,7 +479,20 @@ export function CollageStudio({
       if (cellIdx < 0) return; // Miss (padding/gap) -> bubble to stage to pan entire collage
       e.stopPropagation();
       e.currentTarget.setPointerCapture(e.pointerId);
-      const itemIdx = cellIdx % items.length;
+      // An empty slot has no photo to pan: a click opens the file picker
+      // (same as the empty state) instead of mapping the drag onto the
+      // one existing photo — that modulo mapping is what made dragging
+      // one cell move the photo in the other cell too.
+      if (cellIdx >= items.length) {
+        dragRef.current = {
+          kind: 'empty-add',
+          startX: e.clientX,
+          startY: e.clientY,
+          moved: false,
+        };
+        return;
+      }
+      const itemIdx = cellIdx;
       const item = items[itemIdx];
       dragRef.current = {
         kind: 'grid-focus',
@@ -550,8 +617,15 @@ export function CollageStudio({
       } else if (swapSourceIndex === st.cellIndex) {
         setSwapSourceIndex(null);
       } else {
-        const idxA = swapSourceIndex % items.length;
-        const idxB = st.cellIndex % items.length;
+        // Swap only works between two cells that both have a photo;
+        // tapping an empty slot opens the picker instead of swapping.
+        const idxA = swapSourceIndex;
+        const idxB = st.cellIndex;
+        if (idxB >= items.length) {
+          setSwapSourceIndex(null);
+          addInputRef.current?.click();
+          return;
+        }
         if (idxA !== idxB) {
           onItemsChange((prev) => {
             const next = [...prev];
@@ -1100,10 +1174,37 @@ export function CollageStudio({
 
   const handleRemoveItem = (id: string) => {
     const target = items.find((it) => it.id === id);
-    if (target) disposeCollageItem(target);
+    if (!target) return;
+    // Keep a snapshot for undo instead of disposing immediately: restoring
+    // brings the photo back with its per-cell zoom/focus intact. A
+    // superseded snapshot is disposed (video URLs revoked) when replaced.
+    setLastRemoved((prev) => {
+      if (prev) for (const old of prev.items) disposeCollageItem(old);
+      return { items: [...items], gridLayoutId: config.gridLayoutId, name: target.name };
+    });
     onItemsChange((prev) => prev.filter((it) => it.id !== id));
     if (selectedId === id) setSelectedId(null);
     setSwapSourceIndex(null);
+    showToast(`已刪除「${target.name}」，可按「復原」帶回`, 5000);
+  };
+
+  const handleRestoreRemoved = () => {
+    if (!lastRemoved) return;
+    const snapshot = lastRemoved;
+    setLastRemoved(null);
+    onItemsChange(snapshot.items);
+    onConfigChange((prev) => ({ ...prev, gridLayoutId: snapshot.gridLayoutId }));
+    showToast(`已復原「${snapshot.name}」`, 2000);
+  };
+
+  // Picking a count category switches to that category's first layout.
+  // If the category has more slots than photos, the short slots stay
+  // visibly empty (with a warning) instead of duplicating a photo.
+  const handleSelectCountCategory = (cat: GridLayoutCategoryId) => {
+    const first = GRID_LAYOUTS.find((l) => l.category === cat);
+    if (!first) return;
+    setSwapSourceIndex(null);
+    onConfigChange((prev) => ({ ...prev, gridLayoutId: first.id }));
   };
 
   const handleRandomize = () => {
@@ -1117,23 +1218,26 @@ export function CollageStudio({
   const handleExportCollage = async () => {
     if (items.length === 0 || exporting) return;
     setExporting(true);
+    const ext = exportFormat === 'image/png' ? 'png' : 'jpg';
+    const hint = estimateExportSizeLabel(exportDims.width, exportDims.height, exportFormat);
+    setExportNotice(`正在合成拼貼（${exportDims.width}×${exportDims.height} ${ext.toUpperCase()}，${hint}）…`);
     try {
       const exportCanvas = document.createElement('canvas');
       // High-resolution export: long edge = 2400px (includes all grid cells, PiP frames, and vector stickers, zero guide lines)
       renderCollageCanvas(exportCanvas, items, config, 2400, { overlays, showGuides: false });
       const blob = await canvasToBlob(exportCanvas, exportFormat, 0.95);
-      const ext = exportFormat === 'image/png' ? 'png' : 'jpg';
       const filename = `filterroom_collage_${config.aspect.replace(':', 'x')}.${ext}`;
       const res = await saveImageBlobsToDevice([{ blob, filename }]);
       if (res === 'shared') {
         showToast('已開啟系統分享，點「儲存影像」即可存入相簿');
       } else if (res === 'downloaded') {
-        showToast(`已匯出高畫質拼貼（${exportCanvas.width}×${exportCanvas.height} ${ext.toUpperCase()}）`);
+        showToast(`已匯出拼貼 ${filename}（${exportCanvas.width}×${exportCanvas.height} ${ext.toUpperCase()}，${hint}）`);
       }
     } catch {
       showToast('拼貼匯出失敗，請再試一次', 4000);
     } finally {
       setExporting(false);
+      setExportNotice(null);
     }
   };
 
@@ -1377,6 +1481,7 @@ export function CollageStudio({
   };
 
   const exportDims = getCollageDimensions(config.aspect, hasVideo ? 1080 : 2400);
+  const exportSizeHint = estimateExportSizeLabel(exportDims.width, exportDims.height, exportFormat);
 
   return (
     <div className={`studio-body ${collagePanning || collagePinching ? 'is-collage-panning' : ''}`}>
@@ -1579,8 +1684,8 @@ export function CollageStudio({
                     帶入暗房目前照片
                   </button>
                 </div>
-              ) : config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex % items.length] ? (() => {
-                const targetIdx = swapSourceIndex % items.length;
+              ) : config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex] ? (() => {
+                const targetIdx = swapSourceIndex;
                 const cellItem = items[targetIdx];
                 const curZoom = cellItem.mediaZoom ?? 1;
                 const setZoom = (next: number) => {
@@ -1653,14 +1758,38 @@ export function CollageStudio({
               })() : (
                 <div className="collage-stage-hint desktop-only-float">
                   {config.mode === 'grid'
-                    ? '點格內素材縮放或互換 · 拖曳微調焦點 · 雙指縮放畫布'
+                    ? '點一格選取，再點另一格互換 · 拖曳是微調焦點，不是換位 · 雙指縮放畫布'
                     : '點造型小圖移動位置 · 點空白處移動整體 · 雙指縮放畫布'}
                 </div>
               )}
         </div>
 
+        {/* Undo for the last deleted素材：刪除不直接消失，可一鍵帶回含縮放 */}
+        {lastRemoved && (
+          <div className="collage-undo-bar" role="status">
+            <span>已刪除「{lastRemoved.name}」</span>
+            <button type="button" className="collage-undo-btn" onClick={handleRestoreRemoved}>
+              ↶ 復原
+            </button>
+            <button
+              type="button"
+              className="collage-undo-close"
+              aria-label="關閉復原提示"
+              onClick={() => {
+                for (const old of lastRemoved.items) disposeCollageItem(old);
+                setLastRemoved(null);
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         {/* Persistent Compact Collage Mini Photo Strip (Desktop) */}
         <div className="collage-tray collage-mini-strip" aria-label="拼貼素材列">
+          <span className="collage-mini-count" title="已加入拼貼的照片／影片數量">
+            已加入 {items.length} 張
+          </span>
           <input
             ref={addInputRef}
             type="file"
@@ -1889,7 +2018,7 @@ export function CollageStudio({
                       role="tab"
                       aria-selected={activeCountCat === cat.id}
                       className={`collage-count-pill ${activeCountCat === cat.id ? 'active' : ''}`}
-                      onClick={() => setUserCountCat({ cat: cat.id, forCount: items.length })}
+                      onClick={() => handleSelectCountCategory(cat.id)}
                     >
                       {cat.label}
                     </button>
@@ -1915,65 +2044,65 @@ export function CollageStudio({
                     </button>
                   ))}
                 </div>
+                {missingSlotCount > 0 && (
+                  <div className="collage-warn-box" role="status">
+                    <strong>
+                      還缺 {missingSlotCount} 張照片：這個版型有 {getGridLayoutSpec(config.gridLayoutId).slotCount}{' '}
+                      格，但目前只有 {items.length} 張。
+                    </strong>
+                    <span>空的格子會留白，不會把同一張照片複製填滿。請加入照片，或改回 {items.length} 張版型。</span>
+                    <div className="collage-warn-actions">
+                      <button type="button" className="collage-pill active" onClick={() => addInputRef.current?.click()}>
+                        ＋ 加入照片
+                      </button>
+                      {onAddSamplePhotos && (
+                        <button type="button" className="collage-pill" onClick={() => void onAddSamplePhotos()}>
+                          ＋ 加入範例照片
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="collage-pill"
+                        onClick={() =>
+                          onConfigChange((prev) => ({ ...prev, gridLayoutId: resolveGridLayoutId(prev.gridLayoutId, items.length) }))
+                        }
+                      >
+                        改回 {items.length} 張版型
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="collage-section slider-group">
-                <label
-                  className="slider-row"
-                  onDoubleClick={() => onConfigChange((p) => ({ ...p, padding: 28 }))}
-                  title="雙擊恢復預設"
-                >
-                  <div className="slider-row-head">
-                    <span>外邊距 Padding</span>
-                    <output className="slider-val">{config.padding}</output>
-                  </div>
-                  <input
-                    type="range"
-                    className="slider-input"
-                    min={0}
-                    max={80}
-                    value={config.padding}
-                    onChange={(e) => onConfigChange((p) => ({ ...p, padding: Number(e.target.value) }))}
-                  />
-                </label>
-
-                <label
-                  className="slider-row"
-                  onDoubleClick={() => onConfigChange((p) => ({ ...p, gap: 18 }))}
-                  title="雙擊恢復預設"
-                >
-                  <div className="slider-row-head">
-                    <span>格間距 Gap</span>
-                    <output className="slider-val">{config.gap}</output>
-                  </div>
-                  <input
-                    type="range"
-                    className="slider-input"
-                    min={0}
-                    max={60}
-                    value={config.gap}
-                    onChange={(e) => onConfigChange((p) => ({ ...p, gap: Number(e.target.value) }))}
-                  />
-                </label>
-
-                <label
-                  className="slider-row"
-                  onDoubleClick={() => onConfigChange((p) => ({ ...p, radius: 10 }))}
-                  title="雙擊恢復預設"
-                >
-                  <div className="slider-row-head">
-                    <span>圓角 Radius</span>
-                    <output className="slider-val">{config.radius}</output>
-                  </div>
-                  <input
-                    type="range"
-                    className="slider-input"
-                    min={0}
-                    max={60}
-                    value={config.radius}
-                    onChange={(e) => onConfigChange((p) => ({ ...p, radius: Number(e.target.value) }))}
-                  />
-                </label>
+                <SliderRow
+                  label="外邊距 Padding"
+                  value={config.padding}
+                  min={0}
+                  max={80}
+                  defaultVal={28}
+                  onChange={(v) => onConfigChange((p) => ({ ...p, padding: v }))}
+                />
+                <SliderRow
+                  label="格間距 Gap"
+                  value={config.gap}
+                  min={0}
+                  max={60}
+                  defaultVal={18}
+                  disabled={!gapEffective}
+                  onChange={(v) => onConfigChange((p) => ({ ...p, gap: v }))}
+                />
+                {!gapEffective && (
+                  <p className="collage-slider-note">只有 2 格以上的版型才有格間距；目前是單格版型，調了也不會有變化。</p>
+                )}
+                <SliderRow
+                  label="圓角 Radius"
+                  value={config.radius}
+                  min={0}
+                  max={60}
+                  defaultVal={10}
+                  onChange={(v) => onConfigChange((p) => ({ ...p, radius: v }))}
+                />
               </div>
             </>
           ) : (
@@ -2004,6 +2133,21 @@ export function CollageStudio({
                 >
                   🎲 隨機造型與配色
                 </button>
+                {config.shapedStyle === 'pip' && (
+                  <p className="collage-slider-note" style={{ marginTop: 8 }}>
+                    {pipInset.isSameAsHero
+                      ? '畫中畫小圖目前和主圖是同一張照片。加入第二張照片後，小圖就會換成第二張。'
+                      : '畫中畫小圖是第二張照片，主圖是第一張。'}
+                    {pipInset.isSameAsHero && onAddSamplePhotos && (
+                      <>
+                        {' '}
+                        <button type="button" className="collage-inline-link" onClick={() => void onAddSamplePhotos()}>
+                          加入範例照片試試
+                        </button>
+                      </>
+                    )}
+                  </p>
+                )}
               </div>
 
               {/* White solid stroke border */}
@@ -2020,20 +2164,16 @@ export function CollageStudio({
                   </button>
                 </div>
                 {config.strokeEnabled && (
-                  <label className="slider-row" style={{ marginTop: 8 }}>
-                    <div className="slider-row-head">
-                      <span>描邊粗細</span>
-                      <output className="slider-val">{config.strokeWidth}</output>
-                    </div>
-                    <input
-                      type="range"
-                      className="slider-input"
+                  <div style={{ marginTop: 8 }}>
+                    <SliderRow
+                      label="描邊粗細"
+                      value={config.strokeWidth}
                       min={2}
                       max={24}
-                      value={config.strokeWidth}
-                      onChange={(e) => onConfigChange((p) => ({ ...p, strokeWidth: Number(e.target.value) }))}
+                      defaultVal={9}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, strokeWidth: v }))}
                     />
-                  </label>
+                  </div>
                 )}
               </div>
 
@@ -2060,45 +2200,22 @@ export function CollageStudio({
                   </div>
 
                   <div className="slider-group" style={{ marginTop: 10 }}>
-                    <label
-                      className="slider-row"
-                      onDoubleClick={() => updateActiveLayer({ size: 0.38 })}
-                      title="雙擊恢復預設"
-                    >
-                      <div className="slider-row-head">
-                        <span>造型大小 Size</span>
-                        <output className="slider-val">{Math.round(activeLayer.size * 100)}%</output>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
-                        min={18}
-                        max={85}
-                        value={Math.round(activeLayer.size * 100)}
-                        onChange={(e) => updateActiveLayer({ size: Number(e.target.value) / 100 })}
-                      />
-                    </label>
-
-                    <label
-                      className="slider-row"
-                      onDoubleClick={() => updateActiveLayer({ rotation: 0 })}
-                      title="雙擊歸零"
-                    >
-                      <div className="slider-row-head">
-                        <span>傾斜角度 Rotation</span>
-                        <output className="slider-val">
-                          {activeLayer.rotation > 0 ? `+${activeLayer.rotation}°` : `${activeLayer.rotation}°`}
-                        </output>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
-                        min={-25}
-                        max={25}
-                        value={activeLayer.rotation}
-                        onChange={(e) => updateActiveLayer({ rotation: Number(e.target.value) })}
-                      />
-                    </label>
+                    <SliderRow
+                      label="造型大小 Size"
+                      value={Math.round(activeLayer.size * 100)}
+                      min={18}
+                      max={85}
+                      defaultVal={38}
+                      onChange={(v) => updateActiveLayer({ size: v / 100 })}
+                    />
+                    <SliderRow
+                      label="傾斜角度 Rotation"
+                      value={activeLayer.rotation}
+                      min={-25}
+                      max={25}
+                      defaultVal={0}
+                      onChange={(v) => updateActiveLayer({ rotation: v })}
+                    />
                   </div>
 
                   <div className="collage-z-row">
@@ -2219,51 +2336,37 @@ export function CollageStudio({
                       </button>
                     </div>
                     {selectedOverlay.strokeEnabled && (
-                      <label className="slider-row" style={{ marginTop: 6 }}>
-                        <div className="slider-row-head">
-                          <span>描邊粗細</span>
-                          <output className="slider-val">{selectedOverlay.strokeWidth}</output>
-                        </div>
-                        <input
-                          type="range"
-                          className="slider-input"
+                      <div style={{ marginTop: 6 }}>
+                        <SliderRow
+                          label="描邊粗細"
+                          value={selectedOverlay.strokeWidth}
                           min={2}
                           max={24}
-                          value={selectedOverlay.strokeWidth}
-                          onChange={(e) => updateSelectedOverlay({ strokeWidth: Number(e.target.value) })}
+                          defaultVal={9}
+                          onChange={(v) => updateSelectedOverlay({ strokeWidth: v })}
                         />
-                      </label>
-                    )}
-                    <label className="slider-row" style={{ marginTop: 8 }}>
-                      <div className="slider-row-head">
-                        <span>框體大小</span>
-                        <output className="slider-val">{Math.round(selectedOverlay.size * 100)}%</output>
                       </div>
-                      <input
-                        type="range"
-                        className="slider-input"
+                    )}
+                    <div style={{ marginTop: 8 }}>
+                      <SliderRow
+                        label="框體大小"
+                        value={Math.round(selectedOverlay.size * 100)}
                         min={14}
                         max={78}
-                        value={Math.round(selectedOverlay.size * 100)}
-                        onChange={(e) => updateSelectedOverlay({ size: Number(e.target.value) / 100 })}
+                        defaultVal={34}
+                        onChange={(v) => updateSelectedOverlay({ size: v / 100 })}
                       />
-                    </label>
-                    <label className="slider-row" style={{ marginTop: 6 }}>
-                      <div className="slider-row-head">
-                        <span>傾斜角度</span>
-                        <output className="slider-val">
-                          {selectedOverlay.rotation > 0 ? `+${selectedOverlay.rotation}°` : `${selectedOverlay.rotation}°`}
-                        </output>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
+                    </div>
+                    <div style={{ marginTop: 6 }}>
+                      <SliderRow
+                        label="傾斜角度"
+                        value={selectedOverlay.rotation}
                         min={-35}
                         max={35}
-                        value={selectedOverlay.rotation}
-                        onChange={(e) => updateSelectedOverlay({ rotation: Number(e.target.value) })}
+                        defaultVal={0}
+                        onChange={(v) => updateSelectedOverlay({ rotation: v })}
                       />
-                    </label>
+                    </div>
                   </div>
                 )}
               </>
@@ -2295,36 +2398,26 @@ export function CollageStudio({
                         刪除
                       </button>
                     </div>
-                    <label className="slider-row">
-                      <div className="slider-row-head">
-                        <span>貼紙大小</span>
-                        <output className="slider-val">{Math.round(selectedOverlay.size * 100)}%</output>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
+                    <div style={{ marginTop: 8 }}>
+                      <SliderRow
+                        label="貼紙大小"
+                        value={Math.round(selectedOverlay.size * 100)}
                         min={8}
                         max={48}
-                        value={Math.round(selectedOverlay.size * 100)}
-                        onChange={(e) => updateSelectedOverlay({ size: Number(e.target.value) / 100 })}
+                        defaultVal={22}
+                        onChange={(v) => updateSelectedOverlay({ size: v / 100 })}
                       />
-                    </label>
-                    <label className="slider-row" style={{ marginTop: 6 }}>
-                      <div className="slider-row-head">
-                        <span>旋轉角度</span>
-                        <output className="slider-val">
-                          {selectedOverlay.rotation > 0 ? `+${selectedOverlay.rotation}°` : `${selectedOverlay.rotation}°`}
-                        </output>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
+                    </div>
+                    <div style={{ marginTop: 6 }}>
+                      <SliderRow
+                        label="旋轉角度"
+                        value={selectedOverlay.rotation}
                         min={-35}
                         max={35}
-                        value={selectedOverlay.rotation}
-                        onChange={(e) => updateSelectedOverlay({ rotation: Number(e.target.value) })}
+                        defaultVal={0}
+                        onChange={(v) => updateSelectedOverlay({ rotation: v })}
                       />
-                    </label>
+                    </div>
                   </div>
                 )}
               </>
@@ -2359,50 +2452,40 @@ export function CollageStudio({
                   s / 上限 60s
                 </strong>
               </div>
-              <label className="slider-row" style={{ marginTop: 8 }}>
-                <div className="slider-row-head">
-                  <span>起點 Start</span>
-                  <output className="slider-val">{(selectedVideoItem.trimStart ?? 0).toFixed(1)}s</output>
-                </div>
-                <input
-                  type="range"
-                  className="slider-input"
+              <div style={{ marginTop: 8 }}>
+                <SliderRow
+                  label="起點 Start"
+                  value={selectedVideoItem.trimStart ?? 0}
                   min={0}
                   max={Math.max(0.5, (selectedVideoItem.duration ?? 5) - 0.5)}
                   step={0.1}
-                  value={selectedVideoItem.trimStart ?? 0}
-                  onChange={(e) =>
+                  defaultVal={0}
+                  onChange={(v) =>
                     updateVideoTrim(
                       selectedVideoItem.id,
-                      Number(e.target.value),
+                      v,
                       selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5),
                     )
                   }
                 />
-              </label>
-              <label className="slider-row" style={{ marginTop: 6 }}>
-                <div className="slider-row-head">
-                  <span>終點 End</span>
-                  <output className="slider-val">
-                    {(selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)).toFixed(1)}s
-                  </output>
-                </div>
-                <input
-                  type="range"
-                  className="slider-input"
+              </div>
+              <div style={{ marginTop: 6 }}>
+                <SliderRow
+                  label="終點 End"
+                  value={selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)}
                   min={0.5}
                   max={Math.max(0.5, selectedVideoItem.duration ?? 5)}
                   step={0.1}
-                  value={selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)}
-                  onChange={(e) =>
+                  defaultVal={Math.min(30, selectedVideoItem.duration ?? 5)}
+                  onChange={(v) =>
                     updateVideoTrim(
                       selectedVideoItem.id,
                       selectedVideoItem.trimStart ?? 0,
-                      Number(e.target.value),
+                      v,
                     )
                   }
                 />
-              </label>
+              </div>
             </div>
           )}
 
@@ -2489,8 +2572,21 @@ export function CollageStudio({
                     ? '正在合成高畫質拼貼…'
                     : `匯出拼貼（${exportDims.width}×${exportDims.height}）↓`}
                 </button>
+                <p className="collage-export-note">
+                  預估檔案大小：JPG 95% {estimateExportSizeLabel(exportDims.width, exportDims.height, 'image/jpeg')}
+                  ／PNG 無損 {estimateExportSizeLabel(exportDims.width, exportDims.height, 'image/png')}；目前選擇
+                  {exportFormat === 'image/png' ? ' PNG' : ' JPG'}（{exportSizeHint}）。
+                </p>
+                {exportNotice && (
+                  <div className="collage-export-progress" role="status">
+                    {exportNotice}
+                  </div>
+                )}
               </>
             )}
+            <p className="collage-export-note">
+              這裡匯出的是上方拼貼成品；要下載暗房單張修圖成品，請用頂部「下載暗房成品」。
+            </p>
           </div>
 
           <div className="privacy-foot">
@@ -2514,8 +2610,8 @@ export function CollageStudio({
                 帶入暗房目前照片
               </button>
             </div>
-          ) : config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex % items.length] ? (() => {
-              const targetIdx = swapSourceIndex % items.length;
+          ) : config.mode === 'grid' && swapSourceIndex !== null && items[swapSourceIndex] ? (() => {
+              const targetIdx = swapSourceIndex;
               const cellItem = items[targetIdx];
               const curZoom = cellItem.mediaZoom ?? 1;
               const setZoom = (next: number) => {
@@ -2582,7 +2678,7 @@ export function CollageStudio({
             })() : (
               <div className="collage-stage-hint-mobile">
                 {config.mode === 'grid'
-                  ? '點格內可縮放或互換 · 拖曳微調焦點'
+                  ? '點一格選取，再點另一格互換 · 拖曳是微調焦點'
                   : '點造型小圖移動位置 · 雙指縮放畫布'}
               </div>
             )}
@@ -2590,6 +2686,9 @@ export function CollageStudio({
 
         {/* Persistent Compact Mini Photo Strip (Always visible between canvas & tool dock) */}
         <div className="mobile-collage-mini-strip" aria-label="拼貼照片素材列">
+          <span className="collage-mini-count" title="已加入拼貼的照片／影片數量">
+            {items.length} 張
+          </span>
           <MobileHScroll wrapClassName="flex-1" className="mobile-collage-photo-strip" ariaLabel="拼貼照片列表">
             {items.map((item, idx) => {
               const isBgPip =
@@ -2705,7 +2804,7 @@ export function CollageStudio({
                         key={cat.id}
                         type="button"
                         className={`mobile-chip-btn ${activeCountCat === cat.id ? 'active' : ''}`}
-                        onClick={() => setUserCountCat({ cat: cat.id, forCount: items.length })}
+                        onClick={() => handleSelectCountCategory(cat.id)}
                       >
                         {cat.shortLabel}
                       </button>
@@ -2764,26 +2863,43 @@ export function CollageStudio({
               </div>
 
               {config.mode === 'grid' ? (
-                <MobileHScroll className="mobile-collage-layout-strip" ariaLabel="網格版型">
-                  {filteredGridLayouts.map((layout) => (
-                    <button
-                      key={layout.id}
-                      type="button"
-                      className={`mobile-collage-layout-btn ${config.gridLayoutId === layout.id ? 'active' : ''}`}
-                      onClick={() => {
-                        setSwapSourceIndex(null);
-                        onConfigChange((prev) => ({ ...prev, gridLayoutId: layout.id }));
-                      }}
-                    >
-                      <LayoutMiniSvg layout={layout} itemCount={items.length} />
-                      <span>
-                        {layout.id === 'auto-grid' && items.length > 0
-                          ? `自動（${items.length}張）`
-                          : layout.label}
-                      </span>
-                    </button>
-                  ))}
-                </MobileHScroll>
+                <>
+                  <MobileHScroll className="mobile-collage-layout-strip" ariaLabel="網格版型">
+                    {filteredGridLayouts.map((layout) => (
+                      <button
+                        key={layout.id}
+                        type="button"
+                        className={`mobile-collage-layout-btn ${config.gridLayoutId === layout.id ? 'active' : ''}`}
+                        onClick={() => {
+                          setSwapSourceIndex(null);
+                          onConfigChange((prev) => ({ ...prev, gridLayoutId: layout.id }));
+                        }}
+                      >
+                        <LayoutMiniSvg layout={layout} itemCount={items.length} />
+                        <span>
+                          {layout.id === 'auto-grid' && items.length > 0
+                            ? `自動（${items.length}張）`
+                            : layout.label}
+                        </span>
+                      </button>
+                    ))}
+                  </MobileHScroll>
+                  {missingSlotCount > 0 && (
+                    <div className="collage-warn-box compact" role="status">
+                      <strong>還缺 {missingSlotCount} 張照片，空的格子會留白，不會複製同一張照片。</strong>
+                      <div className="collage-warn-actions">
+                        <button type="button" className="collage-pill active" onClick={() => addInputRef.current?.click()}>
+                          ＋ 加入照片
+                        </button>
+                        {onAddSamplePhotos && (
+                          <button type="button" className="collage-pill" onClick={() => void onAddSamplePhotos()}>
+                            ＋ 範例照片
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className="mobile-subbar">
                   <button
@@ -2801,6 +2917,13 @@ export function CollageStudio({
                     多張造型自由疊放
                   </button>
                 </div>
+              )}
+              {config.mode === 'shaped' && config.shapedStyle === 'pip' && (
+                <p className="collage-slider-note">
+                  {pipInset.isSameAsHero
+                    ? '畫中畫小圖目前和主圖是同一張照片，加入第二張照片後小圖就會換成第二張。'
+                    : '畫中畫小圖是第二張照片，主圖是第一張。'}
+                </p>
               )}
             </div>
           )}
@@ -2897,46 +3020,36 @@ export function CollageStudio({
               {/* Row 2 by active sub-tab (Size/Rotation handled directly via On-Canvas Transform Handles!) */}
               {overlaySubTab === 'video' && selectedVideoItem ? (
                 <div className="mobile-video-trim-panel">
-                  <div className="mobile-video-trim-row">
-                    <span className="mobile-video-trim-lbl">
-                      起點 {(selectedVideoItem.trimStart ?? 0).toFixed(1)}s
-                    </span>
-                    <input
-                      type="range"
-                      className="slider-input flex-1"
-                      min={0}
-                      max={Math.max(0.5, (selectedVideoItem.duration ?? 5) - 0.5)}
-                      step={0.1}
-                      value={selectedVideoItem.trimStart ?? 0}
-                      onChange={(e) =>
-                        updateVideoTrim(
-                          selectedVideoItem.id,
-                          Number(e.target.value),
-                          selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5),
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="mobile-video-trim-row">
-                    <span className="mobile-video-trim-lbl">
-                      終點 {(selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)).toFixed(1)}s
-                    </span>
-                    <input
-                      type="range"
-                      className="slider-input flex-1"
-                      min={0.5}
-                      max={Math.max(0.5, selectedVideoItem.duration ?? 5)}
-                      step={0.1}
-                      value={selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)}
-                      onChange={(e) =>
-                        updateVideoTrim(
-                          selectedVideoItem.id,
-                          selectedVideoItem.trimStart ?? 0,
-                          Number(e.target.value),
-                        )
-                      }
-                    />
-                  </div>
+                  <SliderRow
+                    label="起點 Start"
+                    value={selectedVideoItem.trimStart ?? 0}
+                    min={0}
+                    max={Math.max(0.5, (selectedVideoItem.duration ?? 5) - 0.5)}
+                    step={0.1}
+                    defaultVal={0}
+                    onChange={(v) =>
+                      updateVideoTrim(
+                        selectedVideoItem.id,
+                        v,
+                        selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5),
+                      )
+                    }
+                  />
+                  <SliderRow
+                    label="終點 End"
+                    value={selectedVideoItem.trimEnd ?? Math.min(30, selectedVideoItem.duration ?? 5)}
+                    min={0.5}
+                    max={Math.max(0.5, selectedVideoItem.duration ?? 5)}
+                    step={0.1}
+                    defaultVal={Math.min(30, selectedVideoItem.duration ?? 5)}
+                    onChange={(v) =>
+                      updateVideoTrim(
+                        selectedVideoItem.id,
+                        selectedVideoItem.trimStart ?? 0,
+                        v,
+                      )
+                    }
+                  />
                 </div>
               ) : overlaySubTab === 'shaped-base' && config.mode === 'shaped' && activeLayer ? (
                 <>
@@ -3110,6 +3223,7 @@ export function CollageStudio({
                       min={0}
                       max={60}
                       defaultValue={18}
+                      disabled={!gapEffective}
                       onChange={(v) => onConfigChange((p) => ({ ...p, gap: v }))}
                     />
                   )}
@@ -3125,6 +3239,9 @@ export function CollageStudio({
                   )}
                 </div>
               </div>
+              {!gapEffective && (
+                <p className="collage-slider-note">只有 2 格以上的版型才有格間距；目前是單格版型，格間距調了也不會有變化。</p>
+              )}
             </div>
           )}
 
@@ -3214,6 +3331,15 @@ export function CollageStudio({
                       ? '正在合成高畫質拼貼…'
                       : `匯出高畫質拼貼（${exportFormat === 'image/png' ? 'PNG' : 'JPG'}）↓`}
                   </button>
+                  <p className="collage-export-note">
+                    預估大小：JPG {estimateExportSizeLabel(exportDims.width, exportDims.height, 'image/jpeg')}／PNG{' '}
+                    {estimateExportSizeLabel(exportDims.width, exportDims.height, 'image/png')}。這裡匯出的是拼貼成品，暗房單張請用頂部「下載暗房成品」。
+                  </p>
+                  {exportNotice && (
+                    <div className="collage-export-progress" role="status">
+                      {exportNotice}
+                    </div>
+                  )}
                 </>
               )}
             </div>

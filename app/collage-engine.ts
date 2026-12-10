@@ -783,6 +783,63 @@ export function pickDefaultGridLayout(count: number): string {
   return 'auto-grid';
 }
 
+export function getGridLayoutSpec(layoutId: string): GridLayoutSpec {
+  return GRID_LAYOUTS.find((l) => l.id === layoutId) ?? GRID_LAYOUTS[0];
+}
+
+/**
+ * The layout to use after the photo count changes (delete / bring-back /
+ * sync from the darkroom). A stored `gridLayoutId` can go stale — e.g.
+ * the user picks a 2-photo layout with 1 photo, deletes the only photo,
+ * then brings a photo back: keeping `split-h` would leave the "2 張"
+ * pill selected with a 1-photo preview. Resolving here keeps preview,
+ * category pill and layout button in sync after a count change. It is
+ * deliberately NOT used by the renderer: a user who knowingly picks a
+ * layout with more slots than photos sees the short slots as empty
+ * placeholders instead of having the layout silently swapped away.
+ */
+export function resolveGridLayoutId(gridLayoutId: string, itemCount: number): string {
+  const spec = getGridLayoutSpec(gridLayoutId);
+  if (spec.category === getGridCategoryForCount(itemCount)) return spec.id;
+  return pickDefaultGridLayout(itemCount);
+}
+
+export function isLayoutForCount(gridLayoutId: string, itemCount: number): boolean {
+  return getGridLayoutSpec(gridLayoutId).category === getGridCategoryForCount(itemCount);
+}
+
+/** How many slots of the chosen layout have no photo yet. `auto-grid` adapts, so never short. */
+export function getMissingSlotCount(gridLayoutId: string, itemCount: number): number {
+  const spec = getGridLayoutSpec(gridLayoutId);
+  if (spec.id === 'auto-grid') return 0;
+  return Math.max(0, spec.slotCount - Math.max(0, itemCount));
+}
+
+/** Gap only does anything when the layout has 2+ slots; with a single slot there is nothing to space. */
+export function isGapEffective(gridLayoutId: string, itemCount: number): boolean {
+  const spec = getGridLayoutSpec(gridLayoutId);
+  if (spec.id === 'auto-grid') return itemCount > 1;
+  return spec.slotCount > 1;
+}
+
+/**
+ * PiP inset source: with 2+ photos the inset is a different photo
+ * (items[1]); with 1 photo it is the same photo as the hero, which the
+ * UI must say out loud instead of letting the user assume it is a
+ * second photo.
+ */
+export function getPipInsetInfo(itemCount: number): { sourceIndex: number; isSameAsHero: boolean } {
+  return itemCount > 1 ? { sourceIndex: 1, isSameAsHero: false } : { sourceIndex: 0, isSameAsHero: true };
+}
+
+/** Rough export-size hint (measured: 1920×2400 JPG ≈ 607KB, PNG ≈ 8.3MB). */
+export function estimateExportSizeLabel(width: number, height: number, format: 'image/jpeg' | 'image/png'): string {
+  const px = Math.max(1, width) * Math.max(1, height);
+  const bytes = format === 'image/png' ? px * 1.8 : px * 0.13;
+  if (bytes >= 1024 * 1024) return `約 ${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `約 ${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 export function getCollageDimensions(aspect: CollageAspect, longEdge: number): { width: number; height: number } {
   const spec = COLLAGE_ASPECTS.find((a) => a.id === aspect) ?? COLLAGE_ASPECTS[1];
   const r = spec.ratio;
@@ -978,6 +1035,13 @@ export function computeGridCellRects(
   config: CollageConfig,
   itemCount = 1,
 ): { x: number; y: number; w: number; h: number }[] {
+  // Resolve the layout for the actual photo count so a stale stored id
+  // (e.g. a 2-photo layout with 1 photo after delete + bring-back) can
+  // never make the preview disagree with the category/layout buttons.
+  // NOTE: this is only used when a count change resets the layout (see
+  // handleSendToCollage); the studio deliberately lets the user pick a
+  // layout with more slots than photos, and shows the short slots as
+  // empty placeholders instead of silently resolving it away.
   const layout = GRID_LAYOUTS.find((l) => l.id === config.gridLayoutId) ?? GRID_LAYOUTS[0];
   const cells =
     layout.id === 'auto-grid'
@@ -1683,7 +1747,26 @@ export function renderCollageCanvas(
     const rad = config.radius * scale;
 
     rects.forEach((rect, idx) => {
-      const item = items[idx % items.length];
+      // Never silently duplicate one photo into several slots: a slot
+      // without a photo is an empty placeholder (preview only; exports
+      // leave it as background), so "2 張" with 1 photo is visibly short.
+      const item = idx < items.length ? items[idx] : undefined;
+      if (!item) {
+        if (opts.showGuides !== false) {
+          const isLight = isLightHexColor(config.bgColor);
+          ctx.save();
+          traceRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, rad);
+          ctx.fillStyle = isLight ? 'rgba(20, 24, 32, 0.045)' : 'rgba(255, 255, 255, 0.055)';
+          ctx.fill();
+          ctx.strokeStyle = isLight ? 'rgba(20, 24, 32, 0.34)' : 'rgba(255, 255, 255, 0.38)';
+          ctx.lineWidth = Math.max(2, 3 * scale);
+          ctx.setLineDash([13 * scale, 9 * scale]);
+          ctx.stroke();
+          ctx.restore();
+          drawEmptyPlaceholderPlus(ctx, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, Math.min(rect.w, rect.h), isLight, scale);
+        }
+        return;
+      }
       ctx.save();
       traceRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, rad);
       ctx.clip();
