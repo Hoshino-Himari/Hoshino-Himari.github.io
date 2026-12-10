@@ -615,6 +615,26 @@ input:focus-visible {
   user-select: text;
 }
 
+/* Undo pill shown after deleting a darkroom photo */
+.stage-toast.stage-undo-toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* left:50% + translate would otherwise cap the shrink-to-fit width at
+     half the stage and cut the file name to "po…" on phones. */
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 5px 6px 5px 14px;
+  z-index: 26;
+}
+
+.stage-toast.stage-undo-toast span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ==================== Batch Filmstrip ==================== */
 
 .batch-strip-shell {
@@ -2560,6 +2580,30 @@ input:focus-visible {
   gap: 14px;
   min-width: 0;
   flex-shrink: 0;
+}
+
+/* The preview toolbar used to overflow and get clipped (half a "?" at
+   1440px, "Before / After" cut in half at 1024px). Tighten it first, then
+   fall back to icon-only buttons (names stay in aria-label / title). */
+@media (max-width: 1500px) {
+  .header-center {
+    gap: 2px;
+  }
+
+  .header-center .tool-btn {
+    padding: 0 9px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .header-center .tool-btn-label {
+    display: none;
+  }
+
+  .header-center .tool-btn {
+    min-width: 34px;
+    justify-content: center;
+  }
 }
 
 @media (max-width: 1320px) {
@@ -4857,16 +4901,22 @@ input:focus-visible {
     display: none;
   }
 
+  /* The size badge and the horizontal zoom bar sat on top of the collage's
+     top corners on phones. The size is already shown in the 匯出 tab, and a
+     vertical zoom bar fits in the empty side margin of portrait canvases. */
   .studio-shell.mode-collage .stage-badge.top-right {
-    top: 60px;
+    display: none;
   }
 
   .studio-shell.mode-collage .collage-zoom-bar {
     top: 60px;
-    left: 10px;
+    left: 8px;
     right: auto;
     bottom: auto;
     z-index: 25;
+    flex-direction: column-reverse;
+    padding: 4px 3px;
+    gap: 0;
     background: rgba(15, 17, 22, 0.72);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);

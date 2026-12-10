@@ -471,6 +471,15 @@ export default function Home() {
 
   const [histogram, setHistogram] = useState<HistogramData>({ r: [], g: [], b: [], luma: [] });
   const [toast, setToast] = useState('');
+  // Darkroom delete is undoable (same as collage): keep the removed photo,
+  // its position and Undo history for a few seconds before disposing it.
+  const [lastRemovedPhoto, setLastRemovedPhoto] = useState<{
+    photo: PhotoItem;
+    index: number;
+    history?: { stack: EditSnapshot[]; index: number };
+    wasActive: boolean;
+  } | null>(null);
+  const lastRemovedTimerRef = useRef<number | null>(null);
   const [busyText, setBusyText] = useState('');
   const [gpuActive, setGpuActive] = useState(true);
   const [previewMaxEdge, setPreviewMaxEdge] = useState(PREVIEW_MAX_EDGE);
@@ -890,6 +899,15 @@ export default function Home() {
   }, [studioMode, clampPanAfterZoom]);
 
   const isCropMode = inspectorTab === 'crop';
+
+  // Entering crop while zoomed in hid the crop frame and its corner handles
+  // outside the visible stage ("drag the corners" but no corners on
+  // screen). Always crop on the whole, fitted image.
+  useEffect(() => {
+    if (!isCropMode) return;
+    const raf = window.requestAnimationFrame(() => resetZoom());
+    return () => window.cancelAnimationFrame(raf);
+  }, [isCropMode, resetZoom]);
   const activeCrop = activePhoto?.crop ?? DEFAULT_CROP_STATE;
   const activeFrame = activePhoto?.frame ?? DEFAULT_PHOTO_FRAME;
   const { frameStyle, dateStamp, showExif, captionText, dateText } = activeFrame;
@@ -1052,6 +1070,16 @@ export default function Home() {
 
   const applySnapshot = useCallback((snap: EditSnapshot) => {
     isRestoringHistoryRef.current = true;
+    // The snapshot effect skips while restoring, so without this the ref
+    // keeps the pre-Undo state. Redo then flushed that stale state back
+    // onto the stack (truncating the redo branch), so Redo never restored
+    // anything and Undo/Redo drifted out of sync with the screen.
+    latestSnapshotRef.current = {
+      ...snap,
+      adjustments: { ...snap.adjustments },
+      crop: { ...snap.crop, rect: { ...snap.crop.rect } },
+      frame: { ...snap.frame },
+    };
     setPhotos((prev) =>
       prev.map((p) => {
         if (p.id !== snap.photoId) return p;
@@ -2142,16 +2170,82 @@ export default function Home() {
     }
   };
 
+  const disposeRemovedPhoto = (photo: PhotoItem) => {
+    if (photo.original instanceof ImageBitmap) photo.original.close();
+    disposePhotoVideo(photo);
+  };
+
+  const finalizeLastRemovedPhoto = () => {
+    if (lastRemovedTimerRef.current) {
+      window.clearTimeout(lastRemovedTimerRef.current);
+      lastRemovedTimerRef.current = null;
+    }
+    setLastRemovedPhoto((prev) => {
+      if (prev) disposeRemovedPhoto(prev.photo);
+      return null;
+    });
+  };
+
+  const handleRestoreRemovedPhoto = () => {
+    const pending = lastRemovedPhoto;
+    if (!pending) return;
+    if (lastRemovedTimerRef.current) {
+      window.clearTimeout(lastRemovedTimerRef.current);
+      lastRemovedTimerRef.current = null;
+    }
+    setLastRemovedPhoto(null);
+    if (pending.history) photoHistoryRef.current.set(pending.photo.id, pending.history);
+    setPhotos((prev) => {
+      if (prev.some((p) => p.id === pending.photo.id)) return prev;
+      // Deleting the last own photo may have brought the sample back:
+      // restoring an own photo replaces that placeholder sample.
+      const base = !pending.photo.isSample && prev.every((p) => p.isSample) ? [] : prev;
+      const next = [...base];
+      next.splice(Math.min(pending.index, next.length), 0, pending.photo);
+      return next;
+    });
+    if (pending.wasActive || photos.every((p) => p.isSample)) setActivePhotoId(pending.photo.id);
+    showToast(`已復原「${pending.photo.name}」`, 2000);
+  };
+
   const handleRemovePhoto = (id: string) => {
+    const removedPhoto = photos.find((p) => p.id === id);
+    const removedIndex = photos.findIndex((p) => p.id === id);
+    const removedHistory = photoHistoryRef.current.get(id);
     photoHistoryRef.current.delete(id);
     if (activeHighResRef.current?.photoId === id) {
       activeHighResRef.current = null;
     }
+    if (removedPhoto) {
+      // Only one delete is undoable at a time: dispose the previous one.
+      if (lastRemovedTimerRef.current) window.clearTimeout(lastRemovedTimerRef.current);
+      setLastRemovedPhoto((prev) => {
+        if (prev && prev.photo.id !== id) disposeRemovedPhoto(prev.photo);
+        return {
+          photo: removedPhoto,
+          index: removedIndex,
+          history: removedHistory ? { stack: [...removedHistory.stack], index: removedHistory.index } : undefined,
+          wasActive: activePhotoId === id,
+        };
+      });
+      try {
+        removedPhoto.videoEl?.pause();
+      } catch {
+        // Ignore pause errors
+      }
+      lastRemovedTimerRef.current = window.setTimeout(() => {
+        lastRemovedTimerRef.current = null;
+        setLastRemovedPhoto((prev) => {
+          if (prev && prev.photo.id === id) {
+            disposeRemovedPhoto(prev.photo);
+            return null;
+          }
+          return prev;
+        });
+      }, 7000);
+    }
     setPhotos((prev) => {
       const removedIdx = prev.findIndex((p) => p.id === id);
-      const target = removedIdx >= 0 ? prev[removedIdx] : undefined;
-      if (target?.original instanceof ImageBitmap) target.original.close();
-      if (target) disposePhotoVideo(target);
       const next = prev.filter((p) => p.id !== id);
       if (activePhotoId === id && next.length > 0) {
         if (filterSelectedOnly) {
@@ -2174,6 +2268,17 @@ export default function Home() {
   const handleClearAllPhotos = () => {
     const userCount = photos.filter((p) => !p.isSample).length;
     if (userCount === 0) return;
+    // One tap used to wipe every photo and all their edits with no way
+    // back (the button sits right next to batch actions on desktop and in
+    // the ⋯ menu on mobile). Ask first.
+    if (
+      !window.confirm(
+        `確定要清空全部 ${userCount} 張照片嗎？\n每張照片的調色、裁切與相框設定都會一併清除，無法復原。`,
+      )
+    ) {
+      return;
+    }
+    finalizeLastRemovedPhoto();
 
     for (const p of photos) {
       if (!p.isSample && p.original instanceof ImageBitmap) {
@@ -3675,8 +3780,9 @@ export default function Home() {
               onClick={handleUndo}
               disabled={!historyNav.canUndo}
               title="還原上一步 (Ctrl/Cmd + Z)"
+              aria-label="還原"
             >
-              ↶ 還原
+              ↶<span className="tool-btn-label"> 還原</span>
             </button>
             <button
               type="button"
@@ -3684,8 +3790,9 @@ export default function Home() {
               onClick={handleRedo}
               disabled={!historyNav.canRedo}
               title="重做 (Ctrl/Cmd + Shift + Z)"
+              aria-label="重做"
             >
-              ↷ 重做
+              ↷<span className="tool-btn-label"> 重做</span>
             </button>
             <button
               type="button"
@@ -3693,8 +3800,10 @@ export default function Home() {
               onClick={() => setSplitMode((v) => !v)}
               disabled={!activePhoto}
               aria-pressed={splitMode}
+              aria-label="Before / After 分割對比"
+              title="Before / After 分割對比 (C)"
             >
-              ◧ Before / After
+              ◧<span className="tool-btn-label"> Before / After</span>
             </button>
             <button
               type="button"
@@ -3724,7 +3833,7 @@ export default function Home() {
             </button>
             <button
               type="button"
-              className={`tool-btn tool-btn-optional ${shortcutsOpen ? 'active' : ''}`}
+              className={`tool-btn ${shortcutsOpen ? 'active' : ''}`}
               onClick={() => setShortcutsOpen((v) => !v)}
               title="鍵盤快捷鍵說明 (?)"
               aria-label="鍵盤快捷鍵說明"
@@ -4488,9 +4597,26 @@ export default function Home() {
               </div>
             )}
 
-            {toast && (
+            {toast && !lastRemovedPhoto && (
               <div className="stage-toast" role="status">
                 {toast}
+              </div>
+            )}
+
+            {lastRemovedPhoto && (
+              <div className="stage-toast stage-undo-toast" role="status">
+                <span>已刪除「{lastRemovedPhoto.photo.name}」</span>
+                <button type="button" className="collage-undo-btn" onClick={handleRestoreRemovedPhoto}>
+                  ↶ 復原
+                </button>
+                <button
+                  type="button"
+                  className="collage-undo-close"
+                  aria-label="關閉復原提示"
+                  onClick={finalizeLastRemovedPhoto}
+                >
+                  ×
+                </button>
               </div>
             )}
           </div>
@@ -5809,7 +5935,11 @@ export default function Home() {
                 <div className="batch-summary-box">
                   <strong>
                     批次修圖：已加入 {photos.filter((p) => !p.isSample).length} 張自己的照片
-                    {isBatchMode ? `（已勾選 ${selectedCount} 張）` : '（目前只有範例照片）'}
+                    {isBatchMode
+                      ? `（已勾選 ${selectedCount} 張）`
+                      : photos.some((p) => !p.isSample)
+                        ? '（再加入 1 張以上即可批次套用）'
+                        : '（目前只有範例照片）'}
                   </strong>
                   <span>
                     支援 JPG / PNG / WebP / GIF / AVIF、短影片 MP4 / MOV / WebM，單張照片 ≤35MB；HEIC
