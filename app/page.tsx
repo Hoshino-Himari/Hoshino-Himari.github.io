@@ -61,7 +61,7 @@ import {
   isVideoFile,
 } from './media-utils';
 import { splitByMediaType, formatSkippedVideosToast } from './export-selection';
-import { getSliderResetValue, isSliderChanged } from './slider-defaults';
+import { getSliderResetValue } from './slider-defaults';
 import {
   DEFAULT_SHADER_ADJUSTMENTS,
   exportCubeLutString,
@@ -107,6 +107,9 @@ import {
 } from './webgl-renderer';
 import { useHorizontalScroll } from './use-horizontal-scroll';
 import { buildZipBlob, ZipTooLargeError, type ZipEntry } from './zip-utils';
+import SliderRow from './SliderRow';
+import { clampPan } from './pan-utils';
+import { describeSnapshotChange, snapshotsLookSame } from './history-utils';
 import {
   detectFaceGeometry,
   EMPTY_FACE_GEOMETRY,
@@ -407,6 +410,9 @@ export default function Home() {
   }, []);
 
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  // True until the first sample photo has loaded (or failed to load), so
+  // the stage can show an explicit loading state instead of a black void.
+  const [initialSampleFailed, setInitialSampleFailed] = useState(false);
   const photosRef = useRef<PhotoItem[]>([]);
   useEffect(() => {
     photosRef.current = photos;
@@ -526,6 +532,11 @@ export default function Home() {
     () => allPresets.find((p) => p.id === selectedPresetId) ?? BUILTIN_PRESETS[0],
     [allPresets, selectedPresetId],
   );
+  // Loading state for the first screen: no photo yet means the sample is
+  // still loading (or failed), and the selected preset's LUT may still be
+  // downloading. Both are shown explicitly instead of a black stage.
+  const isInitialLoading = !activePhoto;
+  const isSelectedLutLoading = Boolean(selectedPreset.lutUrl && !getCachedPresetLut(selectedPreset));
   const visiblePresets = useMemo(() => {
     if (category === 'favorites') return allPresets.filter((p) => favoriteIds.includes(p.id));
     if (category === 'featured') return BUILTIN_PRESETS.filter((p) => p.featured);
@@ -697,7 +708,11 @@ export default function Home() {
     const initialCat = getSampleCategoryForPreset(BUILTIN_PRESETS[0]);
 
     loadSamplePhoto(initialCat).then((sampleItem) => {
-      if (cancelled || !sampleItem) return;
+      if (cancelled) return;
+      if (!sampleItem) {
+        setInitialSampleFailed(true);
+        return;
+      }
       setPhotos((prev) => (prev.length === 0 || prev.every((p) => p.isSample) ? [sampleItem] : prev));
       setActivePhotoId((prev) => (prev && !prev.startsWith('sample-') ? prev : sampleItem.id));
     });
@@ -727,13 +742,47 @@ export default function Home() {
     panRef.current = pan;
   }, [pan]);
 
-  const applyZoom = useCallback((nextZoom: number) => {
-    const clamped = Math.round(Math.max(0.5, Math.min(4, nextZoom)) * 100) / 100;
-    setZoom(clamped);
-    if (clamped <= 1) {
-      setPan({ x: 0, y: 0 });
-    }
+  // Clamp pan to the stage so a zoomed-in photo can never be dragged
+  // completely out of view (previously a ~300px drag at 150% left only a
+  // narrow strip of the photo). The wrapper's bounding rect is scaled by
+  // the zoom transform, so divide it back out to get the unscaled size.
+  const clampPanForStage = useCallback((nextPan: { x: number; y: number }, nextZoom: number) => {
+    const stage = stageRef.current;
+    const wrapper = stageWrapperRef.current;
+    if (!stage || !wrapper || !(nextZoom > 1)) return { x: 0, y: 0 };
+    const stageRect = stage.getBoundingClientRect();
+    const wrapperRect = wrapper.getBoundingClientRect();
+    const imgW = wrapperRect.width / Math.max(0.01, nextZoom);
+    const imgH = wrapperRect.height / Math.max(0.01, nextZoom);
+    return clampPan(nextPan, nextZoom, stageRect.width, stageRect.height, imgW, imgH);
   }, []);
+
+  // Re-clamp pan whenever zoom changes (wheel / buttons / keyboard / pinch):
+  // a pan that was valid at 150% may be out of bounds at 125%. This is
+  // done at each zoom-change site instead of in an effect, so the clamp
+  // never triggers a cascading render.
+  const clampPanAfterZoom = useCallback(
+    (nextZoom: number) => {
+      if (nextZoom <= 1) {
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      setPan((prev) => {
+        const clamped = clampPanForStage(prev, nextZoom);
+        return clamped.x === prev.x && clamped.y === prev.y ? prev : clamped;
+      });
+    },
+    [clampPanForStage],
+  );
+
+  const applyZoom = useCallback(
+    (nextZoom: number) => {
+      const clamped = Math.round(Math.max(0.5, Math.min(4, nextZoom)) * 100) / 100;
+      setZoom(clamped);
+      clampPanAfterZoom(clamped);
+    },
+    [clampPanAfterZoom],
+  );
 
   const resetZoom = useCallback(() => {
     setZoom(1);
@@ -749,11 +798,10 @@ export default function Home() {
     const onWheel = (e: globalThis.WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      setZoom((prev) => {
-        const next = Math.round(Math.max(0.5, Math.min(4, prev * factor)) * 100) / 100;
-        if (next <= 1) setPan({ x: 0, y: 0 });
-        return next;
-      });
+      const next = Math.round(Math.max(0.5, Math.min(4, zoomRef.current * factor)) * 100) / 100;
+      zoomRef.current = next;
+      setZoom(next);
+      clampPanAfterZoom(next);
     };
 
     const onTouchStart = (e: globalThis.TouchEvent) => {
@@ -801,10 +849,19 @@ export default function Home() {
         const cx = rect.left + rect.width * 0.5;
         const cy = rect.top + rect.height * 0.5;
         const ratio = nextZoom / Math.max(0.01, p.zoom0);
-        const nextPan = {
-          x: mx - cx - (p.midX0 - cx - p.panX0) * ratio,
-          y: my - cy - (p.midY0 - cy - p.panY0) * ratio,
-        };
+        const nextPan = clampPan(
+          {
+            x: mx - cx - (p.midX0 - cx - p.panX0) * ratio,
+            y: my - cy - (p.midY0 - cy - p.panY0) * ratio,
+          },
+          nextZoom,
+          rect.width,
+          rect.height,
+          // The wrapper rect is zoom-scaled; divide back out for the
+          // unscaled image size. Fall back to the stage size if absent.
+          (stageWrapperRef.current?.getBoundingClientRect().width ?? rect.width) / Math.max(0.01, nextZoom),
+          (stageWrapperRef.current?.getBoundingClientRect().height ?? rect.height) / Math.max(0.01, nextZoom),
+        );
         panRef.current = nextPan;
         setPan(nextPan);
       }
@@ -829,7 +886,7 @@ export default function Home() {
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [studioMode]);
+  }, [studioMode, clampPanAfterZoom]);
 
   const isCropMode = inspectorTab === 'crop';
   const activeCrop = activePhoto?.crop ?? DEFAULT_CROP_STATE;
@@ -965,6 +1022,33 @@ export default function Home() {
     [syncHistoryNavForPhoto],
   );
 
+  // Commit the current state to history immediately, instead of waiting
+  // for the 280ms debounce. Undo/Redo and mode switches call this first:
+  // otherwise a change made <280ms ago is not in the stack yet, so Undo
+  // would jump over it (or land on a step that looks identical) and the
+  // change could never be redone to.
+  const flushHistorySnapshot = useCallback(() => {
+    if (historyDebounceRef.current) {
+      window.clearTimeout(historyDebounceRef.current);
+      historyDebounceRef.current = null;
+    }
+    const snap = latestSnapshotRef.current;
+    if (snap && !isRestoringHistoryRef.current) {
+      pushPhotoSnapshot(snap, snap.photoId);
+    }
+  }, [pushPhotoSnapshot]);
+
+  // Switching darkroom <-> collage must not discard a pending (debounced)
+  // history step: flush first so the state before the switch stays undoable
+  // and a later Undo never lands on a stale pre-switch snapshot.
+  const switchStudioMode = useCallback(
+    (mode: 'darkroom' | 'collage') => {
+      flushHistorySnapshot();
+      setStudioMode(mode);
+    },
+    [flushHistorySnapshot],
+  );
+
   const applySnapshot = useCallback((snap: EditSnapshot) => {
     isRestoringHistoryRef.current = true;
     setPhotos((prev) =>
@@ -990,31 +1074,50 @@ export default function Home() {
 
   const handleUndo = useCallback(() => {
     if (!activePhoto) return;
+    // Commit the current state first so Undo steps back from where the
+    // user actually is, not from the last debounced snapshot.
+    flushHistorySnapshot();
     const entry = photoHistoryRef.current.get(activePhoto.id);
     if (!entry || entry.index <= 0) return;
-    if (historyDebounceRef.current) {
-      window.clearTimeout(historyDebounceRef.current);
-      historyDebounceRef.current = null;
+    const current = entry.stack[entry.index];
+    // Skip steps that would change nothing the user can see (e.g. only the
+    // crop aspect label changed while the crop rect stayed the same, which
+    // previously made the first Undo look like it did nothing).
+    let target = entry.index - 1;
+    while (target > 0 && snapshotsLookSame(current, entry.stack[target])) {
+      target -= 1;
     }
-    entry.index -= 1;
+    if (snapshotsLookSame(current, entry.stack[target])) {
+      showToast('已經是最早的調整，沒有可以還原的變化', 2000);
+      return;
+    }
+    const labels = describeSnapshotChange(current, entry.stack[target]);
+    entry.index = target;
     applySnapshot(entry.stack[entry.index]);
     syncHistoryNavForPhoto(activePhoto.id);
-    showToast('已還原上一步 (Undo)', 1800);
-  }, [activePhoto, applySnapshot, showToast, syncHistoryNavForPhoto]);
+    showToast(labels.length > 0 ? `已還原：${labels.join('、')} (Undo)` : '已還原上一步 (Undo)', 1800);
+  }, [activePhoto, applySnapshot, flushHistorySnapshot, showToast, syncHistoryNavForPhoto]);
 
   const handleRedo = useCallback(() => {
     if (!activePhoto) return;
+    flushHistorySnapshot();
     const entry = photoHistoryRef.current.get(activePhoto.id);
     if (!entry || entry.index >= entry.stack.length - 1) return;
-    if (historyDebounceRef.current) {
-      window.clearTimeout(historyDebounceRef.current);
-      historyDebounceRef.current = null;
+    const current = entry.stack[entry.index];
+    let target = entry.index + 1;
+    while (target < entry.stack.length - 1 && snapshotsLookSame(current, entry.stack[target])) {
+      target += 1;
     }
-    entry.index += 1;
+    if (snapshotsLookSame(current, entry.stack[target])) {
+      showToast('已經是最新狀態，沒有可以重做的變化', 2000);
+      return;
+    }
+    const labels = describeSnapshotChange(current, entry.stack[target]);
+    entry.index = target;
     applySnapshot(entry.stack[entry.index]);
     syncHistoryNavForPhoto(activePhoto.id);
-    showToast('已重做 (Redo)', 1800);
-  }, [activePhoto, applySnapshot, showToast, syncHistoryNavForPhoto]);
+    showToast(labels.length > 0 ? `已重做：${labels.join('、')} (Redo)` : '已重做 (Redo)', 1800);
+  }, [activePhoto, applySnapshot, flushHistorySnapshot, showToast, syncHistoryNavForPhoto]);
 
   // Update Undo/Redo button availability when switching between photos
   useEffect(() => {
@@ -2210,14 +2313,16 @@ export default function Home() {
         setPeekOriginal(true);
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
-        setZoom((prev) => Math.round(Math.min(4, prev + 0.25) * 100) / 100);
+        const next = Math.round(Math.min(4, zoomRef.current + 0.25) * 100) / 100;
+        zoomRef.current = next;
+        setZoom(next);
+        clampPanAfterZoom(next);
       } else if (e.key === '-') {
         e.preventDefault();
-        setZoom((prev) => {
-          const next = Math.round(Math.max(0.5, prev - 0.25) * 100) / 100;
-          if (next <= 1) setPan({ x: 0, y: 0 });
-          return next;
-        });
+        const next = Math.round(Math.max(0.5, zoomRef.current - 0.25) * 100) / 100;
+        zoomRef.current = next;
+        setZoom(next);
+        clampPanAfterZoom(next);
       } else if (e.key === '0') {
         e.preventDefault();
         setZoom(1);
@@ -2246,6 +2351,7 @@ export default function Home() {
     selectedPresetId,
     lutGridOpen,
     shortcutsOpen,
+    clampPanAfterZoom,
   ]);
 
   const handleSelectAllPhotos = () => {
@@ -2335,7 +2441,11 @@ export default function Home() {
     updateActiveCrop((prev, photo) => {
       const { width: ow, height: oh } = getOrientedDimensions(photo.width, photo.height, prev.rotate90);
       if (presetId === 'free') {
-        return { ...prev, aspectId: 'free', aspectRatio: null };
+        // "自由" must also release the crop rect: previously it only
+        // cleared the aspect label and left the old rect in place, so the
+        // UI showed 比例「自由」 while the output was still 1067×1067
+        // with the crop box on screen — size, ratio and crop box disagreed.
+        return { ...prev, aspectId: 'free', aspectRatio: null, rect: { x: 0, y: 0, w: 1, h: 1 } };
       }
       const ratio = presetId === 'original' ? ow / Math.max(1, oh) : (preset.ratio ?? ow / Math.max(1, oh));
       return {
@@ -2390,7 +2500,12 @@ export default function Home() {
   };
 
   const handleResetCrop = () => {
+    // Commit the pre-reset state first so Undo can step back to the
+    // cropped state, then reset. Also reset zoom/pan so the full frame is
+    // visible again instead of a zoomed-in crop box.
+    flushHistorySnapshot();
     updateActiveCrop(() => createDefaultCropState());
+    resetZoom();
     showToast('已重設目前照片的裁切與構圖');
   };
 
@@ -2525,6 +2640,13 @@ export default function Home() {
   };
 
   const getFileExt = () => (exportFormat === 'image/png' ? 'png' : exportFormat === 'image/webp' ? 'webp' : 'jpg');
+  const getExportFormatLabel = () =>
+    exportFormat === 'image/png' ? 'PNG 無損' : exportFormat === 'image/webp' ? 'WebP' : 'JPG 95%';
+  // Full export filename shown to the user before and after download, so
+  // they can tell the format and the file apart (previously the toast only
+  // said "已下載 <photo name>" with no filename or extension).
+  const getExportFilename = (photo: PhotoItem, presetId: string) =>
+    `${photo.name}_${presetId}.${getFileExt()}`;
 
   const getSelectedExportList = () => {
     const nonSample = photos.filter((p) => !p.isSample);
@@ -2534,6 +2656,7 @@ export default function Home() {
 
   // Render graded + cropped photos (with each photo's own 3D LUT & adjustments) into Collage Studio
   const handleSendToCollage = async () => {
+    flushHistorySnapshot();
     const selected = getSelectedExportList();
     const targets = selected.length > 0 ? selected : activePhoto ? [activePhoto] : [];
     if (targets.length === 0) {
@@ -3061,12 +3184,12 @@ export default function Home() {
         exportCanvas,
       );
       const blob = await canvasToBlob(finalCanvas, exportFormat, 0.95);
-      const filename = `${target.name}_${photoPreset.id}.${getFileExt()}`;
+      const filename = getExportFilename(target, photoPreset.id);
       const res = await saveImageBlobsToDevice([{ blob, filename }]);
       if (res === 'shared') {
         showToast('已開啟系統分享，點「儲存影像」即可存入相簿');
       } else if (res === 'downloaded') {
-        showToast(`已下載 ${target.name}`);
+        showToast(`已下載 ${filename}（${getExportFormatLabel()}）`);
       }
     } catch {
       showToast('匯出失敗，請再試一次', 5000);
@@ -3364,10 +3487,16 @@ export default function Home() {
     if (panning) {
       const dx = e.clientX - panStartRef.current.clientX;
       const dy = e.clientY - panStartRef.current.clientY;
-      setPan({
-        x: panStartRef.current.panX + dx,
-        y: panStartRef.current.panY + dy,
-      });
+      // 1:1 drag, clamped to the stage so the photo cannot be dragged
+      // out of view (previously unclamped: a 300px drag at 150% left
+      // only a narrow strip, while a 100px drag barely moved anything
+      // visible because the image was already far off-stage).
+      setPan(
+        clampPanForStage(
+          { x: panStartRef.current.panX + dx, y: panStartRef.current.panY + dy },
+          zoom,
+        ),
+      );
     }
   };
 
@@ -3438,7 +3567,7 @@ export default function Home() {
               role="tab"
               aria-selected={studioMode === 'darkroom'}
               className={`mode-switch-btn ${studioMode === 'darkroom' ? 'active' : ''}`}
-              onClick={() => setStudioMode('darkroom')}
+              onClick={() => switchStudioMode('darkroom')}
             >
               <span className="mode-label-full">暗房修圖</span>
               <span className="mode-label-short">修圖</span>
@@ -3452,7 +3581,7 @@ export default function Home() {
                 if (collageItems.length === 0) {
                   void handleSendToCollage();
                 } else {
-                  setStudioMode('collage');
+                  switchStudioMode('collage');
                 }
               }}
             >
@@ -3535,9 +3664,10 @@ export default function Home() {
             type="button"
             className="btn-secondary"
             onClick={() => cubeInputRef.current?.click()}
-            title="匯入 .cube 3D LUT 檔"
+            title="匯入標準 .cube 3D LUT 檔（Lightroom / DaVinci Resolve）"
           >
             ＋ <span className="btn-label-desktop">匯入 </span>.cube
+            {customPresets.length > 0 ? `（${customPresets.length}）` : ''}
           </button>
           <button
             type="button"
@@ -3620,16 +3750,23 @@ export default function Home() {
                 : void handleExportSingle()
             }
             disabled={!activePhoto || !!busyText}
+            title={
+              studioMode === 'collage'
+                ? '下載暗房修圖的單張成品（不是拼貼）；拼貼成品請用拼貼面板的「匯出拼貼」'
+                : '下載目前照片的修圖成品'
+            }
           >
             {busyText
               ? busyText
-              : isBatchMode
-                ? selectedCount > 1
-                  ? `逐張下載 (${selectedCount}) ↓`
-                  : selectedCount === 1
-                    ? '下載已選 (1) ↓'
-                    : '下載此張 ↓'
-                : '下載成品 ↓'}
+              : studioMode === 'collage'
+                ? '下載暗房成品 ↓'
+                : isBatchMode
+                  ? selectedCount > 1
+                    ? `逐張下載 (${selectedCount}) ↓`
+                    : selectedCount === 1
+                      ? '下載已選 (1) ↓'
+                      : '下載此張 ↓'
+                  : '下載成品 ↓'}
           </button>
         </div>
 
@@ -3929,6 +4066,25 @@ export default function Home() {
             onPointerCancel={handleStagePointerUp}
             onDoubleClick={handleStageDoubleClick}
           >
+            {/* First-screen loading state: previously the stage and all
+                filter thumbnails were simply black for tens of seconds
+                with no hint that anything was loading. */}
+            {isInitialLoading && (
+              <div className="stage-loading" role="status" aria-live="polite">
+                <span className="stage-spinner" aria-hidden="true" />
+                <strong>{initialSampleFailed ? '範例照片載入失敗' : '正在載入範例照片…'}</strong>
+                <span>
+                  {initialSampleFailed
+                    ? '請拖放自己的照片開始修圖（支援 JPG / PNG / WebP / GIF / AVIF）'
+                    : '正在載入底片街景範例與 3D LUT，請稍候'}
+                </span>
+              </div>
+            )}
+            {activePhoto && isSelectedLutLoading && (
+              <span className="stage-badge lut-loading-badge" role="status">
+                正在載入 LUT…
+              </span>
+            )}
             {activePhoto && (
               <>
                 <span className="stage-badge top-left">
@@ -4425,7 +4581,8 @@ export default function Home() {
                   <button
                     type="button"
                     className="batch-add-btn"
-                    title="加入更多照片"
+                    title="加入更多照片（JPG / PNG / WebP / GIF / AVIF、短影片，單張 ≤35MB）"
+                    aria-label="加入更多照片"
                     onClick={() => fileInputRef.current?.click()}
                   >
                     +
@@ -4553,6 +4710,9 @@ export default function Home() {
                 ) : (
                   visiblePresets.map((preset) => {
                     const isFav = favoriteIds.includes(preset.id);
+                    // Thumbnails render from the LUT cache; until a preset's
+                    // LUT has loaded its card is a skeleton, not a black box.
+                    const lutReady = Boolean(getCachedPresetLut(preset));
                     return (
                       <div key={preset.id} className="lut-card-wrap">
                         <button
@@ -4572,13 +4732,14 @@ export default function Home() {
                           className={`lut-card ${selectedPreset.id === preset.id ? 'active' : ''}`}
                           onClick={() => handleSelectPreset(preset)}
                         >
-                          <div className="lut-thumb-box">
+                          <div className={`lut-thumb-box ${lutReady ? '' : 'is-loading'}`}>
                             <canvas
                               ref={(el) => {
                                 if (el) thumbCanvasMapRef.current.set(preset.id, el);
                                 else thumbCanvasMapRef.current.delete(preset.id);
                               }}
                             />
+                            {!lutReady && <span className="lut-loading-tag">載入 LUT 中…</span>}
                             <span className="lut-tag">{preset.tag}</span>
                           </div>
                           <span className="lut-card-title">{preset.name}</span>
@@ -4680,32 +4841,17 @@ export default function Home() {
                 <div className="slider-group">
                   {COLOR_SLIDERS.map((s, idx) => {
                     const val = adjustments[s.key];
-                    const isChanged = isSliderChanged(s.key, val, selectedPreset, s.defaultVal);
                     return (
                       <div key={s.key}>
                         {idx === 1 && <div className="slider-divider" />}
-                        <label
-                          className="slider-row"
-                          onDoubleClick={() =>
-                            handleSliderChange(s.key, getSliderResetValue(s.key, selectedPreset, s.defaultVal))
-                          }
-                          title="雙擊恢復此濾鏡預設值"
-                        >
-                          <div className="slider-row-head">
-                            <span>{s.label}</span>
-                            <output className={`slider-val ${isChanged ? 'changed' : ''}`}>
-                              {val > 0 && s.min < 0 ? `+${val}` : val}
-                            </output>
-                          </div>
-                          <input
-                            type="range"
-                            className="slider-input"
-                            min={s.min}
-                            max={s.max}
-                            value={val}
-                            onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
-                          />
-                        </label>
+                        <SliderRow
+                          label={s.label}
+                          value={val}
+                          min={s.min}
+                          max={s.max}
+                          defaultVal={getSliderResetValue(s.key, selectedPreset, s.defaultVal)}
+                          onChange={(v) => handleSliderChange(s.key, v)}
+                        />
                       </div>
                     );
                   })}
@@ -4753,6 +4899,9 @@ export default function Home() {
                         />
                       </div>
 
+                      {!adjustments.relightEnabled && (
+                        <p className="relight-off-note">局部補光未啟用，下方數值目前不會套用到照片。</p>
+                      )}
                       <div className="relight-actions-row">
                         <button
                           type="button"
@@ -4804,34 +4953,17 @@ export default function Home() {
 
                       {RELIGHT_SLIDERS.map((s) => {
                         const val = adjustments[s.key];
-                        const isChanged = val !== s.defaultVal;
                         return (
-                          <label
+                          <SliderRow
                             key={s.key}
-                            className="slider-row"
-                            onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
-                            title="雙擊恢復預設值"
-                          >
-                            <div className="slider-row-head">
-                              <span>{s.label}</span>
-                              <output className={`slider-val ${isChanged ? 'changed' : ''}`}>
-                                {s.key === 'relightWarmth'
-                                  ? `${val}%`
-                                  : val > 0 && s.min < 0
-                                    ? `+${val}`
-                                    : val}
-                              </output>
-                            </div>
-                            <input
-                              type="range"
-                              className="slider-input"
-                              min={s.min}
-                              max={s.max}
-                              value={val}
-                              disabled={!adjustments.relightEnabled}
-                              onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
-                            />
-                          </label>
+                            label={s.label}
+                            value={val}
+                            min={s.min}
+                            max={s.max}
+                            defaultVal={s.defaultVal}
+                            disabled={!adjustments.relightEnabled}
+                            onChange={(v) => handleSliderChange(s.key, v)}
+                          />
                         );
                       })}
                     </div>
@@ -4860,29 +4992,16 @@ export default function Home() {
                     <div className="accordion-body">
                       {DETAIL_SLIDERS.map((s) => {
                         const val = adjustments[s.key];
-                        const isChanged = val !== s.defaultVal;
                         return (
-                          <label
+                          <SliderRow
                             key={s.key}
-                            className="slider-row"
-                            onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
-                            title="雙擊快速歸零"
-                          >
-                            <div className="slider-row-head">
-                              <span>{s.label}</span>
-                              <output className={`slider-val ${isChanged ? 'changed' : ''}`}>
-                                {val > 0 && s.min < 0 ? `+${val}` : val}
-                              </output>
-                            </div>
-                            <input
-                              type="range"
-                              className="slider-input"
-                              min={s.min}
-                              max={s.max}
-                              value={val}
-                              onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
-                            />
-                          </label>
+                            label={s.label}
+                            value={val}
+                            min={s.min}
+                            max={s.max}
+                            defaultVal={s.defaultVal}
+                            onChange={(v) => handleSliderChange(s.key, v)}
+                          />
                         );
                       })}
                     </div>
@@ -4918,46 +5037,22 @@ export default function Home() {
                               <span className="hsl-swatch" style={{ background: band.color }} aria-hidden="true" />
                               <span>{band.label}</span>
                             </div>
-                            <label
-                              className="slider-row"
-                              onDoubleClick={() => handleSliderChange(band.hueKey, 0)}
-                              title="雙擊快速歸零"
-                            >
-                              <div className="slider-row-head">
-                                <span>色相 Hue</span>
-                                <output className={`slider-val ${hueVal !== 0 ? 'changed' : ''}`}>
-                                  {hueVal > 0 ? `+${hueVal}` : hueVal}
-                                </output>
-                              </div>
-                              <input
-                                type="range"
-                                className="slider-input"
-                                min={-100}
-                                max={100}
-                                value={hueVal}
-                                onChange={(e) => handleSliderChange(band.hueKey, Number(e.target.value))}
-                              />
-                            </label>
-                            <label
-                              className="slider-row"
-                              onDoubleClick={() => handleSliderChange(band.satKey, 0)}
-                              title="雙擊快速歸零"
-                            >
-                              <div className="slider-row-head">
-                                <span>飽和度 Sat</span>
-                                <output className={`slider-val ${satVal !== 0 ? 'changed' : ''}`}>
-                                  {satVal > 0 ? `+${satVal}` : satVal}
-                                </output>
-                              </div>
-                              <input
-                                type="range"
-                                className="slider-input"
-                                min={-100}
-                                max={100}
-                                value={satVal}
-                                onChange={(e) => handleSliderChange(band.satKey, Number(e.target.value))}
-                              />
-                            </label>
+                            <SliderRow
+                              label="色相 Hue"
+                              value={hueVal}
+                              min={-100}
+                              max={100}
+                              defaultVal={0}
+                              onChange={(v) => handleSliderChange(band.hueKey, v)}
+                            />
+                            <SliderRow
+                              label="飽和度 Sat"
+                              value={satVal}
+                              min={-100}
+                              max={100}
+                              defaultVal={0}
+                              onChange={(v) => handleSliderChange(band.satKey, v)}
+                            />
                           </div>
                         );
                       })}
@@ -4966,7 +5061,8 @@ export default function Home() {
                 </div>
 
                 <p className="slider-tip">
-                  小技巧：雙擊拉桿名稱可恢復此濾鏡預設。HSL／曝光／對比等色調會烘焙進 .cube；顆粒、光暈、暗角與美顏不會。
+                  點數字可直接輸入數值 · 方向鍵 ±1，Shift+方向鍵 ±10 · 雙擊拉桿名稱恢復此濾鏡預設。HSL／曝光／對比等色調會烘焙進
+                  .cube；顆粒、光暈、暗角與美顏不會。
                 </p>
               </>
             )}
@@ -5017,34 +5113,18 @@ export default function Home() {
                 </div>
 
                 <div className="control-block">
-                  <label
-                    className="slider-row"
-                    onDoubleClick={() => handleStraightenChange(0)}
-                    title="雙擊快速歸零為 0.0°"
-                  >
-                    <div className="slider-row-head">
-                      <span>水平拉直 Straighten</span>
-                      <output className={`slider-val ${Math.abs(activeCrop.straighten) >= 0.05 ? 'changed' : ''}`}>
-                        {activeCrop.straighten > 0
-                          ? `+${activeCrop.straighten.toFixed(1)}°`
-                          : `${activeCrop.straighten.toFixed(1)}°`}
-                      </output>
-                    </div>
-                    <input
-                      type="range"
-                      className="slider-input"
-                      min={-45}
-                      max={45}
-                      step={0.1}
-                      value={activeCrop.straighten}
-                      disabled={!activePhoto}
-                      onPointerDown={() => setStraightening(true)}
-                      onPointerUp={() => setStraightening(false)}
-                      onPointerCancel={() => setStraightening(false)}
-                      onBlur={() => setStraightening(false)}
-                      onChange={(e) => handleStraightenChange(Number(e.target.value))}
-                    />
-                  </label>
+                  <SliderRow
+                    label="水平拉直 Straighten"
+                    value={activeCrop.straighten}
+                    min={-45}
+                    max={45}
+                    step={0.1}
+                    defaultVal={0}
+                    disabled={!activePhoto}
+                    onChange={(v) => handleStraightenChange(v)}
+                    onRangePointerDown={() => setStraightening(true)}
+                    onRangePointerUp={() => setStraightening(false)}
+                  />
                 </div>
 
                 <div className="control-block">
@@ -5160,32 +5240,21 @@ export default function Home() {
                       const needsFace =
                         s.key === 'beautySlim' || s.key === 'beautyEyes' || s.key === 'beautyBrightEyes';
                       return (
-                        <label
+                        <SliderRow
                           key={s.key}
-                          className="slider-row"
-                          onDoubleClick={() => handleSliderChange(s.key, s.defaultVal)}
-                          title="雙擊恢復預設值 (0)"
-                        >
-                          <div className="slider-row-head">
-                            <span>{s.label}</span>
-                            <output className={`slider-val ${val !== s.defaultVal ? 'changed' : ''}`}>{val}</output>
-                          </div>
-                          <input
-                            type="range"
-                            className="slider-input"
-                            min={s.min}
-                            max={s.max}
-                            value={val}
-                            disabled={!gpuActive}
-                            onChange={(e) => {
-                              const nextVal = Number(e.target.value);
-                              if (needsFace && faceStatus === 'idle' && nextVal > 0) {
-                                handleEnableFaceDetect();
-                              }
-                              handleSliderChange(s.key, nextVal);
-                            }}
-                          />
-                        </label>
+                          label={s.label}
+                          value={val}
+                          min={s.min}
+                          max={s.max}
+                          defaultVal={s.defaultVal}
+                          disabled={!gpuActive}
+                          onChange={(nextVal) => {
+                            if (needsFace && faceStatus === 'idle' && nextVal > 0) {
+                              handleEnableFaceDetect();
+                            }
+                            handleSliderChange(s.key, nextVal);
+                          }}
+                        />
                       );
                     })}
                   </div>
@@ -5243,53 +5312,29 @@ export default function Home() {
                             </div>
                           </div>
                         )}
-                        <label
-                          className="slider-row"
-                          onDoubleClick={() => handleSliderChange(s.key, resetVal)}
-                          title="雙擊恢復此濾鏡預設值"
-                        >
-                          <div className="slider-row-head">
-                            <span>
-                              {s.key === 'halation'
-                                ? adjustments.halationMode === 'promist'
-                                  ? '黑柔強度 Pro-Mist'
-                                  : '紅光暈強度 Halation'
-                                : s.label}
-                            </span>
-                            <output className={`slider-val ${val !== resetVal ? 'changed' : ''}`}>{val}</output>
-                          </div>
-                          <input
-                            type="range"
-                            className="slider-input"
-                            min={s.min}
-                            max={s.max}
-                            value={val}
-                            onChange={(e) => handleSliderChange(s.key, Number(e.target.value))}
-                          />
-                        </label>
+                        <SliderRow
+                          label={
+                            s.key === 'halation'
+                              ? adjustments.halationMode === 'promist'
+                                ? '黑柔強度 Pro-Mist'
+                                : '紅光暈強度 Halation'
+                              : s.label
+                          }
+                          value={val}
+                          min={s.min}
+                          max={s.max}
+                          defaultVal={resetVal}
+                          onChange={(v) => handleSliderChange(s.key, v)}
+                        />
                         {s.key === 'halation' && (
-                          <label
-                            className="slider-row"
-                            onDoubleClick={() => handleSliderChange('halationRadius', 50)}
-                            title="雙擊恢復預設值 (50)"
-                          >
-                            <div className="slider-row-head">
-                              <span>擴散半徑 Radius</span>
-                              <output
-                                className={`slider-val ${(adjustments.halationRadius ?? 50) !== 50 ? 'changed' : ''}`}
-                              >
-                                {adjustments.halationRadius ?? 50}
-                              </output>
-                            </div>
-                            <input
-                              type="range"
-                              className="slider-input"
-                              min={20}
-                              max={100}
-                              value={adjustments.halationRadius ?? 50}
-                              onChange={(e) => handleSliderChange('halationRadius', Number(e.target.value))}
-                            />
-                          </label>
+                          <SliderRow
+                            label="擴散半徑 Radius"
+                            value={adjustments.halationRadius ?? 50}
+                            min={20}
+                            max={100}
+                            defaultVal={50}
+                            onChange={(v) => handleSliderChange('halationRadius', v)}
+                          />
                         )}
                       </Fragment>
                     );
@@ -5316,27 +5361,15 @@ export default function Home() {
                     ))}
                   </div>
 
-                  <label
-                    className="slider-row"
-                    onDoubleClick={() => handleSliderChange('lightLeakIntensity', 0)}
-                    title="雙擊快速歸零"
-                  >
-                    <div className="slider-row-head">
-                      <span>漏光強度 Intensity</span>
-                      <output className={`slider-val ${adjustments.lightLeakIntensity > 0 ? 'changed' : ''}`}>
-                        {adjustments.lightLeakIntensity}%
-                      </output>
-                    </div>
-                    <input
-                      type="range"
-                      className="slider-input"
-                      min={0}
-                      max={100}
-                      value={adjustments.lightLeakIntensity}
-                      disabled={adjustments.lightLeakStyle === 'none'}
-                      onChange={(e) => handleSliderChange('lightLeakIntensity', Number(e.target.value))}
-                    />
-                  </label>
+                  <SliderRow
+                    label="漏光強度 Intensity"
+                    value={adjustments.lightLeakIntensity}
+                    min={0}
+                    max={100}
+                    defaultVal={0}
+                    disabled={adjustments.lightLeakStyle === 'none'}
+                    onChange={(v) => handleSliderChange('lightLeakIntensity', v)}
+                  />
 
                   <div className="leak-actions-row">
                     <button
@@ -5609,63 +5642,31 @@ export default function Home() {
                       )}
 
                       <div className="slider-group">
-                        <label
-                          className="slider-row"
-                          onDoubleClick={() => updateActiveWatermark({ opacity: 65 })}
-                          title="雙擊恢復預設 (65%)"
-                        >
-                          <div className="slider-row-head">
-                            <span>透明度 Opacity</span>
-                            <output className="slider-val">{activeWatermark.opacity}%</output>
-                          </div>
-                          <input
-                            type="range"
-                            className="slider-input"
-                            min={10}
-                            max={100}
-                            value={activeWatermark.opacity}
-                            onChange={(e) => updateActiveWatermark({ opacity: Number(e.target.value) })}
-                          />
-                        </label>
-
-                        <label
-                          className="slider-row"
-                          onDoubleClick={() => updateActiveWatermark({ scale: 38 })}
-                          title="雙擊恢復預設 (38)"
-                        >
-                          <div className="slider-row-head">
-                            <span>大小縮放 Scale</span>
-                            <output className="slider-val">{activeWatermark.scale}</output>
-                          </div>
-                          <input
-                            type="range"
-                            className="slider-input"
-                            min={10}
-                            max={100}
-                            value={activeWatermark.scale}
-                            onChange={(e) => updateActiveWatermark({ scale: Number(e.target.value) })}
-                          />
-                        </label>
-
+                        <SliderRow
+                          label="透明度 Opacity"
+                          value={activeWatermark.opacity}
+                          min={10}
+                          max={100}
+                          defaultVal={65}
+                          onChange={(v) => updateActiveWatermark({ opacity: v })}
+                        />
+                        <SliderRow
+                          label="大小縮放 Scale"
+                          value={activeWatermark.scale}
+                          min={10}
+                          max={100}
+                          defaultVal={38}
+                          onChange={(v) => updateActiveWatermark({ scale: v })}
+                        />
                         {activeWatermark.layout === 'tiled' && (
-                          <label
-                            className="slider-row"
-                            onDoubleClick={() => updateActiveWatermark({ tileGap: 50 })}
-                            title="雙擊恢復預設 (50)"
-                          >
-                            <div className="slider-row-head">
-                              <span>斜紋間距 Spacing</span>
-                              <output className="slider-val">{activeWatermark.tileGap}</output>
-                            </div>
-                            <input
-                              type="range"
-                              className="slider-input"
-                              min={20}
-                              max={100}
-                              value={activeWatermark.tileGap}
-                              onChange={(e) => updateActiveWatermark({ tileGap: Number(e.target.value) })}
-                            />
-                          </label>
+                          <SliderRow
+                            label="斜紋間距 Spacing"
+                            value={activeWatermark.tileGap}
+                            min={20}
+                            max={100}
+                            defaultVal={50}
+                            onChange={(v) => updateActiveWatermark({ tileGap: v })}
+                          />
                         )}
                       </div>
                     </div>
@@ -5723,6 +5724,20 @@ export default function Home() {
                         />
                       </div>
                     )}
+                </div>
+
+                {/* Batch summary: previously "加入更多照片" only opened a
+                    file picker with no list, count or format info, so new
+                    users could not find the batch workflow at all. */}
+                <div className="batch-summary-box">
+                  <strong>
+                    批次修圖：已加入 {photos.filter((p) => !p.isSample).length} 張自己的照片
+                    {isBatchMode ? `（已勾選 ${selectedCount} 張）` : '（目前只有範例照片）'}
+                  </strong>
+                  <span>
+                    支援 JPG / PNG / WebP / GIF / AVIF、短影片 MP4 / MOV / WebM，單張照片 ≤35MB；HEIC
+                    請先轉檔。加入後可在下方膠捲列勾選，套用同一調色後逐張下載或打包 ZIP。
+                  </span>
                 </div>
 
                 <div className="export-actions">
@@ -5793,10 +5808,16 @@ export default function Home() {
                   >
                     匯出色調 .cube（不含顆粒／光暈／美顏）
                   </button>
+                  {activePhoto && (
+                    <p className="export-filename-hint">
+                      將下載：{getExportFilename(activePhoto, selectedPreset.id)}（{getExportFormatLabel()}）
+                    </p>
+                  )}
                   <button
                     type="button"
                     className="btn-secondary btn-full"
                     onClick={() => fileInputRef.current?.click()}
+                    title="加入更多照片：JPG / PNG / WebP / GIF / AVIF、短影片 MP4 / MOV / WebM，單張 ≤35MB"
                   >
                     ＋ 加入更多照片（批次修圖）
                   </button>
