@@ -35,6 +35,8 @@ import {
 } from './collage-engine';
 import { canvasToBlob, saveImageBlobsToDevice } from './webgl-renderer';
 import { COLLAGE_FILE_ACCEPT, WATERMARK_FILE_ACCEPT } from './media-utils';
+import SliderRow from './SliderRow';
+import { clampPan } from './pan-utils';
 
 type MobileCollageTab = 'layout' | 'layers' | 'style' | 'export';
 type MobileStyleDialKey = 'padding' | 'gap' | 'radius';
@@ -259,10 +261,18 @@ export function CollageStudio({
         const cx = rect.left + rect.width * 0.5;
         const cy = rect.top + rect.height * 0.5;
         const ratio = nextZoom / Math.max(0.01, p.zoom0);
-        const nextPan = {
-          x: mx - cx - (p.midX0 - cx - p.panX0) * ratio,
-          y: my - cy - (p.midY0 - cy - p.panY0) * ratio,
-        };
+        const canvasRect = previewCanvasRef.current?.getBoundingClientRect();
+        const nextPan = clampPan(
+          {
+            x: mx - cx - (p.midX0 - cx - p.panX0) * ratio,
+            y: my - cy - (p.midY0 - cy - p.panY0) * ratio,
+          },
+          nextZoom,
+          rect.width,
+          rect.height,
+          (canvasRect?.width ?? rect.width) / Math.max(0.01, nextZoom),
+          (canvasRect?.height ?? rect.height) / Math.max(0.01, nextZoom),
+        );
         collagePanRef.current = nextPan;
         setCollagePan(nextPan);
       }
@@ -313,10 +323,27 @@ export function CollageStudio({
     if (collagePinchRef.current) return;
     const p = stagePanRef.current;
     if (!p || p.pointerId !== e.pointerId) return;
-    setCollagePan({
-      x: p.origX + (e.clientX - p.startX),
-      y: p.origY + (e.clientY - p.startY),
-    });
+    // Same clamp as the darkroom stage: a zoomed collage canvas must not
+    // be draggable completely out of view.
+    const stage = collageStageRef.current;
+    const canvas = previewCanvasRef.current;
+    const nextZoom = collageZoomRef.current;
+    if (!stage || !canvas || !(nextZoom > 1)) {
+      setCollagePan({ x: 0, y: 0 });
+      return;
+    }
+    const stageRect = stage.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    setCollagePan(
+      clampPan(
+        { x: p.origX + (e.clientX - p.startX), y: p.origY + (e.clientY - p.startY) },
+        nextZoom,
+        stageRect.width,
+        stageRect.height,
+        canvasRect.width / Math.max(0.01, nextZoom),
+        canvasRect.height / Math.max(0.01, nextZoom),
+      ),
+    );
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1918,62 +1945,30 @@ export function CollageStudio({
               </div>
 
               <div className="collage-section slider-group">
-                <label
-                  className="slider-row"
-                  onDoubleClick={() => onConfigChange((p) => ({ ...p, padding: 28 }))}
-                  title="雙擊恢復預設"
-                >
-                  <div className="slider-row-head">
-                    <span>外邊距 Padding</span>
-                    <output className="slider-val">{config.padding}</output>
-                  </div>
-                  <input
-                    type="range"
-                    className="slider-input"
-                    min={0}
-                    max={80}
-                    value={config.padding}
-                    onChange={(e) => onConfigChange((p) => ({ ...p, padding: Number(e.target.value) }))}
-                  />
-                </label>
-
-                <label
-                  className="slider-row"
-                  onDoubleClick={() => onConfigChange((p) => ({ ...p, gap: 18 }))}
-                  title="雙擊恢復預設"
-                >
-                  <div className="slider-row-head">
-                    <span>格間距 Gap</span>
-                    <output className="slider-val">{config.gap}</output>
-                  </div>
-                  <input
-                    type="range"
-                    className="slider-input"
-                    min={0}
-                    max={60}
-                    value={config.gap}
-                    onChange={(e) => onConfigChange((p) => ({ ...p, gap: Number(e.target.value) }))}
-                  />
-                </label>
-
-                <label
-                  className="slider-row"
-                  onDoubleClick={() => onConfigChange((p) => ({ ...p, radius: 10 }))}
-                  title="雙擊恢復預設"
-                >
-                  <div className="slider-row-head">
-                    <span>圓角 Radius</span>
-                    <output className="slider-val">{config.radius}</output>
-                  </div>
-                  <input
-                    type="range"
-                    className="slider-input"
-                    min={0}
-                    max={60}
-                    value={config.radius}
-                    onChange={(e) => onConfigChange((p) => ({ ...p, radius: Number(e.target.value) }))}
-                  />
-                </label>
+                <SliderRow
+                  label="外邊距 Padding"
+                  value={config.padding}
+                  min={0}
+                  max={80}
+                  defaultVal={28}
+                  onChange={(v) => onConfigChange((p) => ({ ...p, padding: v }))}
+                />
+                <SliderRow
+                  label="格間距 Gap"
+                  value={config.gap}
+                  min={0}
+                  max={60}
+                  defaultVal={18}
+                  onChange={(v) => onConfigChange((p) => ({ ...p, gap: v }))}
+                />
+                <SliderRow
+                  label="圓角 Radius"
+                  value={config.radius}
+                  min={0}
+                  max={60}
+                  defaultVal={10}
+                  onChange={(v) => onConfigChange((p) => ({ ...p, radius: v }))}
+                />
               </div>
             </>
           ) : (
@@ -2020,20 +2015,16 @@ export function CollageStudio({
                   </button>
                 </div>
                 {config.strokeEnabled && (
-                  <label className="slider-row" style={{ marginTop: 8 }}>
-                    <div className="slider-row-head">
-                      <span>描邊粗細</span>
-                      <output className="slider-val">{config.strokeWidth}</output>
-                    </div>
-                    <input
-                      type="range"
-                      className="slider-input"
+                  <div style={{ marginTop: 8 }}>
+                    <SliderRow
+                      label="描邊粗細"
+                      value={config.strokeWidth}
                       min={2}
                       max={24}
-                      value={config.strokeWidth}
-                      onChange={(e) => onConfigChange((p) => ({ ...p, strokeWidth: Number(e.target.value) }))}
+                      defaultVal={9}
+                      onChange={(v) => onConfigChange((p) => ({ ...p, strokeWidth: v }))}
                     />
-                  </label>
+                  </div>
                 )}
               </div>
 
@@ -2491,6 +2482,9 @@ export function CollageStudio({
                 </button>
               </>
             )}
+            <p className="collage-export-note">
+              這裡匯出的是上方拼貼成品；要下載暗房單張修圖成品，請用頂部「下載暗房成品」。
+            </p>
           </div>
 
           <div className="privacy-foot">
