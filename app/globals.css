@@ -1526,6 +1526,17 @@ input:focus-visible {
   .inspector-scroll {
     overflow: visible;
   }
+
+  /* At <=960px the inspector flows below the stage and the page scrolls,
+     so the mode tabs (經典網格 / 畫中畫) would scroll away while the
+     user scrolls down to the export button. Pin them under the 52px
+     header so the top controls are never cut in half. */
+  .inspector-tabs {
+    position: sticky;
+    top: 52px;
+    z-index: 6;
+    background: var(--bg-panel);
+  }
 }
 
 /* ==================== Interactive Crop & Geometry Overlay ==================== */
@@ -5941,3 +5952,259 @@ input:focus-visible {
 
 
 
+
+/* ==================== Collage delete-undo, missing-slot warning, export progress ==================== */
+
+.collage-mini-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.collage-undo-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 14px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--text-primary);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.collage-undo-bar span {
+  flex: 1;
+  min-width: 0;
+}
+
+.collage-undo-btn {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
+  background: rgba(245, 165, 36, 0.16);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.collage-undo-close {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.collage-warn-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 165, 36, 0.4);
+  background: rgba(245, 165, 36, 0.08);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.collage-warn-box strong {
+  color: #fcd34d;
+}
+
+.collage-warn-box span {
+  color: var(--text-secondary);
+}
+
+.collage-warn-box.compact {
+  margin: 8px 10px 0;
+  padding: 8px 10px;
+  font-size: 11.5px;
+}
+
+.collage-warn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.collage-slider-note {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.collage-inline-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.collage-export-progress {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* CameraDial: the value is now a button (tap to type a number). Keep the
+   dial look, but make it obviously tappable and give the input the same
+   footprint so the row does not jump when editing starts. */
+button.camera-dial-value {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.camera-dial-value:hover:not(:disabled),
+button.camera-dial-value:focus-visible {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  outline: none;
+}
+
+.camera-dial-num-input {
+  flex-shrink: 0;
+  width: 64px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+  box-sizing: border-box;
+}
+
+/* ==================== 390px phones: keep header, dock and collage usable ==================== */
+
+@media (max-width: 480px) {
+  .studio-header {
+    padding: 0 8px;
+    gap: 6px;
+  }
+
+  .header-left-group {
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    font-size: 15px;
+  }
+
+  .mode-switch-btn {
+    padding: 5px 7px;
+    font-size: 11px;
+  }
+
+  /* Export / more popovers are anchored to the right edge; at 390px the
+     210px menu would otherwise overflow the left edge on narrow anchors. */
+  .mobile-popover-menu {
+    min-width: 0;
+    width: calc(100vw - 24px);
+    max-width: 280px;
+  }
+
+  /* Filter cards: keep the name readable instead of truncating to one
+     unreadable word, and let the strip scroll smoothly. */
+  .mobile-lut-card {
+    font-size: 10.5px;
+  }
+
+  .mobile-lut-card span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    line-height: 1.25;
+  }
+
+  /* Collage cell zoom bar is the widest floating pill: shrink its slider
+     and hide the swap tip so it fits 390px without horizontal overflow. */
+  .mobile-collage-floating-bar .collage-cell-zoom-slider {
+    width: 56px;
+  }
+
+  .mobile-collage-floating-bar .collage-cell-swap-tip {
+    display: none;
+  }
+
+  .mobile-collage-floating-bar .collage-cell-zoom-bar {
+    gap: 4px;
+    padding: 5px 7px;
+  }
+
+  .collage-stage-hint-mobile {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.35;
+  }
+
+  /* Collage mini strip: the sync button must not squeeze the photo
+     chips off-screen at 390px. */
+  .mobile-collage-mini-sync {
+    padding: 0 8px;
+  }
+
+  /* Darkroom bottom nav labels must fit 6 tabs in 390px. */
+  .mobile-bottom-nav {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+
+  .mobile-nav-btn {
+    min-width: 0;
+    font-size: 10px;
+  }
+
+  .mobile-nav-label {
+    font-size: 10px;
+  }
+
+  /* Inspector tabs (desktop 5-tab darkroom tabs can appear on small
+     tablets): allow horizontal scroll instead of squashing labels. */
+  .inspector-tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .inspector-tabs::-webkit-scrollbar {
+    display: none;
+  }
+}

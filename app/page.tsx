@@ -21,6 +21,7 @@ import {
   disposeCollageItem,
   formatDuration,
   pickDefaultGridLayout,
+  resolveGridLayoutId,
   type CollageConfig,
   type CollageItem,
   type CollageOverlay,
@@ -2779,9 +2780,33 @@ export default function Home() {
         for (const old of prev) disposeCollageItem(old);
         return nextItems;
       });
+      // Keep the layout the user already picked when it still matches the
+      // new photo count; only reset it when the count changed categories.
+      // Also carry each photo's per-cell zoom/focus/shape over by name, so
+      // re-syncing from the darkroom does not silently reset 145%/130%
+      // cell zooms back to 100% (the reported delete + bring-back bug).
+      const prevTransforms = new Map(
+        collageItems.map((it) => [
+          it.name,
+          {
+            mediaZoom: it.mediaZoom,
+            focusX: it.focusX,
+            focusY: it.focusY,
+            shape: it.shape,
+            x: it.x,
+            y: it.y,
+            size: it.size,
+            rotation: it.rotation,
+          },
+        ]),
+      );
+      for (const item of nextItems) {
+        const kept = prevTransforms.get(item.name);
+        if (kept) Object.assign(item, kept);
+      }
       setCollageConfig((prev) => ({
         ...prev,
-        gridLayoutId: pickDefaultGridLayout(nextItems.length),
+        gridLayoutId: resolveGridLayoutId(prev.gridLayoutId, nextItems.length),
       }));
       setStudioMode('collage');
       const vidCount = nextItems.filter((it) => it.mediaType === 'video').length;
@@ -2793,6 +2818,57 @@ export default function Home() {
       );
     } catch {
       showToast('帶入拼貼失敗，請再試一次', 4000);
+    } finally {
+      setBusyText('');
+    }
+  };
+
+  // Add built-in sample photos to the collage so a new user can try a
+  // multi-photo layout without uploading anything: with only the 1
+  // default sample, picking a "2 張" layout silently duplicated it.
+  const handleAddSamplePhotos = async () => {
+    const existingNames = new Set(collageItems.map((it) => it.name));
+    const cats = (Object.keys(CATEGORY_SAMPLES) as SampleCategory[]).filter(
+      (cat) => !existingNames.has(CATEGORY_SAMPLES[cat].label),
+    );
+    const toLoad = cats.slice(0, 2);
+    if (toLoad.length === 0) {
+      showToast('範例照片都已經在拼貼裡了，請點「＋ 加入照片」上傳自己的照片');
+      return;
+    }
+    setBusyText('正在加入範例照片…');
+    try {
+      const added: CollageItem[] = [];
+      for (const cat of toLoad) {
+        const photo = await loadSamplePhoto(cat);
+        if (!photo) continue;
+        const src = photo.preview;
+        const copy = document.createElement('canvas');
+        copy.width = src.width;
+        copy.height = src.height;
+        copy.getContext('2d')?.drawImage(src, 0, 0);
+        added.push(
+          createCollageItemFromCanvas(
+            `collage-sample-${cat}-${Date.now()}-${added.length}`,
+            photo.name,
+            copy,
+            collageItems.length + added.length,
+          ),
+        );
+      }
+      if (added.length === 0) {
+        showToast('範例照片載入失敗，請再試一次', 4000);
+        return;
+      }
+      setCollageItems((prev) => {
+        const next = [...prev, ...added];
+        setCollageConfig((cfg) => ({ ...cfg, gridLayoutId: resolveGridLayoutId(cfg.gridLayoutId, next.length) }));
+        return next;
+      });
+      showToast(
+        `已加入 ${added.length} 張範例照片（${added.map((a) => a.name).join('、')}），現在共有 ${collageItems.length + added.length} 張，可以試多張版型`,
+        3500,
+      );
     } finally {
       setBusyText('');
     }
@@ -4045,6 +4121,7 @@ export default function Home() {
           onOverlaysChange={setCollageOverlays}
           onAddFiles={handleAddCollageFiles}
           onSyncFromDarkroom={handleSendToCollage}
+          onAddSamplePhotos={handleAddSamplePhotos}
           showToast={showToast}
         />
       ) : (
