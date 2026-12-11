@@ -1774,11 +1774,17 @@ export function renderCollageCanvas(
       ctx.restore();
 
       if (opts.showGuides && opts.swapSourceIndex === idx) {
+        // The old ~5px dash (≈1 CSS px once the 1920px canvas is shrunk to a
+        // phone preview) made the selected cell nearly invisible. Use a
+        // thicker solid amber ring plus a light tint so it reads at a glance.
+        const lw = Math.max(4, 12 * scale);
         ctx.save();
-        traceRoundedRect(ctx, rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4, rad);
+        traceRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, rad);
+        ctx.fillStyle = 'rgba(245, 165, 36, 0.16)';
+        ctx.fill();
+        traceRoundedRect(ctx, rect.x + lw / 2, rect.y + lw / 2, rect.w - lw, rect.h - lw, Math.max(0, rad - lw / 2));
         ctx.strokeStyle = '#f5a524';
-        ctx.lineWidth = Math.max(3, 5 * scale);
-        ctx.setLineDash([12 * scale, 8 * scale]);
+        ctx.lineWidth = lw;
         ctx.stroke();
         ctx.restore();
       }

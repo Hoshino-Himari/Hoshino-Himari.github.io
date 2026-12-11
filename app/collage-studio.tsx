@@ -1179,7 +1179,7 @@ export function CollageStudio({
     // brings the photo back with its per-cell zoom/focus intact. A
     // superseded snapshot is disposed (video URLs revoked) when replaced.
     setLastRemoved((prev) => {
-      if (prev) for (const old of prev.items) disposeCollageItem(old);
+      if (prev) disposeSnapshotLeftovers(prev);
       return { items: [...items], gridLayoutId: config.gridLayoutId, name: target.name };
     });
     onItemsChange((prev) => prev.filter((it) => it.id !== id));
@@ -1187,6 +1187,46 @@ export function CollageStudio({
     setSwapSourceIndex(null);
     showToast(`已刪除「${target.name}」，可按「復原」帶回`, 5000);
   };
+
+  // Only dispose snapshot items that are no longer on the canvas: the
+  // snapshot also holds the items that stayed, and revoking their video
+  // URLs used to break any video still in the collage.
+  const itemsRef = useRef(items);
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+
+  const disposeSnapshotLeftovers = (snapshot: { items: CollageItem[] }) => {
+    const liveIds = new Set(itemsRef.current.map((it) => it.id));
+    for (const old of snapshot.items) {
+      if (!liveIds.has(old.id)) disposeCollageItem(old);
+    }
+  };
+
+  const dismissLastRemoved = () => {
+    setLastRemoved((prev) => {
+      if (prev) disposeSnapshotLeftovers(prev);
+      return null;
+    });
+  };
+
+  // The undo bar used to stay forever (even after switching to 畫中畫, where
+  // restoring the grid layout makes no sense). Expire it after a while and
+  // when the collage mode changes.
+  useEffect(() => {
+    if (!lastRemoved) return;
+    const timer = window.setTimeout(dismissLastRemoved, 8000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastRemoved]);
+
+  const collageModeRef = useRef(config.mode);
+  useEffect(() => {
+    if (collageModeRef.current === config.mode) return;
+    collageModeRef.current = config.mode;
+    dismissLastRemoved();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.mode]);
 
   const handleRestoreRemoved = () => {
     if (!lastRemoved) return;
@@ -1758,8 +1798,8 @@ export function CollageStudio({
               })() : (
                 <div className="collage-stage-hint desktop-only-float">
                   {config.mode === 'grid'
-                    ? '點一格選取，再點另一格互換 · 拖曳是微調焦點，不是換位 · 雙指縮放畫布'
-                    : '點造型小圖移動位置 · 點空白處移動整體 · 雙指縮放畫布'}
+                    ? '點一格選取，再點另一格互換 · 拖曳是微調焦點，不是換位 · 滾輪縮放畫布'
+                    : '點造型小圖移動位置 · 點空白處移動整體 · 滾輪縮放畫布'}
                 </div>
               )}
         </div>
@@ -1775,10 +1815,7 @@ export function CollageStudio({
               type="button"
               className="collage-undo-close"
               aria-label="關閉復原提示"
-              onClick={() => {
-                for (const old of lastRemoved.items) disposeCollageItem(old);
-                setLastRemoved(null);
-              }}
+              onClick={dismissLastRemoved}
             >
               ×
             </button>

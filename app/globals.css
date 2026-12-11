@@ -2281,6 +2281,18 @@ input:focus-visible {
   font-weight: 600;
 }
 
+.shortcut-section-title {
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.shortcut-kbd.gesture {
+  font-family: inherit;
+}
+
 /* ==================== Mobile-First Header, Popovers & Quick Bar ==================== */
 .header-actions.mobile-only {
   display: none;
@@ -3901,7 +3913,9 @@ input:focus-visible {
     top: 0;
     bottom: 0;
     z-index: 6;
-    width: 26px;
+    /* Wider, more opaque fade: the old 26px / 42% fade left chip text
+       ("日系", "5-6張") showing straight through the chevron. */
+    width: 36px;
     border: 0;
     padding: 0;
     display: flex;
@@ -3918,14 +3932,14 @@ input:focus-visible {
     left: 0;
     justify-content: flex-start;
     padding-left: 3px;
-    background: linear-gradient(to right, #12141a 42%, rgba(18, 20, 26, 0.72) 72%, transparent 100%);
+    background: linear-gradient(to right, #12141a 55%, rgba(18, 20, 26, 0.88) 75%, transparent 100%);
   }
 
   .mobile-hscroll-hint.right {
     right: 0;
     justify-content: flex-end;
     padding-right: 3px;
-    background: linear-gradient(to left, #12141a 42%, rgba(18, 20, 26, 0.72) 72%, transparent 100%);
+    background: linear-gradient(to left, #12141a 55%, rgba(18, 20, 26, 0.88) 75%, transparent 100%);
   }
 
   /* ==================== Mobile One-Screen Collage Studio (<= 960px) ==================== */
@@ -4614,9 +4628,14 @@ input:focus-visible {
     pointer-events: none;
   }
 
+  /* Fixed minimum = the tallest tab (濾鏡, 184px). Each tab used to have its
+     own height, so the photo strip and dock jumped up/down on every tab
+     switch. Capped at the same height so long panels (相框 → 浮水印) scroll
+     inside the tray instead of growing the dock over the photo. */
   .mobile-darkroom-dock .mobile-tool-tray {
     height: auto;
-    max-height: 240px;
+    min-height: 184px;
+    max-height: 184px;
     flex: none;
     overflow-y: auto;
     padding: 10px 0 8px;
@@ -4666,7 +4685,8 @@ input:focus-visible {
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 9px;
+    /* 9px left the ✕ of one photo 1px from the ✓ of the next. */
+    gap: 16px;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
@@ -4751,6 +4771,24 @@ input:focus-visible {
     background: var(--accent);
     border-color: var(--accent);
     color: #111318;
+  }
+
+  /* 20px circles stay visually small, but the tap area grows to ~36px so a
+     thumb doesn't miss ✓ and hit ✕ (deleting is undoable, but still). */
+  .mobile-mini-check::after,
+  .mobile-mini-remove::after {
+    content: '';
+    position: absolute;
+  }
+
+  /* Grow only toward the inside of the own thumbnail, never toward the
+     neighbour, so ✕ and the next photo's ✓ never overlap. */
+  .mobile-mini-check::after {
+    inset: -8px -10px -10px -2px;
+  }
+
+  .mobile-mini-remove::after {
+    inset: -8px -2px -10px -10px;
   }
 
   .mobile-mini-remove {
@@ -4951,9 +4989,14 @@ input:focus-visible {
     pointer-events: none;
   }
 
+  /* Same for collage: tallest tab (畫中畫 版型) is 161px. Also capped at that
+     height: the "還缺 N 張照片" box used to grow the dock by ~70px and slide it
+     over the bottom of the collage; now the tray scrolls instead (the empty
+     dashed slot on the canvas already shows what is missing). */
   .mobile-collage-dock .mobile-tool-tray {
     height: auto;
-    max-height: 230px;
+    min-height: 161px;
+    max-height: 161px;
     flex: none;
     overflow-y: auto;
     padding: 10px 0 8px;
@@ -4966,6 +5009,19 @@ input:focus-visible {
 
   .mobile-collage-dock .mobile-collage-panel {
     gap: 8px;
+  }
+
+  /* The collage "已刪除… ↶ 復原" bar rendered under the fixed bottom dock on
+     phones, so undo was invisible there. Float it under the header. */
+  .studio-shell.mode-collage .collage-undo-bar {
+    position: fixed;
+    top: 58px;
+    left: 58px;
+    right: 10px;
+    z-index: 45;
+    margin: 0;
+    background: #20232a;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
   }
 
   .mobile-collage-dock .mobile-bottom-nav {

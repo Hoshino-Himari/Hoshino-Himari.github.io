@@ -139,6 +139,16 @@ const SHORTCUT_ITEMS: { keys: string[]; desc: string }[] = [
   { keys: ['?'], desc: '顯示 / 關閉快捷鍵說明' },
 ];
 
+// Mouse / touch gestures were not documented anywhere, so users never found
+// wheel zoom, drag-to-pan, pinch or double-click to toggle zoom.
+const GESTURE_ITEMS: { keys: string[]; desc: string }[] = [
+  { keys: ['滾輪', '雙指捏合'], desc: '縮放照片 / 拼貼畫布' },
+  { keys: ['拖曳'], desc: '放大後拖曳平移畫面' },
+  { keys: ['雙擊照片'], desc: '在 100% 與 200% 之間切換' },
+  { keys: ['雙擊拉桿名稱'], desc: '把該項恢復成此濾鏡預設值' },
+  { keys: ['拖放檔案'], desc: '直接把照片、影片或 .cube 拖進畫面匯入' },
+];
+
 
 type ExportFormat = 'image/jpeg' | 'image/png' | 'image/webp';
 type InspectorTab = 'color' | 'beauty' | 'crop' | 'film' | 'export';
@@ -1853,6 +1863,7 @@ export default function Home() {
       if (activePhoto?.isSample) {
         const targetSampleCat = getSampleCategoryForPreset(preset);
         if (activePhoto.sampleCategory !== targetSampleCat) {
+          const prevSampleId = activePhoto.id;
           void loadSamplePhoto(targetSampleCat).then((sampleItem) => {
             if (!sampleItem) return;
             const syncedSample: PhotoItem = {
@@ -1861,13 +1872,28 @@ export default function Home() {
               adjustments: applyPresetToAdj(activePhoto.adjustments),
             };
             sampleCacheRef.current.set(targetSampleCat, syncedSample);
+            // Switching category swaps in a matching sample photo, which has
+            // its own (empty) history, so Undo used to go grey right after
+            // picking a filter. Carry the earlier filter/adjustment steps
+            // over so Undo still steps back to the previous filter.
+            const prevEntry = photoHistoryRef.current.get(prevSampleId);
+            if (prevEntry && prevEntry.index >= 0) {
+              const carried = prevEntry.stack.slice(0, prevEntry.index + 1).map((snap) => ({
+                ...snap,
+                photoId: syncedSample.id,
+                crop: { ...syncedSample.crop, rect: { ...syncedSample.crop.rect } },
+                frame: { ...syncedSample.frame },
+              }));
+              photoHistoryRef.current.set(syncedSample.id, { stack: carried, index: carried.length - 1 });
+            }
+            showToast(`範例照已換成「${sampleItem.name}」，更容易看出這類濾鏡的效果`, 2600);
             setPhotos((prev) => (prev.length === 0 || prev.every((p) => p.isSample) ? [syncedSample] : prev));
             setActivePhotoId((prev) => (prev && !prev.startsWith('sample-') ? prev : syncedSample.id));
           });
         }
       }
     },
-    [activePhoto, loadSamplePhoto, updateActivePhoto],
+    [activePhoto, loadSamplePhoto, showToast, updateActivePhoto],
   );
 
   const handleResetAdjustments = useCallback(() => {
@@ -4262,7 +4288,7 @@ export default function Home() {
                 <span>
                   {initialSampleFailed
                     ? '請拖放自己的照片開始修圖（支援 JPG / PNG / WebP / GIF / AVIF）'
-                    : '正在載入底片街景範例與 3D LUT，請稍候'}
+                    : '正在載入範例照片與 3D LUT，請稍候'}
                 </span>
               </div>
             )}
@@ -6476,6 +6502,19 @@ export default function Home() {
                   <div className="shortcut-keys">
                     {item.keys.map((k) => (
                       <kbd key={k} className="shortcut-kbd">
+                        {k}
+                      </kbd>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              <div className="shortcut-section-title">滑鼠與觸控</div>
+              {GESTURE_ITEMS.map((item) => (
+                <div key={item.desc} className="shortcut-row">
+                  <span>{item.desc}</span>
+                  <div className="shortcut-keys">
+                    {item.keys.map((k) => (
+                      <kbd key={k} className="shortcut-kbd gesture">
                         {k}
                       </kbd>
                     ))}
