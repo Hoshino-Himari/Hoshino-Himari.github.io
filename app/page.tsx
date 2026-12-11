@@ -12,6 +12,7 @@ import {
   useState,
 } from 'react';
 import dynamic from 'next/dynamic';
+import { flushSync } from 'react-dom';
 import {
   DEFAULT_COLLAGE_CONFIG,
   MAX_VIDEO_FILE_BYTES,
@@ -69,6 +70,7 @@ import {
   LIGHT_LEAK_STYLES,
   parseCubeLut,
   type LightLeakStyle,
+  type Lut3D,
   type RelightShape,
   type ShaderAdjustments,
 } from './lut-engine';
@@ -100,6 +102,7 @@ import {
   saveImageBlobsToDevice,
   WebGLLutRenderer,
   type FrameStyle,
+  type LutCrossfade,
   type HistogramData,
   type WatermarkColor,
   type WatermarkFont,
@@ -109,6 +112,7 @@ import {
 import { useHorizontalScroll } from './use-horizontal-scroll';
 import { buildZipBlob, ZipTooLargeError, type ZipEntry } from './zip-utils';
 import SliderRow from './SliderRow';
+import { easeInOutCubic, prefersReducedMotion, transitionProgress, withViewTransition } from './motion-utils';
 import { clampPan } from './pan-utils';
 import { describeSnapshotChange, snapshotsLookSame } from './history-utils';
 import {
@@ -122,9 +126,16 @@ const MAX_FILE_BYTES = 35 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
 const MAX_HISTORY = 30;
 const PREVIEW_MAX_EDGE = 2880;
+/** Filter switch crossfade length in the live preview (ms). */
+const LUT_FADE_MS = 220;
+/** Matches the .stage-toast.leaving animation length in globals.css. */
+const TOAST_EXIT_MS = 180;
 const BATCH_LIGHT_PREVIEW_EDGE = 1280;
 const THUMB_MAX_EDGE = 220;
 const FAVORITES_STORAGE_KEY = 'filterroom_favorite_luts_v1';
+/** Set once the Before/After divider has shown its one-time "drag me" wiggle. */
+const SPLIT_HINT_STORAGE_KEY = 'filterroom_split_hint_seen_v1';
+const SPLIT_HINT_MS = 1100;
 
 const SHORTCUT_ITEMS: { keys: string[]; desc: string }[] = [
   { keys: ['←', '→'], desc: '切換上一張 / 下一張照片' },
@@ -442,6 +453,11 @@ export default function Home() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('color');
   const [splitMode, setSplitMode] = useState(false);
   const [splitPos, setSplitPos] = useState(50);
+  // Filter-switch crossfade state for the live preview (see render effect).
+  const lastPreviewLutRef = useRef<{ lut: Lut3D; key: string; photoId: string } | null>(null);
+  const lutFadeRef = useRef<{ fromLut: Lut3D; fromKey: string; startedAt: number } | null>(null);
+  const [lutFadeTick, setLutFadeTick] = useState(0);
+  const splitHintRafRef = useRef<number | null>(null);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [peekOriginal, setPeekOriginal] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -471,6 +487,10 @@ export default function Home() {
 
   const [histogram, setHistogram] = useState<HistogramData>({ r: [], g: [], b: [], luma: [] });
   const [toast, setToast] = useState('');
+  // Toast exit animation: 'leaving' plays the slide-down before unmount;
+  // toastSeq re-keys the element so each new message replays the entrance.
+  const [toastLeaving, setToastLeaving] = useState(false);
+  const [toastSeq, setToastSeq] = useState(0);
   const [busyText, setBusyText] = useState('');
   const [gpuActive, setGpuActive] = useState(true);
   const [previewMaxEdge, setPreviewMaxEdge] = useState(PREVIEW_MAX_EDGE);
@@ -573,8 +593,16 @@ export default function Home() {
 
   const showToast = useCallback((msg: string, durationMs = 3600) => {
     setToast(msg);
+    setToastLeaving(false);
+    setToastSeq((n) => n + 1);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(''), durationMs);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastLeaving(true);
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast('');
+        setToastLeaving(false);
+      }, TOAST_EXIT_MS);
+    }, durationMs);
   }, []);
 
   const toggleFavoritePreset = useCallback(
@@ -1039,15 +1067,24 @@ export default function Home() {
     }
   }, [pushPhotoSnapshot]);
 
+  // Darkroom <-> collage crossfades through the View Transitions API where
+  // supported (flushSync makes React commit inside the transition callback).
+  const setStudioModeAnimated = useCallback((mode: 'darkroom' | 'collage') => {
+    withViewTransition(() => {
+      flushSync(() => setStudioMode(mode));
+    });
+  }, []);
+
   // Switching darkroom <-> collage must not discard a pending (debounced)
   // history step: flush first so the state before the switch stays undoable
   // and a later Undo never lands on a stale pre-switch snapshot.
   const switchStudioMode = useCallback(
     (mode: 'darkroom' | 'collage') => {
+      if (mode === studioMode) return;
       flushHistorySnapshot();
-      setStudioMode(mode);
+      setStudioModeAnimated(mode);
     },
-    [flushHistorySnapshot],
+    [flushHistorySnapshot, setStudioModeAnimated, studioMode],
   );
 
   const applySnapshot = useCallback((snap: EditSnapshot) => {
@@ -1432,6 +1469,24 @@ export default function Home() {
         ? (faceCacheRef.current.get(`${activePhoto.id}:${getCropCacheKey(activeCrop)}`) ?? EMPTY_FACE_GEOMETRY)
         : EMPTY_FACE_GEOMETRY;
 
+      // Filter switch → crossfade old look into new look over LUT_FADE_MS.
+      // Only when the LUT changes on the same photo; switching photos snaps.
+      const now = performance.now();
+      const lastLut = lastPreviewLutRef.current;
+      if (!lastLut || lastLut.key !== lutKey || lastLut.photoId !== activePhoto.id) {
+        if (lastLut && lastLut.photoId === activePhoto.id && !prefersReducedMotion()) {
+          lutFadeRef.current = { fromLut: lastLut.lut, fromKey: lastLut.key, startedAt: now };
+        } else {
+          lutFadeRef.current = null;
+        }
+        lastPreviewLutRef.current = { lut, key: lutKey, photoId: activePhoto.id };
+      }
+      const fade = lutFadeRef.current;
+      const fadeMix = fade ? easeInOutCubic(transitionProgress(now, fade.startedAt, LUT_FADE_MS)) : 1;
+      const lutFade: LutCrossfade | null =
+        fade && fadeMix < 1 ? { fromLut: fade.fromLut, fromKey: fade.fromKey, mix: fadeMix } : null;
+      if (fade && fadeMix >= 1) lutFadeRef.current = null;
+
       renderer.render(
         sourceCanvas,
         sourceCanvas.width,
@@ -1440,6 +1495,7 @@ export default function Home() {
         lutKey,
         adjustments,
         activeFaceGeom,
+        lutFade,
       );
 
       // Update live histogram from graded image
@@ -1494,10 +1550,14 @@ export default function Home() {
           oCtx.drawImage(origFramed, 0, 0);
         }
       }
+
+      // Keep drawing frames until the crossfade finishes.
+      if (lutFade) setLutFadeTick((t) => t + 1);
     });
 
     return () => window.cancelAnimationFrame(raf);
   }, [
+    lutFadeTick,
     studioMode,
     activePhoto,
     activeCrop,
@@ -1515,6 +1575,44 @@ export default function Home() {
     getEffectiveDateText,
     getEffectiveExifText,
   ]);
+
+  // First time Before/After is turned on, the divider wiggles left-right once
+  // so people discover it can be dragged. Remembered in localStorage; skipped
+  // with reduced motion; cancelled the moment the user grabs the divider.
+  const cancelSplitHint = useCallback(() => {
+    if (splitHintRafRef.current !== null) {
+      window.cancelAnimationFrame(splitHintRafRef.current);
+      splitHintRafRef.current = null;
+    }
+  }, []);
+
+  const splitHintVisible = splitMode && !!activePhoto && !isCropMode && !peekOriginal;
+  useEffect(() => {
+    if (!splitHintVisible) return;
+    let seen = false;
+    try {
+      seen = window.localStorage.getItem(SPLIT_HINT_STORAGE_KEY) === '1';
+      if (!seen) window.localStorage.setItem(SPLIT_HINT_STORAGE_KEY, '1');
+    } catch {
+      seen = true; // storage blocked: never risk replaying it every time
+    }
+    if (seen || prefersReducedMotion()) return;
+    const startAt = performance.now() + 250;
+    const tick = (now: number) => {
+      const t = Math.max(0, Math.min(1, (now - startAt) / SPLIT_HINT_MS));
+      // One damped sine wave: 50 → ~36 → ~60 → 50
+      const offset = -15 * Math.sin(t * Math.PI * 2) * (1 - 0.45 * t);
+      setSplitPos(50 + offset);
+      if (t < 1) {
+        splitHintRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        splitHintRafRef.current = null;
+        setSplitPos(50);
+      }
+    };
+    splitHintRafRef.current = window.requestAnimationFrame(tick);
+    return cancelSplitHint;
+  }, [splitHintVisible, cancelSplitHint]);
 
   const isActiveVideo = activePhoto?.mediaType === 'video';
 
@@ -2661,7 +2759,7 @@ export default function Home() {
     const selected = getSelectedExportList();
     const targets = selected.length > 0 ? selected : activePhoto ? [activePhoto] : [];
     if (targets.length === 0) {
-      setStudioMode('collage');
+      setStudioModeAnimated('collage');
       return;
     }
     setBusyText(`正在套用調色並帶入 ${targets.length} 張照片至拼貼…`);
@@ -2808,7 +2906,7 @@ export default function Home() {
         ...prev,
         gridLayoutId: resolveGridLayoutId(prev.gridLayoutId, nextItems.length),
       }));
-      setStudioMode('collage');
+      setStudioModeAnimated('collage');
       const vidCount = nextItems.filter((it) => it.mediaType === 'video').length;
       showToast(
         vidCount > 0
@@ -4271,9 +4369,11 @@ export default function Home() {
                       onPointerDown={(e) => {
                         e.stopPropagation();
                         e.currentTarget.setPointerCapture(e.pointerId);
+                        cancelSplitHint();
                         setDraggingSplit(true);
                       }}
                       onKeyDown={(e) => {
+                        cancelSplitHint();
                         if (e.key === 'ArrowLeft') {
                           e.preventDefault();
                           setSplitPos((p) => Math.max(0, p - 2));
@@ -4489,7 +4589,7 @@ export default function Home() {
             )}
 
             {toast && (
-              <div className="stage-toast" role="status">
+              <div key={toastSeq} className={`stage-toast ${toastLeaving ? 'leaving' : ''}`} role="status">
                 {toast}
               </div>
             )}

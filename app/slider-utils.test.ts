@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   clampSliderValue,
+  formatSliderBubble,
   parseSliderNumberInput,
   sliderStepValue,
   trackClickValue,
@@ -51,5 +52,20 @@ describe('clampSliderValue', () => {
   it('rounds to the step without float artefacts', () => {
     expect(clampSliderValue(0.30000000000000004, -45, 45, 0.1)).toBe(0.3);
     expect(clampSliderValue(200, 0, 100)).toBe(100);
+  });
+});
+
+describe('formatSliderBubble', () => {
+  it('adds a + sign on bipolar sliders only', () => {
+    expect(formatSliderBubble(20, -100)).toBe('+20');
+    expect(formatSliderBubble(-20, -100)).toBe('-20');
+    expect(formatSliderBubble(0, -100)).toBe('0');
+    expect(formatSliderBubble(20, 0)).toBe('20');
+  });
+
+  it('follows the step for decimals', () => {
+    expect(formatSliderBubble(0.3, 0, 0.1)).toBe('0.3');
+    expect(formatSliderBubble(1, -5, 0.05)).toBe('+1.00');
+    expect(formatSliderBubble(12.6, 0, 1)).toBe('13');
   });
 });

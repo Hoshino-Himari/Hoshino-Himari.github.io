@@ -98,6 +98,11 @@ varying vec2 vUv;
 uniform sampler2D uImage;
 uniform sampler2D uLut;
 uniform float uLutSize;
+// Filter-switch crossfade: the previous LUT and how far we are into the
+// fade (0 = previous look, 1 = new look). uLutMix is 1 outside a fade.
+uniform sampler2D uLutPrev;
+uniform float uLutPrevSize;
+uniform float uLutMix;
 uniform vec2 uTexelSize;
 
 uniform float uLutIntensity;
@@ -169,8 +174,7 @@ float hueBandWeight(float hDeg, float centerDeg, float widthDeg) {
   return exp(-0.5 * r * r);
 }
 
-vec3 sampleLut(vec3 c) {
-  float s = uLutSize;
+vec3 sampleLutTex(sampler2D lut, float s, vec3 c) {
   float blue = clamp(c.b, 0.0, 1.0) * (s - 1.0);
   float b0 = floor(blue);
   float b1 = min(s - 1.0, b0 + 1.0);
@@ -182,7 +186,13 @@ vec3 sampleLut(vec3 c) {
   vec2 uv0 = vec2((b0 * s + rCoord) / (s * s), gCoord / s);
   vec2 uv1 = vec2((b1 * s + rCoord) / (s * s), gCoord / s);
 
-  return mix(texture2D(uLut, uv0).rgb, texture2D(uLut, uv1).rgb, f);
+  return mix(texture2D(lut, uv0).rgb, texture2D(lut, uv1).rgb, f);
+}
+
+vec3 sampleLut(vec3 c) {
+  vec3 next = sampleLutTex(uLut, uLutSize, c);
+  if (uLutMix > 0.999) return next;
+  return mix(sampleLutTex(uLutPrev, uLutPrevSize, c), next, uLutMix);
 }
 
 float hash12(vec2 p) {
@@ -772,14 +782,27 @@ void main() {
 }
 `;
 
+/**
+ * A filter switch in the live preview: fade from `fromLut` to the newly
+ * selected LUT. `mix` runs 0 → 1 (0 = old look, 1 = new look).
+ */
+export type LutCrossfade = {
+  fromLut: Lut3D;
+  fromKey: string;
+  mix: number;
+};
+
 export class WebGLLutRenderer {
   private canvas: HTMLCanvasElement;
   private gl: WebGLRenderingContext | null = null;
   private program: WebGLProgram | null = null;
   private imgTex: WebGLTexture | null = null;
   private lutTex: WebGLTexture | null = null;
+  private lutPrevTex: WebGLTexture | null = null;
   private currentLutKey = '';
   private currentLutSize = 17;
+  private prevLutKey = '';
+  private prevLutSize = 17;
   private currentSource: CanvasImageSource | null = null;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private disposed = false;
@@ -789,8 +812,10 @@ export class WebGLLutRenderer {
     this.program = null;
     this.imgTex = null;
     this.lutTex = null;
+    this.lutPrevTex = null;
     this.currentSource = null;
     this.currentLutKey = '';
+    this.prevLutKey = '';
     this.uniforms = {};
   };
   private readonly onContextRestored = () => {
@@ -812,6 +837,7 @@ export class WebGLLutRenderer {
     if (gl) {
       if (this.imgTex) gl.deleteTexture(this.imgTex);
       if (this.lutTex) gl.deleteTexture(this.lutTex);
+      if (this.lutPrevTex) gl.deleteTexture(this.lutPrevTex);
       if (this.program) gl.deleteProgram(this.program);
       const lose = gl.getExtension('WEBGL_lose_context');
       lose?.loseContext();
@@ -820,8 +846,10 @@ export class WebGLLutRenderer {
     this.program = null;
     this.imgTex = null;
     this.lutTex = null;
+    this.lutPrevTex = null;
     this.currentSource = null;
     this.currentLutKey = '';
+    this.prevLutKey = '';
     this.uniforms = {};
   }
 
@@ -904,11 +932,16 @@ export class WebGLLutRenderer {
 
     this.imgTex = makeTex();
     this.lutTex = makeTex();
+    this.lutPrevTex = makeTex();
+    // Give the crossfade texture a 1×1 placeholder so the sampler is always
+    // "complete" (an empty texture makes browsers log a warning every draw).
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    this.prevLutKey = '';
     this.gl = gl;
     this.program = prog;
 
     const names = [
-      'uImage', 'uLut', 'uLutSize', 'uTexelSize',
+      'uImage', 'uLut', 'uLutSize', 'uLutPrev', 'uLutPrevSize', 'uLutMix', 'uTexelSize',
       'uLutIntensity', 'uSkinProtect', 'uExposure', 'uBrightness', 'uContrast', 'uHighlights', 'uShadows',
       'uTemperature', 'uTint', 'uSaturation', 'uFade',
       'uClarity', 'uSharpen', 'uHslHue', 'uHslSat',
@@ -923,6 +956,8 @@ export class WebGLLutRenderer {
     }
     gl.uniform1i(this.uniforms.uImage, 0);
     gl.uniform1i(this.uniforms.uLut, 1);
+    gl.uniform1i(this.uniforms.uLutPrev, 2);
+    gl.uniform1f(this.uniforms.uLutMix, 1);
   }
 
   public setSource(source: CanvasImageSource, width: number, height: number) {
@@ -946,10 +981,24 @@ export class WebGLLutRenderer {
     if (this.currentLutKey === cacheKey) return;
     this.currentLutKey = cacheKey;
     this.currentLutSize = lut.size;
-    const packed = packLutTo2DStrip(lut);
+    this.uploadLut(this.lutTex, 1, lut);
+  }
+
+  /** Upload the LUT a filter-switch crossfade fades away from (texture unit 2). */
+  private setPrevLut(lut: Lut3D, cacheKey: string) {
+    if (!this.gl || !this.lutPrevTex) return;
+    if (this.prevLutKey === cacheKey) return;
+    this.prevLutKey = cacheKey;
+    this.prevLutSize = lut.size;
+    this.uploadLut(this.lutPrevTex, 2, lut);
+  }
+
+  private uploadLut(tex: WebGLTexture, unit: number, lut: Lut3D) {
     const gl = this.gl;
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
+    if (!gl) return;
+    const packed = packLutTo2DStrip(lut);
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
@@ -971,6 +1020,7 @@ export class WebGLLutRenderer {
     lutKey: string,
     adj: ShaderAdjustments,
     face?: FaceGeometry | null,
+    lutFade?: LutCrossfade | null,
   ) {
     if (!this.gl || !this.program) {
       renderFallback2D(this.canvas, source, width, height, lut, adj, face);
@@ -979,6 +1029,10 @@ export class WebGLLutRenderer {
 
     this.setSource(source, width, height);
     this.setLut(lut, lutKey);
+    // Only the live preview passes lutFade; exports/thumbnails never do, so
+    // they always render the selected look at 100%.
+    const fading = !!lutFade && lutFade.mix < 1 && lutFade.fromKey !== lutKey;
+    if (fading && lutFade) this.setPrevLut(lutFade.fromLut, lutFade.fromKey);
 
     const gl = this.gl;
     gl.viewport(0, 0, width, height);
@@ -988,8 +1042,12 @@ export class WebGLLutRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.imgTex);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.lutPrevTex);
 
     gl.uniform1f(this.uniforms.uLutSize, this.currentLutSize);
+    gl.uniform1f(this.uniforms.uLutPrevSize, this.prevLutSize);
+    gl.uniform1f(this.uniforms.uLutMix, fading && lutFade ? Math.max(0, lutFade.mix) : 1);
     gl.uniform2f(this.uniforms.uTexelSize, 1 / Math.max(1, width), 1 / Math.max(1, height));
     gl.uniform1f(this.uniforms.uLutIntensity, adj.lutIntensity / 100);
     gl.uniform1f(this.uniforms.uSkinProtect, (adj.skinProtect ?? 0) / 100);

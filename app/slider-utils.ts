@@ -70,3 +70,14 @@ export function parseSliderNumberInput(raw: string, min: number, max: number, fa
   if (!Number.isFinite(parsed)) return fallback;
   return clampSliderValue(parsed, min, max, step);
 }
+
+/**
+ * Text for the floating value bubble above a slider thumb. Bipolar sliders
+ * (min < 0, e.g. exposure -100…100) show an explicit "+" for positive values
+ * so "+20" and "-20" read as clearly opposite; decimals follow the step.
+ */
+export function formatSliderBubble(value: number, min: number, step = 1): string {
+  const decimals = step > 0 && step < 1 ? Math.ceil(-Math.log10(step)) : 0;
+  const text = decimals > 0 ? value.toFixed(decimals) : String(Math.round(value));
+  return min < 0 && value > 0 ? `+${text}` : text;
+}

@@ -16,6 +16,15 @@
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
+
+  /* Motion tokens: one rhythm for the whole app.
+     ease-out = fast start, soft landing (entrances, presses, hovers);
+     ease-in-out = symmetric moves (sliding something from A to B). */
+  --dur-fast: 140ms;
+  --dur-base: 200ms;
+  --dur-slow: 320ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
 *,
@@ -56,6 +65,53 @@ body {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ==================== Press feedback ====================
+   Uses the individual `scale` property (not `transform`) so it composes with
+   any transform a button already has for positioning instead of replacing it.
+   The press is instant (like a native control); release eases back where the
+   button's own transition covers `all`. */
+:is(
+    .btn-primary,
+    .btn-secondary,
+    .tool-btn,
+    .stage-ctrl-btn,
+    .mode-switch-btn,
+    .insp-tab,
+    .cat-pill,
+    .lut-card,
+    .leak-card,
+    .lut-fav-btn,
+    .aspect-btn,
+    .transform-btn,
+    .format-pill,
+    .switch-btn,
+    .grid-toggle-btn,
+    .batch-mini-btn,
+    .batch-add-btn,
+    .darkroom-video-btn,
+    .collage-layout-btn,
+    .collage-shape-btn,
+    .collage-sticker-btn,
+    .collage-pill,
+    .collage-tf-btn,
+    .collage-zoom-btn,
+    .collage-undo-btn,
+    .collage-random-btn,
+    .collage-export-btn,
+    .collage-thumb-btn,
+    .mobile-popover-format-btn
+  ):not(:disabled):active {
+  scale: 0.96;
+}
+
+/* ==================== View transitions ====================
+   Darkroom <-> collage switch (document.startViewTransition in page.tsx). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--dur-slow);
+  animation-timing-function: var(--ease-out);
 }
 
 button,
@@ -191,7 +247,7 @@ input:focus-visible {
   font-size: 12.5px;
   font-weight: 500;
   white-space: nowrap;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .tool-btn:hover {
@@ -234,7 +290,7 @@ input:focus-visible {
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .btn-secondary:hover {
@@ -255,7 +311,7 @@ input:focus-visible {
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
-  transition: opacity 0.15s ease, transform 0.1s ease;
+  transition: opacity var(--dur-fast) var(--ease-out), transform 0.1s ease;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -542,7 +598,7 @@ input:focus-visible {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .stage-ctrl-btn:hover:not(:disabled) {
@@ -613,6 +669,36 @@ input:focus-visible {
   white-space: nowrap;
   -webkit-user-select: text;
   user-select: text;
+  animation: toast-in var(--dur-slow) var(--ease-out) both;
+}
+
+/* Slides up + fades in; on the way out slides down + fades (.leaving is set
+   ~180ms before unmount, see TOAST_EXIT_MS in page.tsx). translateX(-50%)
+   is kept in every frame because it is what centres the toast. */
+.stage-toast.leaving {
+  animation: toast-out 180ms var(--ease-in-out) both;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes toast-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
 }
 
 /* ==================== Batch Filmstrip ==================== */
@@ -665,7 +751,7 @@ input:focus-visible {
   color: var(--text-secondary);
   font-size: 11px;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .batch-mini-btn:hover:not(:disabled) {
@@ -734,7 +820,7 @@ input:focus-visible {
   overflow: hidden;
   border: 2px solid transparent;
   background: var(--bg-elevated);
-  transition: opacity 0.15s ease, border-color 0.15s ease;
+  transition: opacity var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .batch-thumb.active {
@@ -773,7 +859,7 @@ input:focus-visible {
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .batch-check:hover {
@@ -869,7 +955,7 @@ input:focus-visible {
   font-size: 12.5px;
   font-weight: 500;
   white-space: nowrap;
-  transition: all 0.15s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .cat-pill:hover {
@@ -910,7 +996,7 @@ input:focus-visible {
   background: var(--bg-elevated);
   color: var(--text-secondary);
   text-align: left;
-  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
 }
 
 .lut-card:hover {
@@ -922,6 +1008,25 @@ input:focus-visible {
   border-color: var(--accent);
   background: #22201b;
   color: var(--text-primary);
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+
+/* Selected filter: the thumbnail gives a short "settle" bounce so the eye
+   lands on the new choice while the photo crossfades to it. */
+.lut-card.active .lut-thumb-box:not(.is-loading) {
+  animation: lut-pick var(--dur-slow) var(--ease-out);
+}
+
+@keyframes lut-pick {
+  0% {
+    transform: scale(0.94);
+  }
+  60% {
+    transform: scale(1.02);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 
 .lut-thumb-box {
@@ -1073,7 +1178,7 @@ input:focus-visible {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: all 0.15s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .insp-tab:hover {
@@ -1146,32 +1251,106 @@ input:focus-visible {
   cursor: default;
 }
 
-/* Editable numeric value next to each slider label */
-.slider-num-input {
-  width: 62px;
-  flex-shrink: 0;
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.04);
+/* Changed-from-default marker next to a slider label (the number box is
+   gone; the exact value lives in the floating bubble above the thumb). */
+.slider-row-head span.changed {
   color: var(--text-primary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  outline: none;
 }
 
-.slider-num-input:focus {
+.slider-changed-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+  transform: translateY(-1px);
+  animation: dot-pop var(--dur-base) var(--ease-out);
+}
+
+@keyframes dot-pop {
+  from {
+    transform: translateY(-1px) scale(0);
+  }
+  to {
+    transform: translateY(-1px) scale(1);
+  }
+}
+
+.slider-row.is-disabled {
+  opacity: 0.45;
+}
+
+/* Track + floating value bubble. --p (0..1) is the thumb position set from
+   JS; --slider-thumb keeps the bubble centred over the thumb, which travels
+   (100% - thumb width) across the track. */
+.slider-track-wrap {
+  --slider-thumb: 14px;
+  position: relative;
+}
+
+.slider-bubble {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: calc(var(--p, 0) * (100% - var(--slider-thumb)) + var(--slider-thumb) / 2);
+  z-index: 3;
+  min-width: 30px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: #2a2d35;
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transform: translate(-50%, 4px) scale(0.92);
+  transform-origin: 50% 100%;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+/* little arrow under the bubble */
+.slider-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 7px;
+  height: 7px;
+  background: inherit;
+  border-right: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  transform: translate(-50%, -4px) rotate(45deg);
+}
+
+.slider-bubble.changed {
+  color: var(--accent);
   border-color: var(--accent-border);
 }
 
-.slider-num-input.changed {
-  color: var(--accent);
-  font-weight: 600;
+.slider-bubble.changed::after {
+  border-color: var(--accent-border);
 }
 
-.slider-num-input:disabled {
-  opacity: 0.45;
+.slider-track-wrap.dragging .slider-bubble,
+.slider-input:focus-visible + .slider-bubble {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+@media (hover: hover) {
+  .slider-track-wrap:hover .slider-input:not(:disabled) + .slider-bubble {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
 }
 
 /* Relight sliders show stored values even when the feature is off */
@@ -1252,11 +1431,16 @@ input:focus-visible {
   background: #f3f4f6;
   border: 2px solid var(--bg-panel);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
-  transition: transform 0.1s ease, background 0.15s ease;
+  transition: transform 0.1s ease, background var(--dur-fast) var(--ease-out);
 }
 
-.slider-input::-webkit-slider-thumb:hover {
+.slider-input::-webkit-slider-thumb:hover,
+.slider-track-wrap.dragging .slider-input::-webkit-slider-thumb {
   transform: scale(1.15);
+  background: var(--accent);
+}
+
+.slider-track-wrap.dragging .slider-input::-moz-range-thumb {
   background: var(--accent);
 }
 
@@ -1307,7 +1491,7 @@ input:focus-visible {
   background: var(--bg-elevated);
   color: var(--text-secondary);
   text-align: left;
-  transition: all 0.15s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .frame-option:hover {
@@ -1364,7 +1548,7 @@ input:focus-visible {
   border-radius: 999px;
   border: 0;
   background: #2f333d;
-  transition: background 0.15s ease;
+  transition: background var(--dur-fast) var(--ease-out);
   flex-shrink: 0;
 }
 
@@ -1381,7 +1565,7 @@ input:focus-visible {
   height: 18px;
   border-radius: 50%;
   background: #fff;
-  transition: transform 0.15s ease;
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .switch-btn.on::after {
@@ -1563,7 +1747,7 @@ input:focus-visible {
   inset: 0;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.16s ease;
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
 .crop-grid.visible {
@@ -1680,7 +1864,7 @@ input:focus-visible {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .aspect-btn:hover {
@@ -1714,7 +1898,7 @@ input:focus-visible {
   justify-content: center;
   gap: 6px;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .transform-btn:hover:not(:disabled) {
@@ -1778,7 +1962,7 @@ input:focus-visible {
   font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .leak-card:hover {
@@ -1828,7 +2012,7 @@ input:focus-visible {
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.14s ease;
+  transition: background var(--dur-fast) var(--ease-out);
 }
 
 .accordion-head:hover {
@@ -1851,7 +2035,7 @@ input:focus-visible {
 .accordion-chevron {
   font-size: 11px;
   color: var(--text-muted);
-  transition: transform 0.16s ease;
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .accordion-chevron.open {
@@ -1927,7 +2111,7 @@ input:focus-visible {
   border: 1.5px dashed rgba(255, 224, 150, 0.52);
   opacity: 0;
   pointer-events: none;
-  transition: border-color 0.14s ease, opacity 0.16s ease;
+  transition: border-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
 }
 
 .relight-ring.dragging {
@@ -1950,7 +2134,7 @@ input:focus-visible {
   pointer-events: auto;
   touch-action: none;
   padding: 0;
-  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  transition: transform var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 
 .relight-handle::after {
@@ -2045,7 +2229,7 @@ input:focus-visible {
   cursor: pointer;
   padding: 0;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
-  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .hscroll-arrow:hover {
@@ -2085,7 +2269,7 @@ input:focus-visible {
   font-size: 11px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .grid-toggle-btn:hover {
@@ -2117,7 +2301,7 @@ input:focus-visible {
   cursor: pointer;
   padding: 0;
   opacity: 0;
-  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+  transition: opacity var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .lut-card-wrap:hover .lut-fav-btn,
@@ -2535,6 +2719,10 @@ input:focus-visible {
     height: 18px;
   }
 
+  .slider-track-wrap {
+    --slider-thumb: 18px;
+  }
+
   .privacy-foot {
     padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   }
@@ -2592,7 +2780,7 @@ input:focus-visible {
   padding: 5px 11px;
   border-radius: 6px;
   white-space: nowrap;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .mode-switch-btn:hover {
@@ -2704,7 +2892,7 @@ input:focus-visible {
   border: 1.5px solid var(--border);
   background: #0d0f13;
   cursor: pointer;
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  transition: border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .collage-thumb-card.active {
@@ -2799,7 +2987,7 @@ input:focus-visible {
   font-size: 12px;
   font-weight: 500;
   text-align: center;
-  transition: all 0.15s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .collage-pill:hover {
@@ -2830,7 +3018,7 @@ input:focus-visible {
   aspect-ratio: 1;
   border-radius: 999px;
   border: 2px solid rgba(255, 255, 255, 0.18);
-  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  transition: transform var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 
 .collage-swatch:hover {
@@ -2861,7 +3049,7 @@ input:focus-visible {
   color: var(--text-secondary);
   font-size: 12px;
   text-align: left;
-  transition: all 0.15s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .collage-layout-btn:hover {
@@ -2891,7 +3079,7 @@ input:focus-visible {
   color: #fde68a;
   font-size: 12.5px;
   font-weight: 600;
-  transition: transform 0.12s ease, background 0.15s ease;
+  transition: transform var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 
 .collage-random-btn:hover:not(:disabled) {
@@ -3161,7 +3349,7 @@ input:focus-visible {
   box-sizing: border-box;
   cursor: pointer;
   touch-action: manipulation;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .camera-dial-reset:not(:disabled):active {
@@ -3414,7 +3602,7 @@ input:focus-visible {
     gap: 4px;
     cursor: pointer;
     touch-action: manipulation;
-    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
   }
 
   .mobile-chip-btn.active {
@@ -3643,7 +3831,7 @@ input:focus-visible {
     background: rgba(255, 255, 255, 0.04);
     display: grid;
     place-items: center;
-    transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+    transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
   }
 
   .mobile-circle-icon svg {
@@ -3811,7 +3999,7 @@ input:focus-visible {
     color: var(--text-muted);
     cursor: pointer;
     touch-action: manipulation;
-    transition: color 0.15s ease, background 0.15s ease;
+    transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
   }
 
   .mobile-nav-btn.active {
@@ -4037,7 +4225,7 @@ input:focus-visible {
     -webkit-touch-callout: none;
     -webkit-tap-highlight-color: transparent;
     touch-action: pan-x;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
   }
 
   .mobile-collage-photo-chip.active {
@@ -4201,7 +4389,7 @@ input:focus-visible {
   line-height: 1;
   cursor: pointer;
   touch-action: manipulation;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .collage-zoom-btn:hover:not(:disabled),
@@ -4246,7 +4434,7 @@ input:focus-visible {
   font-weight: 600;
   cursor: pointer;
   touch-action: manipulation;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .mobile-popover-format-btn.active {
@@ -4409,7 +4597,7 @@ input:focus-visible {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .collage-swap-btn:hover:not(:disabled) {
@@ -4561,7 +4749,7 @@ input:focus-visible {
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     border-top: 1px solid rgba(255, 255, 255, 0.10);
-    transition: opacity 0.18s ease;
+    transition: opacity var(--dur-fast) var(--ease-out);
   }
 
   /* Softly fade bottom dock & mini batch bar while dragging/panning zoomed photo */
@@ -4893,7 +5081,7 @@ input:focus-visible {
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     border-top: 1px solid rgba(255, 255, 255, 0.10);
-    transition: opacity 0.18s ease;
+    transition: opacity var(--dur-fast) var(--ease-out);
   }
 
   .studio-shell.mode-collage .studio-body.is-collage-panning .mobile-collage-dock {
@@ -4961,7 +5149,7 @@ input:focus-visible {
   border: 1.5px solid var(--border);
   background: #0d0f14;
   cursor: grab;
-  transition: border-color 0.14s ease, opacity 0.14s ease;
+  transition: border-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
 }
 
 .collage-mini-thumb.active {
@@ -5024,7 +5212,7 @@ input:focus-visible {
   font-weight: 600;
   display: grid;
   place-items: center;
-  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+  transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 
 .collage-mini-add-btn:hover {
@@ -5044,7 +5232,7 @@ input:focus-visible {
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
-  transition: all 0.14s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .collage-mini-sync-btn:hover {
@@ -5070,7 +5258,7 @@ input:focus-visible {
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
-  transition: all 0.14s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .collage-count-pill.active {
@@ -5116,7 +5304,7 @@ input:focus-visible {
   color: var(--text-secondary);
   font-size: 10px;
   font-weight: 500;
-  transition: all 0.14s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .collage-sticker-btn:hover {
@@ -5272,7 +5460,7 @@ input:focus-visible {
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
   touch-action: none;
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .collage-tf-btn.is-delete {
@@ -5357,7 +5545,7 @@ input:focus-visible {
   align-items: center;
   gap: 4px;
   cursor: pointer;
-  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+  transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 
 .collage-video-play-btn.playing {
@@ -5549,7 +5737,7 @@ input:focus-visible {
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .darkroom-video-btn:hover,
@@ -5925,7 +6113,7 @@ input:focus-visible {
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: all var(--dur-fast) var(--ease-out);
 }
 
 .collage-empty-sync-btn:hover {

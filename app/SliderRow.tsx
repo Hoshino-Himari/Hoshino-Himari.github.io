@@ -1,5 +1,6 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { parseSliderNumberInput, sliderStepValue, trackClickValue } from './slider-utils';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { clampSliderValue, formatSliderBubble, sliderStepValue, trackClickValue } from './slider-utils';
+import { easeOutCubic, prefersReducedMotion } from './motion-utils';
 
 type SliderRowProps = {
   label: string;
@@ -15,17 +16,26 @@ type SliderRowProps = {
   onRangePointerUp?: () => void;
 };
 
+/** How long the double-click "slide back to default" animation runs. */
+const RESET_ANIM_MS = 220;
+
 /**
  * One numeric slider row used by the darkroom inspector and the collage
- * inspector. The value is an editable number (click it and type), Arrow
- * keys move by one step, Shift+Arrow / PageUp / PageDown move by 10 steps,
- * and double-clicking the label restores the preset default — all of which
- * is stated in the label's tooltip and in the numeric input's tooltip, not
- * only in a footnote elsewhere on the page.
+ * inspector.
  *
- * Clicking the track no longer jumps the value straight to the click
+ * The value is shown in a floating bubble above the thumb while the slider
+ * is being dragged, hovered (mouse) or focused with the keyboard, instead of
+ * a permanent number box beside the label. Arrow keys move by one step,
+ * Shift+Arrow / PageUp / PageDown move by 10 steps, and double-clicking the
+ * label slides the value back to the preset default.
+ *
+ * Clicking the track does not jump the value straight to the click
  * position: a far click only moves 10 units toward it (see trackClickValue),
  * so a single click can never darken/brighten the photo by a large amount.
+ *
+ * While dragging, crossing the default value gives a tiny haptic tick on
+ * devices that support navigator.vibrate (Android Chrome; iOS Safari has no
+ * vibrate API, so it is simply skipped there).
  */
 export default function SliderRow({
   label,
@@ -39,24 +49,67 @@ export default function SliderRow({
   onRangePointerDown,
   onRangePointerUp,
 }: SliderRowProps) {
-  const [draft, setDraft] = useState(String(value));
-  const [editing, setEditing] = useState(false);
-  // Keep the typed draft in sync with the external value without an
-  // effect: adjust state during render (React docs pattern) when the
-  // value changes from outside while the user is not typing.
-  const [lastSyncedValue, setLastSyncedValue] = useState(value);
-  if (value !== lastSyncedValue && !editing) {
-    setLastSyncedValue(value);
-    setDraft(String(value));
-  }
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
   const isChanged = value !== defaultVal;
+  const resetRafRef = useRef<number | null>(null);
 
-  const commitDraft = () => {
-    const next = parseSliderNumberInput(draft, min, max, value, step);
-    setDraft(String(next));
-    setEditing(false);
-    if (next !== value) onChange(next);
+  useEffect(
+    () => () => {
+      if (resetRafRef.current !== null) window.cancelAnimationFrame(resetRafRef.current);
+    },
+    [],
+  );
+
+  // Safety net: if the pointer is released outside the input (some browsers
+  // do not route pointerup back to a range input), still hide the bubble.
+  useEffect(() => {
+    if (!dragging) return;
+    const stop = () => setDragging(false);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    return () => {
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+  }, [dragging]);
+
+  const cancelResetAnim = () => {
+    if (resetRafRef.current !== null) {
+      window.cancelAnimationFrame(resetRafRef.current);
+      resetRafRef.current = null;
+    }
+  };
+
+  const emit = (next: number) => {
+    const prev = value;
+    // Haptic tick when a drag crosses (or lands on) the default value.
+    if (dragging && prev !== defaultVal && (prev - defaultVal) * (next - defaultVal) <= 0) {
+      navigator.vibrate?.(8);
+    }
+    onChange(next);
+  };
+
+  const animateToDefault = () => {
+    if (disabled || defaultVal === value) return;
+    cancelResetAnim();
+    if (prefersReducedMotion()) {
+      onChange(defaultVal);
+      return;
+    }
+    const from = value;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / RESET_ANIM_MS);
+      const eased = easeOutCubic(t);
+      const next = t >= 1 ? defaultVal : clampSliderValue(from + (defaultVal - from) * eased, min, max, step);
+      onChange(next);
+      if (t < 1) {
+        resetRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        resetRafRef.current = null;
+      }
+    };
+    resetRafRef.current = window.requestAnimationFrame(tick);
   };
 
   const handleRangeKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -76,7 +129,8 @@ export default function SliderRow({
     }
     if (next !== null) {
       e.preventDefault();
-      if (next !== value) onChange(next);
+      cancelResetAnim();
+      if (next !== value) emit(next);
     }
   };
 
@@ -91,69 +145,66 @@ export default function SliderRow({
       const nativeTarget = min + Math.max(0, Math.min(1, fraction)) * (max - min);
       if (Math.abs(nativeTarget - value) > 10) {
         e.preventDefault();
-        onChange(next);
+        emit(next);
         e.currentTarget.focus();
       }
     }
   };
 
+  const endDrag = () => {
+    setDragging(false);
+    onRangePointerUp?.();
+  };
+
+  const fraction = max > min ? (Math.max(min, Math.min(max, value)) - min) / (max - min) : 0;
+  const bubbleText = formatSliderBubble(value, min, step);
+
   return (
-    <div className="slider-row">
+    <div className={`slider-row ${disabled ? 'is-disabled' : ''}`}>
       <div className="slider-row-head">
         <span
-          onDoubleClick={() => {
-            if (!disabled && defaultVal !== value) onChange(defaultVal);
-          }}
-          title="雙擊名稱恢復預設值 · 點右側數字可直接輸入 · 方向鍵 ±1，Shift+方向鍵 ±10"
+          className={isChanged ? 'changed' : undefined}
+          onDoubleClick={animateToDefault}
+          title={`目前 ${bubbleText} · 雙擊名稱恢復預設值 · 方向鍵 ±1，Shift+方向鍵 ±10`}
         >
           {label}
+          {isChanged && <i className="slider-changed-dot" aria-hidden="true" />}
         </span>
+      </div>
+      <div
+        className={`slider-track-wrap ${dragging ? 'dragging' : ''}`}
+        style={{ '--p': fraction } as CSSProperties}
+      >
         <input
-          ref={inputRef}
-          type="number"
-          className={`slider-num-input ${isChanged ? 'changed' : ''}`}
-          aria-label={`${label}數值，直接輸入`}
-          title="點一下直接輸入數值，按 Enter 確認"
+          type="range"
+          className="slider-input"
           min={min}
           max={max}
           step={step}
-          value={draft}
+          value={value}
           disabled={disabled}
-          onFocus={() => setEditing(true)}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commitDraft}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              commitDraft();
-              inputRef.current?.blur();
-            } else if (e.key === 'Escape') {
-              setDraft(String(value));
-              setEditing(false);
-              inputRef.current?.blur();
-            }
+          aria-label={label}
+          aria-valuetext={bubbleText}
+          title="拖曳調整 · 方向鍵 ±1，Shift+方向鍵 ±10 · 點軌道只會小幅移動，雙擊名稱恢復預設"
+          onChange={(e) => {
+            cancelResetAnim();
+            emit(Number(e.target.value));
           }}
+          onKeyDown={handleRangeKeyDown}
+          onPointerDown={(e) => {
+            cancelResetAnim();
+            setDragging(true);
+            onRangePointerDown?.();
+            handleTrackPointerDown(e);
+          }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onBlur={() => setDragging(false)}
         />
+        <output className={`slider-bubble ${isChanged ? 'changed' : ''}`} aria-hidden="true">
+          {bubbleText}
+        </output>
       </div>
-      <input
-        type="range"
-        className="slider-input"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        disabled={disabled}
-        aria-label={label}
-        title="拖曳調整 · 方向鍵 ±1，Shift+方向鍵 ±10 · 點軌道只會小幅移動，雙擊名稱恢復預設"
-        onChange={(e) => onChange(Number(e.target.value))}
-        onKeyDown={handleRangeKeyDown}
-        onPointerDown={(e) => {
-          onRangePointerDown?.();
-          handleTrackPointerDown(e);
-        }}
-        onPointerUp={() => onRangePointerUp?.()}
-        onPointerCancel={() => onRangePointerUp?.()}
-      />
     </div>
   );
 }
