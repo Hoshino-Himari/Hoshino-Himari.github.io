@@ -336,6 +336,24 @@ const FRAME_OPTIONS: { id: FrameStyle; title: string; sub: string }[] = [
   { id: 'cinema', title: '35mm 電影框', sub: '底片編號黑邊' },
 ];
 
+/**
+ * Wait until the browser has had a chance to paint (so progress text and a
+ * freshly added photo actually show up) before more heavy work. rAF does not
+ * fire in a background tab, so a timeout keeps the import going there too.
+ */
+function yieldToPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const go = () => {
+      if (done) return;
+      done = true;
+      window.setTimeout(resolve, 0);
+    };
+    window.requestAnimationFrame(go);
+    window.setTimeout(go, 120);
+  });
+}
+
 function makeScaledCanvas(source: CanvasImageSource, w: number, h: number, maxEdge: number): HTMLCanvasElement {
   const scale = Math.min(1, maxEdge / Math.max(w, h));
   const cw = Math.max(1, Math.round(w * scale));
@@ -492,6 +510,14 @@ export default function Home() {
   const [toastLeaving, setToastLeaving] = useState(false);
   const [toastSeq, setToastSeq] = useState(0);
   const [busyText, setBusyText] = useState('');
+  // Photo/video import progress. `committed` counts items already shown in
+  // the darkroom (the first one is shown as soon as it decodes, the rest
+  // stream in), so the UI can tell "nothing yet" from "loading the rest".
+  const [importProgress, setImportProgress] = useState<{
+    done: number;
+    total: number;
+    committed: number;
+  } | null>(null);
   const [gpuActive, setGpuActive] = useState(true);
   const [previewMaxEdge, setPreviewMaxEdge] = useState(PREVIEW_MAX_EDGE);
   const [highResVersion, setHighResVersion] = useState(0);
@@ -2047,150 +2073,178 @@ export default function Home() {
     let decodeErrorCount = 0;
     const basePreset = selectedPreset;
 
-    for (let i = 0; i < imageFiles.length; i += 1) {
-      const file = imageFiles[i];
-      setBusyText(`正在載入照片 (${i + 1}/${imageFiles.length})…`);
-      // Yield to browser so progress indicator stays responsive on large batches
-      await new Promise((r) => setTimeout(r, 0));
+    // Show each item as soon as it is decoded instead of waiting for the
+    // whole batch: on phones a 10-photo batch could leave the old screen up
+    // for many seconds, which looked like the upload had failed.
+    const importTotal = imageFiles.length + videoFiles.length;
+    let importDone = 0;
+    let committedCount = 0;
+    setImportProgress({ done: 0, total: importTotal, committed: 0 });
+    const commitLoaded = (item: PhotoItem) => {
+      loaded.push(item);
+      const isFirst = committedCount === 0;
+      committedCount += 1;
+      setPhotos((prev) => (isFirst ? [...prev.filter((p) => !p.isSample), item] : [...prev, item]));
+      if (isFirst) setActivePhotoId(item.id);
+    };
+    const bumpImportProgress = () => {
+      importDone += 1;
+      setImportProgress({ done: importDone, total: importTotal, committed: committedCount });
+    };
 
-      if (file.size > MAX_FILE_BYTES) {
-        tooLargeCount += 1;
-        continue;
-      }
+    let videoTooLargeCount = 0;
+    try {
+      for (let i = 0; i < imageFiles.length; i += 1) {
+        const file = imageFiles[i];
+        setBusyText(`正在載入照片 (${i + 1}/${imageFiles.length})…`);
+        // Let the browser paint the progress (and any photo just committed)
+        // before the next heavy decode.
+        await yieldToPaint();
 
-      try {
-        const [{ bitmap, width, height }, exif] = await Promise.all([
-          loadImageFile(file),
-          parsePhotoExif(file),
-        ]);
-        const effScale = width * height > MAX_PIXELS ? Math.sqrt(MAX_PIXELS / (width * height)) : 1;
-        const effW = Math.round(width * effScale);
-        const effH = Math.round(height * effScale);
-
-        const previewEdge = imageFiles.length === 1 || loaded.length === 0 ? previewMaxEdge : BATCH_LIGHT_PREVIEW_EDGE;
-        const preview = makeScaledCanvas(bitmap, width, height, previewEdge);
-        const thumb = makeScaledCanvas(bitmap, width, height, THUMB_MAX_EDGE);
-        const hasAlpha = canvasHasAlpha(preview);
-        const photoId = `photo-${Date.now()}-${nextIdRef.current++}`;
-        const cleanName = file.name.replace(/\.[^.]+$/, '');
-
-        if (shouldSyncCollage) {
-          const itemCanvas = makeScaledCanvas(bitmap, width, height, 2400);
-          addedCollageItems.push(
-            createCollageItemFromCanvas(
-              `collage-${photoId}`,
-              cleanName,
-              itemCanvas,
-              baseCollageIndex + addedCollageItems.length,
-            ),
-          );
+        if (file.size > MAX_FILE_BYTES) {
+          tooLargeCount += 1;
+          bumpImportProgress();
+          continue;
         }
 
-        // Immediately release full-resolution GPU/RAM bitmap; keep lightweight File handle for export
-        bitmap.close();
+        try {
+          const [{ bitmap, width, height }, exif] = await Promise.all([
+            loadImageFile(file),
+            parsePhotoExif(file),
+          ]);
+          const effScale = width * height > MAX_PIXELS ? Math.sqrt(MAX_PIXELS / (width * height)) : 1;
+          const effW = Math.round(width * effScale);
+          const effH = Math.round(height * effScale);
 
-        loaded.push({
-          id: photoId,
-          name: cleanName,
-          file,
-          width: effW,
-          height: effH,
-          preview,
-          thumb,
-          thumbUrl: hasAlpha ? thumb.toDataURL('image/png') : thumb.toDataURL('image/jpeg', 0.85),
-          hasAlpha,
-          selected: true,
-          presetId: basePreset.id,
-          adjustments: createDefaultAdjustmentsForPreset(basePreset),
-          crop: createDefaultCropState(),
-          frame: { ...DEFAULT_PHOTO_FRAME },
-          exif,
-        });
-      } catch {
-        decodeErrorCount += 1;
+          const previewEdge = imageFiles.length === 1 || loaded.length === 0 ? previewMaxEdge : BATCH_LIGHT_PREVIEW_EDGE;
+          const preview = makeScaledCanvas(bitmap, width, height, previewEdge);
+          const thumb = makeScaledCanvas(bitmap, width, height, THUMB_MAX_EDGE);
+          const hasAlpha = canvasHasAlpha(preview);
+          const photoId = `photo-${Date.now()}-${nextIdRef.current++}`;
+          const cleanName = file.name.replace(/\.[^.]+$/, '');
+
+          if (shouldSyncCollage) {
+            const itemCanvas = makeScaledCanvas(bitmap, width, height, 2400);
+            addedCollageItems.push(
+              createCollageItemFromCanvas(
+                `collage-${photoId}`,
+                cleanName,
+                itemCanvas,
+                baseCollageIndex + addedCollageItems.length,
+              ),
+            );
+          }
+
+          // Immediately release full-resolution GPU/RAM bitmap; keep lightweight File handle for export
+          bitmap.close();
+
+          commitLoaded({
+            id: photoId,
+            name: cleanName,
+            file,
+            width: effW,
+            height: effH,
+            preview,
+            thumb,
+            thumbUrl: hasAlpha ? thumb.toDataURL('image/png') : thumb.toDataURL('image/jpeg', 0.85),
+            hasAlpha,
+            selected: true,
+            presetId: basePreset.id,
+            adjustments: createDefaultAdjustmentsForPreset(basePreset),
+            crop: createDefaultCropState(),
+            frame: { ...DEFAULT_PHOTO_FRAME },
+            exif,
+          });
+        } catch {
+          decodeErrorCount += 1;
+        }
+        bumpImportProgress();
       }
+
+      // Load short video files into Darkroom (MP4 / MOV / WebM, <= 100MB)
+      for (let i = 0; i < videoFiles.length; i += 1) {
+        const vf = videoFiles[i];
+        setBusyText(`正在載入短影片 (${i + 1}/${videoFiles.length})…`);
+        await yieldToPaint();
+
+        if (vf.size > MAX_VIDEO_FILE_BYTES) {
+          videoTooLargeCount += 1;
+          bumpImportProgress();
+          continue;
+        }
+
+        const videoUrl = URL.createObjectURL(vf);
+        const videoEl = document.createElement('video');
+        videoEl.src = videoUrl;
+        videoEl.playsInline = true;
+        videoEl.setAttribute('playsinline', '');
+        videoEl.setAttribute('webkit-playsinline', '');
+        videoEl.muted = true;
+        videoEl.loop = true;
+        videoEl.preload = 'auto';
+        videoEl.crossOrigin = 'anonymous';
+
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error('video timeout')), 15000);
+            const cleanup = () => {
+              clearTimeout(timeout);
+              videoEl.onloadeddata = null;
+              videoEl.onerror = null;
+            };
+            videoEl.onloadeddata = () => {
+              cleanup();
+              resolve();
+            };
+            videoEl.onerror = () => {
+              cleanup();
+              reject(new Error('video decode failed'));
+            };
+            videoEl.load();
+          });
+
+          const vw = Math.max(1, videoEl.videoWidth || 640);
+          const vh = Math.max(1, videoEl.videoHeight || 360);
+          const preview = makeScaledCanvas(videoEl, vw, vh, 1080);
+          const thumb = makeScaledCanvas(videoEl, vw, vh, THUMB_MAX_EDGE);
+          const rawDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 5;
+          const duration = Math.max(0.5, Math.round(rawDur * 10) / 10);
+          const trimEnd = duration > MAX_VIDEO_TRIM_SEC ? 30 : Math.min(MAX_VIDEO_TRIM_SEC, duration);
+          const photoId = `video-${Date.now()}-${nextIdRef.current++}`;
+          const cleanName = vf.name.replace(/\.[^.]+$/, '');
+
+          commitLoaded({
+            id: photoId,
+            name: cleanName,
+            file: vf,
+            mediaType: 'video',
+            videoEl,
+            videoUrl,
+            duration,
+            trimStart: 0,
+            trimEnd,
+            muted: false,
+            width: vw,
+            height: vh,
+            preview,
+            thumb,
+            thumbUrl: thumb.toDataURL('image/jpeg', 0.85),
+            selected: true,
+            presetId: basePreset.id,
+            adjustments: createDefaultAdjustmentsForPreset(basePreset),
+            crop: createDefaultCropState(),
+            frame: { ...DEFAULT_PHOTO_FRAME },
+          });
+        } catch {
+          URL.revokeObjectURL(videoUrl);
+          decodeErrorCount += 1;
+        }
+        bumpImportProgress();
+      }
+    } finally {
+      setBusyText('');
+      setImportProgress(null);
     }
-
-    // Load short video files into Darkroom (MP4 / MOV / WebM, <= 100MB)
-    let videoTooLargeCount = 0;
-    for (let i = 0; i < videoFiles.length; i += 1) {
-      const vf = videoFiles[i];
-      setBusyText(`正在載入短影片 (${i + 1}/${videoFiles.length})…`);
-      await new Promise((r) => setTimeout(r, 0));
-
-      if (vf.size > MAX_VIDEO_FILE_BYTES) {
-        videoTooLargeCount += 1;
-        continue;
-      }
-
-      const videoUrl = URL.createObjectURL(vf);
-      const videoEl = document.createElement('video');
-      videoEl.src = videoUrl;
-      videoEl.playsInline = true;
-      videoEl.setAttribute('playsinline', '');
-      videoEl.setAttribute('webkit-playsinline', '');
-      videoEl.muted = true;
-      videoEl.loop = true;
-      videoEl.preload = 'auto';
-      videoEl.crossOrigin = 'anonymous';
-
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => reject(new Error('video timeout')), 15000);
-          const cleanup = () => {
-            clearTimeout(timeout);
-            videoEl.onloadeddata = null;
-            videoEl.onerror = null;
-          };
-          videoEl.onloadeddata = () => {
-            cleanup();
-            resolve();
-          };
-          videoEl.onerror = () => {
-            cleanup();
-            reject(new Error('video decode failed'));
-          };
-          videoEl.load();
-        });
-
-        const vw = Math.max(1, videoEl.videoWidth || 640);
-        const vh = Math.max(1, videoEl.videoHeight || 360);
-        const preview = makeScaledCanvas(videoEl, vw, vh, 1080);
-        const thumb = makeScaledCanvas(videoEl, vw, vh, THUMB_MAX_EDGE);
-        const rawDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 5;
-        const duration = Math.max(0.5, Math.round(rawDur * 10) / 10);
-        const trimEnd = duration > MAX_VIDEO_TRIM_SEC ? 30 : Math.min(MAX_VIDEO_TRIM_SEC, duration);
-        const photoId = `video-${Date.now()}-${nextIdRef.current++}`;
-        const cleanName = vf.name.replace(/\.[^.]+$/, '');
-
-        loaded.push({
-          id: photoId,
-          name: cleanName,
-          file: vf,
-          mediaType: 'video',
-          videoEl,
-          videoUrl,
-          duration,
-          trimStart: 0,
-          trimEnd,
-          muted: false,
-          width: vw,
-          height: vh,
-          preview,
-          thumb,
-          thumbUrl: thumb.toDataURL('image/jpeg', 0.85),
-          selected: true,
-          presetId: basePreset.id,
-          adjustments: createDefaultAdjustmentsForPreset(basePreset),
-          crop: createDefaultCropState(),
-          frame: { ...DEFAULT_PHOTO_FRAME },
-        });
-      } catch {
-        URL.revokeObjectURL(videoUrl);
-        decodeErrorCount += 1;
-      }
-    }
-    setBusyText('');
 
     const reasons: string[] = [];
     if (tooLargeCount > 0) reasons.push(`${tooLargeCount} 張照片超過 35 MB`);
@@ -2200,13 +2254,8 @@ export default function Home() {
     if (decodeErrorCount > 0) reasons.push(`${decodeErrorCount} 個檔案解碼失敗`);
 
     if (loaded.length > 0) {
-      setPhotos((prev) => {
-        // Replace sample photo when user uploads their own photos
-        const nonSample = prev.filter((p) => !p.isSample);
-        return [...nonSample, ...loaded];
-      });
-      setActivePhotoId(loaded[0].id);
-
+      // Photos were already added one by one (commitLoaded), replacing the
+      // sample photo with the first one.
       if (shouldSyncCollage && addedCollageItems.length > 0) {
         setCollageItems((prev) => {
           const nonSampleCollage = prev.filter((item) => !item.id.startsWith('collage-sample-'));
@@ -4244,7 +4293,7 @@ export default function Home() {
             {/* First-screen loading state: previously the stage and all
                 filter thumbnails were simply black for tens of seconds
                 with no hint that anything was loading. */}
-            {isInitialLoading && (
+            {isInitialLoading && !importProgress && (
               <div className="stage-loading" role="status" aria-live="polite">
                 <span className="stage-spinner" aria-hidden="true" />
                 <strong>{initialSampleFailed ? '範例照片載入失敗' : '正在載入範例照片…'}</strong>
@@ -4253,6 +4302,17 @@ export default function Home() {
                     ? '請拖放自己的照片開始修圖（支援 JPG / PNG / WebP / GIF / AVIF）'
                     : '正在載入底片街景範例與 3D LUT，請稍候'}
                 </span>
+              </div>
+            )}
+            {/* Import in progress and nothing of it on screen yet: cover the
+                old photo so it is obvious the upload is being processed. */}
+            {importProgress && importProgress.committed === 0 && (
+              <div className="stage-loading import-loading" role="status" aria-live="polite">
+                <span className="stage-spinner" aria-hidden="true" />
+                <strong>
+                  正在載入照片 {Math.min(importProgress.done + 1, importProgress.total)} / {importProgress.total}
+                </strong>
+                <span>第一張好了就會先顯示，其餘的會在背景繼續載入</span>
               </div>
             )}
             {activePhoto && isSelectedLutLoading && (
@@ -6454,6 +6514,23 @@ export default function Home() {
               ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Import progress pill: visible in every mode (darkroom or collage)
+          for the whole batch, so a slow phone never looks stuck. */}
+      {importProgress && importProgress.total > 1 && (
+        <div className="import-progress" role="status" aria-live="polite">
+          <span className="import-progress-spinner" aria-hidden="true" />
+          <span className="import-progress-text">
+            {importProgress.committed === 0 ? '正在載入照片' : '其餘照片載入中，可以先開始修圖'}
+            <b>
+              {importProgress.done} / {importProgress.total}
+            </b>
+          </span>
+          <span className="import-progress-bar" aria-hidden="true">
+            <span style={{ transform: `scaleX(${importProgress.total > 0 ? importProgress.done / importProgress.total : 0})` }} />
+          </span>
         </div>
       )}
 
