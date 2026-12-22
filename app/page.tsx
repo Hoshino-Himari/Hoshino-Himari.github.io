@@ -6540,6 +6540,10 @@ export default function Home() {
           onUploadWatermarkImage={() => watermarkInputRef.current?.click()}
           faceStatus={faceStatus}
           onEnableFaceDetect={handleEnableFaceDetect}
+          beautyBrushMode={beautyBrushMode}
+          onChangeBeautyBrushMode={setBeautyBrushMode}
+          beautyBrushSize={beautyBrushSize}
+          onChangeBeautyBrushSize={setBeautyBrushSize}
           isActiveVideo={isActiveVideo}
           videoControlsBar={
             isActiveVideo && activePhoto ? (() => {

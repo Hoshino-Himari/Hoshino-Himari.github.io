@@ -577,6 +577,11 @@ export type MobileDialDockProps = {
   // Lazy-loaded Browser AI Face Detection for Beauty tab
   faceStatus: 'idle' | 'loading' | 'detected' | 'no-face' | 'error';
   onEnableFaceDetect: () => void;
+  // Interactive canvas manual healing brush (Spot / Wrinkle)
+  beautyBrushMode?: 'none' | 'spot' | 'wrinkle';
+  onChangeBeautyBrushMode?: (mode: 'none' | 'spot' | 'wrinkle') => void;
+  beautyBrushSize?: number;
+  onChangeBeautyBrushSize?: (size: number) => void;
   // Permanent 54px mini batch filmstrip bar above the tool tray
   miniBatchBar?: React.ReactNode;
   videoControlsBar?: React.ReactNode;
@@ -634,6 +639,10 @@ export default function MobileDialDock({
   onUploadWatermarkImage,
   faceStatus,
   onEnableFaceDetect,
+  beautyBrushMode = 'none',
+  onChangeBeautyBrushMode,
+  beautyBrushSize = 20,
+  onChangeBeautyBrushSize,
   miniBatchBar = null,
   videoControlsBar = null,
 }: MobileDialDockProps) {
@@ -641,7 +650,7 @@ export default function MobileDialDock({
   const [activeRelightSub, setActiveRelightSub] = useState<RelightSubKey>('relightSubject');
   const [activeHslBand, setActiveHslBand] = useState<HslBandId>('blue');
   const [activeHslChannel, setActiveHslChannel] = useState<'hue' | 'sat'>('hue');
-  const [activeBeautyTool, setActiveBeautyTool] = useState<BeautyToolId>('beautySlim');
+  const [activeBeautyTool, setActiveBeautyTool] = useState<BeautyToolId>('beautyBlemish');
   const [activeFilmTool, setActiveFilmTool] = useState<FilmToolId>('grain');
   const [activeHalationSub, setActiveHalationSub] = useState<'intensity' | 'radius'>('intensity');
   const [frameSubTab, setFrameSubTab] = useState<'frame' | 'watermark'>('frame');
@@ -1020,70 +1029,176 @@ export default function MobileDialDock({
               )}
             </div>
 
-            {/* One-Tap Mobile Beauty Presets */}
-            <div className="mobile-chip-row" aria-label="一鍵美顏預設">
-              {BEAUTY_PRESETS.map((bp) => (
-                <button
-                  key={bp.id}
-                  type="button"
-                  className="mobile-chip-btn"
-                  disabled={!hasActivePhoto}
-                  onClick={() => {
-                    if (faceStatus === 'idle') onEnableFaceDetect();
-                    onUpdateAdjustments((prev) => ({ ...prev, ...bp.values }));
-                  }}
-                >
-                  ✦ {bp.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Horizontally Scrollable Beauty & HD Tool Buttons */}
-            <MobileHScroll className="mobile-circle-strip" role="tablist" ariaLabel="美顏與畫質項目">
-              {BEAUTY_TOOLS.map((tool) => {
-                const curVal = tool.key ? (adjustments[tool.key] ?? tool.defaultVal) : tool.defaultVal;
-                const isModified = curVal !== tool.defaultVal;
+            {/* Horizontally Scrollable Presets + Manual Brush Toggles + Reset */}
+            <MobileHScroll className="mobile-beauty-preset-strip" ariaLabel="一鍵美顏與手動點消筆">
+              {BEAUTY_PRESETS.map((bp) => {
+                const isActivePreset =
+                  (adjustments.beautyBlemish ?? 0) === (bp.values.beautyBlemish ?? 0) &&
+                  (adjustments.beautySmooth ?? 0) === (bp.values.beautySmooth ?? 0) &&
+                  (adjustments.beautyWhiten ?? 0) === (bp.values.beautyWhiten ?? 0);
                 return (
                   <button
-                    key={tool.id}
+                    key={bp.id}
                     type="button"
-                    role="tab"
-                    aria-selected={activeBeautyTool === tool.id}
-                    className={`mobile-circle-btn ${activeBeautyTool === tool.id ? 'active' : ''}`}
-                    onClick={() => setActiveBeautyTool(tool.id)}
+                    className={`mobile-chip-btn ${isActivePreset ? 'active' : ''}`}
+                    disabled={!hasActivePhoto}
+                    onClick={() => {
+                      if (faceStatus === 'idle') onEnableFaceDetect();
+                      onChangeBeautyBrushMode?.('none');
+                      onUpdateAdjustments((prev) => ({ ...prev, ...bp.values }));
+                    }}
                   >
-                    <span className="mobile-circle-icon">
-                      <ToolIcon id={tool.id} />
-                      {isModified && <i className="mobile-circle-dot" aria-label="已調整" />}
-                    </span>
-                    <span className="mobile-circle-label">{tool.label}</span>
+                    ✦ {bp.label}
                   </button>
                 );
               })}
+              {onChangeBeautyBrushMode && (
+                <>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${beautyBrushMode === 'spot' ? 'active' : ''}`}
+                    disabled={!hasActivePhoto}
+                    onClick={() => onChangeBeautyBrushMode(beautyBrushMode === 'spot' ? 'none' : 'spot')}
+                  >
+                    ● 點消筆
+                  </button>
+                  <button
+                    type="button"
+                    className={`mobile-chip-btn ${beautyBrushMode === 'wrinkle' ? 'active' : ''}`}
+                    disabled={!hasActivePhoto}
+                    onClick={() => onChangeBeautyBrushMode(beautyBrushMode === 'wrinkle' ? 'none' : 'wrinkle')}
+                  >
+                    〰 去紋筆
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="mobile-chip-btn"
+                disabled={!hasActivePhoto}
+                onClick={() => {
+                  onChangeBeautyBrushMode?.('none');
+                  onUpdateAdjustments((prev) => ({
+                    ...prev,
+                    beautyBlemish: 0,
+                    beautySmooth: 0,
+                    beautyTexture: 65,
+                    beautyWrinkle: 0,
+                    beautyDarkCircle: 0,
+                    beautyWhiten: 0,
+                    beautyRosy: 0,
+                    beautyTeeth: 0,
+                    beautyLipTint: 0,
+                    beautyBrightEyes: 0,
+                    beautySlim: 0,
+                    beautyEyes: 0,
+                    beautyHealSpots: [],
+                  }));
+                }}
+              >
+                ↺ 歸零
+              </button>
             </MobileHScroll>
 
-            {selectedBeautySpec.key && (
-              <CameraDial
-                label={selectedBeautySpec.label}
-                value={adjustments[selectedBeautySpec.key] ?? selectedBeautySpec.defaultVal}
-                min={selectedBeautySpec.min}
-                max={selectedBeautySpec.max}
-                defaultValue={selectedBeautySpec.defaultVal}
-                disabled={!hasActivePhoto}
-                onChange={(v) => {
-                  if (selectedBeautySpec.id !== 'hdEnhance' && faceStatus === 'idle' && v !== selectedBeautySpec.defaultVal) {
-                    onEnableFaceDetect();
-                  }
-                  onSliderChange(selectedBeautySpec.key!, v);
-                }}
-                onDragStart={() => {
-                  if (selectedBeautySpec.id !== 'hdEnhance' && faceStatus === 'idle') {
-                    onEnableFaceDetect();
-                  }
-                  onDialDragStart();
-                }}
-                onCommit={onDialCommit}
-              />
+            {beautyBrushMode !== 'none' ? (
+              <div className="mobile-beauty-brush-box">
+                <div className="mobile-beauty-brush-head">
+                  <span>
+                    {beautyBrushMode === 'spot'
+                      ? '點擊照片痘痘／斑點即可無痕消除'
+                      : '沿著法令紋或細紋拖曳即可淡化'}
+                  </span>
+                  <div className="mobile-beauty-brush-btns">
+                    <button
+                      type="button"
+                      className="mobile-chip-btn"
+                      disabled={(adjustments.beautyHealSpots?.length ?? 0) === 0}
+                      onClick={() =>
+                        onUpdateAdjustments((prev) => ({
+                          ...prev,
+                          beautyHealSpots: (prev.beautyHealSpots ?? []).slice(0, -1),
+                        }))
+                      }
+                    >
+                      ↶ 復原
+                    </button>
+                    <button
+                      type="button"
+                      className="mobile-chip-btn"
+                      disabled={(adjustments.beautyHealSpots?.length ?? 0) === 0}
+                      onClick={() =>
+                        onUpdateAdjustments((prev) => ({
+                          ...prev,
+                          beautyHealSpots: [],
+                        }))
+                      }
+                    >
+                      清除({adjustments.beautyHealSpots?.length ?? 0})
+                    </button>
+                  </div>
+                </div>
+                <CameraDial
+                  label="筆刷大小"
+                  value={beautyBrushSize}
+                  min={10}
+                  max={48}
+                  defaultValue={20}
+                  disabled={!hasActivePhoto}
+                  onChange={(v) => onChangeBeautyBrushSize?.(v)}
+                  onDragStart={onDialDragStart}
+                  onCommit={onDialCommit}
+                />
+              </div>
+            ) : (
+              <>
+                {/* Horizontally Scrollable Beauty & HD Tool Buttons */}
+                <MobileHScroll className="mobile-circle-strip" role="tablist" ariaLabel="美顏與畫質項目">
+                  {BEAUTY_TOOLS.map((tool) => {
+                    const curVal = tool.key ? (adjustments[tool.key] ?? tool.defaultVal) : tool.defaultVal;
+                    const isModified = curVal !== tool.defaultVal;
+                    return (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeBeautyTool === tool.id}
+                        className={`mobile-circle-btn ${activeBeautyTool === tool.id ? 'active' : ''}`}
+                        onClick={() => setActiveBeautyTool(tool.id)}
+                      >
+                        <span className="mobile-circle-icon">
+                          <ToolIcon id={tool.id} />
+                          {isModified && <i className="mobile-circle-dot" aria-label="已調整" />}
+                        </span>
+                        <span className="mobile-circle-label">{tool.label}</span>
+                      </button>
+                    );
+                  })}
+                </MobileHScroll>
+
+                {selectedBeautySpec.key && (
+                  <CameraDial
+                    label={selectedBeautySpec.label}
+                    value={adjustments[selectedBeautySpec.key] ?? selectedBeautySpec.defaultVal}
+                    min={selectedBeautySpec.min}
+                    max={selectedBeautySpec.max}
+                    defaultValue={selectedBeautySpec.defaultVal}
+                    disabled={!hasActivePhoto}
+                    onChange={(v) => {
+                      if (selectedBeautySpec.id !== 'hdEnhance' && faceStatus === 'idle' && v !== selectedBeautySpec.defaultVal) {
+                        onEnableFaceDetect();
+                      }
+                      onSliderChange(selectedBeautySpec.key!, v);
+                    }}
+                    onDragStart={() => {
+                      if (selectedBeautySpec.id !== 'hdEnhance' && faceStatus === 'idle') {
+                        onEnableFaceDetect();
+                      }
+                      onDialDragStart();
+                    }}
+                    onCommit={onDialCommit}
+                  />
+                )}
+              </>
             )}
             </>
             )}

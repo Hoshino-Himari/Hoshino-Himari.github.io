@@ -4824,8 +4824,8 @@ input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 10px;
-  min-height: 28px;
+  padding: 2px 12px 0;
+  min-height: 26px;
   font-size: 11px;
   line-height: 1.3;
   color: var(--text-secondary);
@@ -4834,6 +4834,15 @@ input:focus-visible {
 .mobile-beauty-banner span {
   flex: 1;
   min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-beauty-banner .mobile-chip-btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: 11px;
 }
 
 .mobile-beauty-banner .accent {
@@ -4842,6 +4851,63 @@ input:focus-visible {
 
 .mobile-beauty-banner .ok {
   color: #86efac;
+}
+
+.mobile-beauty-preset-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 12px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mobile-beauty-preset-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile-beauty-preset-strip .mobile-chip-btn {
+  flex-shrink: 0;
+  padding: 5px 11px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.mobile-beauty-brush-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mobile-beauty-brush-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.mobile-beauty-brush-head span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-beauty-brush-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mobile-beauty-brush-btns .mobile-chip-btn {
+  padding: 4px 9px;
+  font-size: 11px;
 }
 
 .collage-swap-btn {
