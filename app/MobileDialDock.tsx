@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import CameraDial from './CameraDial';
 import { ASPECT_PRESETS, isCropDefault, type AspectPresetId, type CropState } from './crop-utils';
 import { LIGHT_LEAK_STYLES, type LightLeakStyle, type ShaderAdjustments } from './lut-engine';
+import { BEAUTY_PRESETS } from './beauty-retouch';
 import { CATEGORY_LIST, type LutPreset, type PresetCategory } from './lut-presets';
 import { getSliderResetValue } from './slider-defaults';
 import type {
@@ -123,7 +124,20 @@ type RelightSubKey =
   | 'relightFeather';
 type HslBandId = 'blue' | 'green' | 'orange' | 'red';
 type FilmToolId = 'grain' | 'grainSize' | 'halation' | 'vignette' | 'lightLeak';
-type BeautyToolId = 'beautySlim' | 'beautyEyes' | 'beautySmooth' | 'beautyBrightEyes' | 'hdEnhance';
+type BeautyToolId =
+  | 'beautyBlemish'
+  | 'beautySmooth'
+  | 'beautyTexture'
+  | 'beautyWrinkle'
+  | 'beautyDarkCircle'
+  | 'beautyWhiten'
+  | 'beautyRosy'
+  | 'beautyTeeth'
+  | 'beautyLipTint'
+  | 'beautyBrightEyes'
+  | 'beautySlim'
+  | 'beautyEyes'
+  | 'hdEnhance';
 
 type DialToolSpec<T extends string> = {
   id: T;
@@ -192,10 +206,18 @@ const FILM_TOOLS: DialToolSpec<FilmToolId>[] = [
 ];
 
 const BEAUTY_TOOLS: DialToolSpec<BeautyToolId>[] = [
+  { id: 'beautyBlemish', label: '去痘斑', key: 'beautyBlemish', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautySmooth', label: '磨皮', key: 'beautySmooth', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautyTexture', label: '留肌理', key: 'beautyTexture', min: 15, max: 100, defaultVal: 65 },
+  { id: 'beautyWrinkle', label: '法令紋', key: 'beautyWrinkle', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautyDarkCircle', label: '黑眼圈', key: 'beautyDarkCircle', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautyWhiten', label: '提亮', key: 'beautyWhiten', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautyRosy', label: '好氣色', key: 'beautyRosy', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautyTeeth', label: '美牙', key: 'beautyTeeth', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautyLipTint', label: '唇色', key: 'beautyLipTint', min: 0, max: 100, defaultVal: 0 },
+  { id: 'beautyBrightEyes', label: '亮眼', key: 'beautyBrightEyes', min: 0, max: 100, defaultVal: 0 },
   { id: 'beautySlim', label: '瘦臉', key: 'beautySlim', min: 0, max: 100, defaultVal: 0 },
   { id: 'beautyEyes', label: '大眼', key: 'beautyEyes', min: 0, max: 100, defaultVal: 0 },
-  { id: 'beautySmooth', label: '磨皮', key: 'beautySmooth', min: 0, max: 100, defaultVal: 0 },
-  { id: 'beautyBrightEyes', label: '亮眼', key: 'beautyBrightEyes', min: 0, max: 100, defaultVal: 0 },
   { id: 'hdEnhance', label: '畫質', key: 'hdEnhance', min: 0, max: 100, defaultVal: 0 },
 ];
 
@@ -349,6 +371,65 @@ function ToolIcon({ id }: { id: LightToolId | FilmToolId | BeautyToolId }) {
           <path d="M5 19 19 5" />
           <path d="M5 13 13 5" opacity="0.65" />
           <path d="M11 19 19 11" opacity="0.65" />
+        </svg>
+      );
+    case 'beautyBlemish':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="12" r="7.5" strokeDasharray="3 2.5" />
+          <path d="M12 7.5 13 10.5 16 11.5 13 12.5 12 15.5 11 12.5 8 11.5 11 10.5 12 7.5Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'beautyTexture':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="8" cy="8" r="1.2" fill="currentColor" />
+          <circle cx="16" cy="8" r="1.2" fill="currentColor" />
+          <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+          <circle cx="8" cy="16" r="1.2" fill="currentColor" />
+          <circle cx="16" cy="16" r="1.2" fill="currentColor" />
+        </svg>
+      );
+    case 'beautyWrinkle':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M5 9c3.5-2 10.5-2 14 0" />
+          <path d="M6 15c3-1.5 9-1.5 12 0" opacity="0.6" />
+        </svg>
+      );
+    case 'beautyDarkCircle':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M4 11.5c2.2-3 5-4.5 8-4.5s5.8 1.5 8 4.5" />
+          <path d="M6.5 14.5c1.8 2 3.8 2.8 5.5 2.8s3.7-.8 5.5-2.8" strokeDasharray="2.5 2" />
+        </svg>
+      );
+    case 'beautyWhiten':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="12" cy="12" r="4.2" />
+          <path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.5 1.5M16.5 16.5 18 18M18 6l-1.5 1.5M7.5 16.5 6 18" />
+        </svg>
+      );
+    case 'beautyRosy':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="8.5" cy="13" r="3" opacity="0.85" />
+          <circle cx="15.5" cy="13" r="3" opacity="0.85" />
+        </svg>
+      );
+    case 'beautyTeeth':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 10.5c2.5 5 11.5 5 14 0" />
+          <path d="M7.5 12.2h9" />
+          <path d="M12 10.5v3.2" />
+        </svg>
+      );
+    case 'beautyLipTint':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4.5 12.5c2.5-2.8 5-3 7.5-1.4 2.5-1.6 5-1.4 7.5 1.4-2.5 3.2-5 4.3-7.5 4.3s-5-1.1-7.5-4.3Z" />
         </svg>
       );
     case 'beautySlim':
@@ -939,10 +1020,29 @@ export default function MobileDialDock({
               )}
             </div>
 
-            {/* 5 Circular Beauty & HD Tool Buttons */}
-            <div className="mobile-circle-strip centered" role="tablist" aria-label="美顏與畫質項目">
+            {/* One-Tap Mobile Beauty Presets */}
+            <div className="mobile-chip-row" aria-label="一鍵美顏預設">
+              {BEAUTY_PRESETS.map((bp) => (
+                <button
+                  key={bp.id}
+                  type="button"
+                  className="mobile-chip-btn"
+                  disabled={!hasActivePhoto}
+                  onClick={() => {
+                    if (faceStatus === 'idle') onEnableFaceDetect();
+                    onUpdateAdjustments((prev) => ({ ...prev, ...bp.values }));
+                  }}
+                >
+                  ✦ {bp.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Horizontally Scrollable Beauty & HD Tool Buttons */}
+            <MobileHScroll className="mobile-circle-strip" role="tablist" ariaLabel="美顏與畫質項目">
               {BEAUTY_TOOLS.map((tool) => {
-                const isModified = tool.key ? (adjustments[tool.key] ?? 0) > 0 : false;
+                const curVal = tool.key ? (adjustments[tool.key] ?? tool.defaultVal) : tool.defaultVal;
+                const isModified = curVal !== tool.defaultVal;
                 return (
                   <button
                     key={tool.id}
@@ -960,35 +1060,24 @@ export default function MobileDialDock({
                   </button>
                 );
               })}
-            </div>
+            </MobileHScroll>
 
             {selectedBeautySpec.key && (
               <CameraDial
                 label={selectedBeautySpec.label}
-                value={adjustments[selectedBeautySpec.key] ?? 0}
+                value={adjustments[selectedBeautySpec.key] ?? selectedBeautySpec.defaultVal}
                 min={selectedBeautySpec.min}
                 max={selectedBeautySpec.max}
-                defaultValue={0}
+                defaultValue={selectedBeautySpec.defaultVal}
                 disabled={!hasActivePhoto}
                 onChange={(v) => {
-                  if (
-                    (selectedBeautySpec.id === 'beautySlim' ||
-                      selectedBeautySpec.id === 'beautyEyes' ||
-                      selectedBeautySpec.id === 'beautyBrightEyes') &&
-                    faceStatus === 'idle' &&
-                    v > 0
-                  ) {
+                  if (selectedBeautySpec.id !== 'hdEnhance' && faceStatus === 'idle' && v !== selectedBeautySpec.defaultVal) {
                     onEnableFaceDetect();
                   }
                   onSliderChange(selectedBeautySpec.key!, v);
                 }}
                 onDragStart={() => {
-                  if (
-                    (selectedBeautySpec.id === 'beautySlim' ||
-                      selectedBeautySpec.id === 'beautyEyes' ||
-                      selectedBeautySpec.id === 'beautyBrightEyes') &&
-                    faceStatus === 'idle'
-                  ) {
+                  if (selectedBeautySpec.id !== 'hdEnhance' && faceStatus === 'idle') {
                     onEnableFaceDetect();
                   }
                   onDialDragStart();

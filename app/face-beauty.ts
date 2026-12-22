@@ -1,5 +1,7 @@
 'use client';
 
+export type Point2D = { x: number; y: number };
+
 export type FaceGeometry = {
   detected: boolean;
   /** Face center in 0..1 normalized UV space */
@@ -26,6 +28,21 @@ export type FaceGeometry = {
   mouthY: number;
   mouthRx: number;
   mouthRy: number;
+  /** Exact 468-landmark anatomical polygons (0..1 UV) for precision portrait retouching */
+  faceOval?: Point2D[];
+  leftEyePoly?: Point2D[];
+  rightEyePoly?: Point2D[];
+  leftBrowPoly?: Point2D[];
+  rightBrowPoly?: Point2D[];
+  noseWingPoly?: Point2D[];
+  outerLipPoly?: Point2D[];
+  innerMouthPoly?: Point2D[];
+  leftUnderEyePoly?: Point2D[];
+  rightUnderEyePoly?: Point2D[];
+  leftNasolabialPoly?: Point2D[];
+  rightNasolabialPoly?: Point2D[];
+  leftCheekCenter?: Point2D;
+  rightCheekCenter?: Point2D;
 };
 
 export const EMPTY_FACE_GEOMETRY: FaceGeometry = {
@@ -115,7 +132,7 @@ export async function loadFaceLandmarker(): Promise<MinimalLandmarker> {
   return landmarkerPromise;
 }
 
-function avgPts(pts: Array<{ x: number; y: number }>, indices: number[]): { x: number; y: number } {
+function avgPts(pts: Array<{ x: number; y: number }>, indices: number[]): Point2D {
   let sx = 0;
   let sy = 0;
   let count = 0;
@@ -129,6 +146,34 @@ function avgPts(pts: Array<{ x: number; y: number }>, indices: number[]): { x: n
   }
   return count > 0 ? { x: sx / count, y: sy / count } : { x: 0.5, y: 0.5 };
 }
+
+function pickPoly(pts: Array<{ x: number; y: number }>, indices: number[]): Point2D[] {
+  const out: Point2D[] = [];
+  for (const idx of indices) {
+    const p = pts[idx];
+    if (p) out.push({ x: p.x, y: p.y });
+  }
+  return out;
+}
+
+// MediaPipe 468 canonical anatomical contours
+const FACE_OVAL_IDX = [
+  10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
+  152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
+];
+const LEFT_EYE_IDX = [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7];
+const RIGHT_EYE_IDX = [362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390, 373, 374, 380, 381, 382];
+const LEFT_BROW_IDX = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];
+const RIGHT_BROW_IDX = [336, 296, 334, 293, 300, 276, 283, 282, 295, 285];
+const NOSE_WING_IDX = [98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48, 64];
+const OUTER_LIP_IDX = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146];
+const INNER_MOUTH_IDX = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95];
+// Under-eye tear-trough / dark-circle bands (between lower lashline and upper cheek)
+const LEFT_UNDER_EYE_IDX = [33, 7, 163, 144, 145, 153, 154, 155, 133, 114, 120, 119, 118, 117, 111];
+const RIGHT_UNDER_EYE_IDX = [362, 382, 381, 380, 374, 373, 390, 249, 263, 340, 346, 347, 348, 349, 343];
+// Nasolabial fold bands (from nose wing curving down outside mouth corner)
+const LEFT_NASOLABIAL_IDX = [129, 203, 206, 216, 212, 202, 204, 192, 213, 187, 207, 205, 36];
+const RIGHT_NASOLABIAL_IDX = [358, 423, 426, 436, 432, 422, 424, 416, 433, 411, 427, 425, 266];
 
 /**
  * Detects the primary frontal face on a cropped/rotated canvas and returns normalized 0..1 FaceGeometry.
@@ -213,5 +258,19 @@ export async function detectFaceGeometry(sourceCanvas: HTMLCanvasElement): Promi
     mouthY: mouthCenter.y,
     mouthRx,
     mouthRy,
+    faceOval: pickPoly(lm, FACE_OVAL_IDX),
+    leftEyePoly: pickPoly(lm, LEFT_EYE_IDX),
+    rightEyePoly: pickPoly(lm, RIGHT_EYE_IDX),
+    leftBrowPoly: pickPoly(lm, LEFT_BROW_IDX),
+    rightBrowPoly: pickPoly(lm, RIGHT_BROW_IDX),
+    noseWingPoly: pickPoly(lm, NOSE_WING_IDX),
+    outerLipPoly: pickPoly(lm, OUTER_LIP_IDX),
+    innerMouthPoly: pickPoly(lm, INNER_MOUTH_IDX),
+    leftUnderEyePoly: pickPoly(lm, LEFT_UNDER_EYE_IDX),
+    rightUnderEyePoly: pickPoly(lm, RIGHT_UNDER_EYE_IDX),
+    leftNasolabialPoly: pickPoly(lm, LEFT_NASOLABIAL_IDX),
+    rightNasolabialPoly: pickPoly(lm, RIGHT_NASOLABIAL_IDX),
+    leftCheekCenter: avgPts(lm, [118, 117, 50, 101, 205]),
+    rightCheekCenter: avgPts(lm, [347, 346, 280, 330, 425]),
   };
 }

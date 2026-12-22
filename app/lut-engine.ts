@@ -160,9 +160,33 @@ export type ShaderAdjustments = {
   // Portrait Beauty & HD Enhance (per-photo)
   beautySlim: number;         // 0..100 (face slimming warp)
   beautyEyes: number;         // 0..100 (eye enlargement warp)
-  beautySmooth: number;       // 0..100 (bilateral skin smoothing)
-  beautyBrightEyes: number;   // 0..100 (brighten eyes & under-eye area)
+  beautySmooth: number;       // 0..100 (frequency-separation skin smoothing)
+  beautyTexture: number;      // 0..100 (natural micro-pore texture retention, default 65)
+  beautyBlemish: number;      // 0..100 (auto pimple/spot/freckle removal)
+  beautyWrinkle: number;      // 0..100 (nasolabial fold & smile-line softening)
+  beautyDarkCircle: number;   // 0..100 (under-eye tear-trough & dark circle lift)
+  beautyWhiten: number;       // 0..100 (translucent skin tone evening & brightening)
+  beautyRosy: number;         // 0..100 (natural rosy cheek glow)
+  beautyTeeth: number;        // 0..100 (teeth whitening)
+  beautyLipTint: number;      // 0..100 (natural healthy lip tint)
+  beautyBrightEyes: number;   // 0..100 (brighten eyes & catchlight)
+  beautyHealSpots: BeautyHealSpot[]; // interactive canvas tap-to-heal spots & wrinkle strokes
   hdEnhance: number;          // 0..100 (lightweight denoise + multi-scale clarity/HD)
+};
+
+export type BeautyHealSpot = {
+  id: string;
+  mode: 'spot' | 'wrinkle';
+  /** Normalized 0..1 coordinates on the cropped image */
+  x: number;
+  y: number;
+  /** Optional end point for wrinkle strokes (0..1) */
+  x2?: number;
+  y2?: number;
+  /** Radius normalized to image short edge (e.g. 0.012..0.055) */
+  radius: number;
+  /** 0..1 strength */
+  strength: number;
 };
 
 export type HalationMode = 'halation' | 'promist';
@@ -213,7 +237,16 @@ export const DEFAULT_SHADER_ADJUSTMENTS: ShaderAdjustments = {
   beautySlim: 0,
   beautyEyes: 0,
   beautySmooth: 0,
+  beautyTexture: 65,
+  beautyBlemish: 0,
+  beautyWrinkle: 0,
+  beautyDarkCircle: 0,
+  beautyWhiten: 0,
+  beautyRosy: 0,
+  beautyTeeth: 0,
+  beautyLipTint: 0,
   beautyBrightEyes: 0,
+  beautyHealSpots: [],
   hdEnhance: 0,
 };
 

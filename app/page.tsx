@@ -69,11 +69,18 @@ import {
   exportCubeLutString,
   LIGHT_LEAK_STYLES,
   parseCubeLut,
+  type BeautyHealSpot,
   type LightLeakStyle,
   type Lut3D,
   type RelightShape,
   type ShaderAdjustments,
 } from './lut-engine';
+import {
+  BEAUTY_PRESETS,
+  getBeautyRetouchCacheKey,
+  hasActiveCpuBeauty,
+  renderPortraitRetouchCanvas,
+} from './beauty-retouch';
 import {
   BUILTIN_PRESETS,
   CATEGORY_LIST,
@@ -321,11 +328,25 @@ const FILM_SLIDERS: SliderSpec[] = [
   { key: 'vignette', label: '光學暗角 Vignette', min: 0, max: 100, defaultVal: 0 },
 ];
 
-const BEAUTY_SLIDERS: SliderSpec[] = [
+const BEAUTY_SKIN_SLIDERS: SliderSpec[] = [
+  { key: 'beautyBlemish', label: '自動去痘去斑 Blemish Clear', min: 0, max: 100, defaultVal: 0 },
+  { key: 'beautySmooth', label: '高低頻磨皮 Skin Smooth', min: 0, max: 100, defaultVal: 0 },
+  { key: 'beautyTexture', label: '真實肌理保留 Texture Keep', min: 15, max: 100, defaultVal: 65 },
+  { key: 'beautyWrinkle', label: '淡化法令紋／細紋 Wrinkle Soft', min: 0, max: 100, defaultVal: 0 },
+  { key: 'beautyDarkCircle', label: '淡化黑眼圈／淚溝 Under-Eye', min: 0, max: 100, defaultVal: 0 },
+];
+
+const BEAUTY_TONE_SLIDERS: SliderSpec[] = [
+  { key: 'beautyWhiten', label: '勻膚去黃提亮 Skin Brighten', min: 0, max: 100, defaultVal: 0 },
+  { key: 'beautyRosy', label: '自然好氣色腮紅 Rosy Glow', min: 0, max: 100, defaultVal: 0 },
+];
+
+const BEAUTY_FACE_SLIDERS: SliderSpec[] = [
+  { key: 'beautyTeeth', label: '微笑牙齒美白 Teeth Whiten', min: 0, max: 100, defaultVal: 0 },
+  { key: 'beautyLipTint', label: '自然水潤唇色 Lip Tint', min: 0, max: 100, defaultVal: 0 },
+  { key: 'beautyBrightEyes', label: '亮眼眼神光 Bright Eyes', min: 0, max: 100, defaultVal: 0 },
   { key: 'beautySlim', label: '自然瘦臉 Face Slim', min: 0, max: 100, defaultVal: 0 },
   { key: 'beautyEyes', label: '自然大眼 Eye Enlarge', min: 0, max: 100, defaultVal: 0 },
-  { key: 'beautySmooth', label: '自然磨皮 Skin Smooth', min: 0, max: 100, defaultVal: 0 },
-  { key: 'beautyBrightEyes', label: '亮眼提氣色 Bright Eyes', min: 0, max: 100, defaultVal: 0 },
   { key: 'hdEnhance', label: '畫質增強 HD Enhance', min: 0, max: 100, defaultVal: 0 },
 ];
 
@@ -526,6 +547,10 @@ export default function Home() {
   const [faceAiEnabled, setFaceAiEnabled] = useState(false);
   const [faceStatus, setFaceStatus] = useState<'idle' | 'loading' | 'detected' | 'no-face' | 'error'>('idle');
   const [faceVersion, setFaceVersion] = useState(0);
+  const [beautyBrushMode, setBeautyBrushMode] = useState<'none' | 'spot' | 'wrinkle'>('none');
+  const [beautyBrushSize, setBeautyBrushSize] = useState(20); // 10..48 -> 0.010..0.048 of short edge
+  const [beautyBrushHover, setBeautyBrushHover] = useState<{ x: number; y: number } | null>(null);
+  const [beautyWrinkleStroke, setBeautyWrinkleStroke] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [exportUpscale2x, setExportUpscale2x] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -547,6 +572,8 @@ export default function Home() {
 
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const geomCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const beautyCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const beautyCacheKeyRef = useRef<string>('');
   const glRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbRendererRef = useRef<WebGLLutRenderer | null>(null);
   const thumbCanvasMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
@@ -1491,9 +1518,39 @@ export default function Home() {
       const cachedLut = getCachedPresetLut(selectedPreset);
       const lut = cachedLut ?? getPresetLut(selectedPreset);
       const lutKey = `${selectedPreset.id}:${cachedLut ? 'ready' : 'loading'}`;
+      const cropCacheKey = getCropCacheKey(activeCrop);
       const activeFaceGeom = !isCropMode
-        ? (faceCacheRef.current.get(`${activePhoto.id}:${getCropCacheKey(activeCrop)}`) ?? EMPTY_FACE_GEOMETRY)
+        ? (faceCacheRef.current.get(`${activePhoto.id}:${cropCacheKey}`) ?? EMPTY_FACE_GEOMETRY)
         : EMPTY_FACE_GEOMETRY;
+
+      // Apply CPU Portrait Retouch (Frequency Separation, Auto Blemish, Wrinkles, Whitening, Teeth, Manual Brush)
+      let renderSource: HTMLCanvasElement = sourceCanvas;
+      const cpuBeautyActive = !isCropMode && hasActiveCpuBeauty(adjustments);
+      if (cpuBeautyActive) {
+        const retouchKey = `${getBeautyRetouchCacheKey(activePhoto.id, cropCacheKey, adjustments, activeFaceGeom)}@${sourceCanvas.width}x${sourceCanvas.height}`;
+        if (!beautyCanvasRef.current) {
+          beautyCanvasRef.current = document.createElement('canvas');
+        }
+        if (beautyCacheKeyRef.current !== retouchKey) {
+          renderPortraitRetouchCanvas(
+            sourceCanvas,
+            sourceCanvas.width,
+            sourceCanvas.height,
+            adjustments,
+            activeFaceGeom,
+            beautyCanvasRef.current,
+          );
+          beautyCacheKeyRef.current = retouchKey;
+          renderer.invalidateSource();
+        }
+        renderSource = beautyCanvasRef.current;
+      } else if (beautyCacheKeyRef.current !== '') {
+        beautyCacheKeyRef.current = '';
+        renderer.invalidateSource();
+      }
+      const glAdjustments: ShaderAdjustments = cpuBeautyActive
+        ? { ...adjustments, beautySmooth: 0 }
+        : adjustments;
 
       // Filter switch → crossfade old look into new look over LUT_FADE_MS.
       // Only when the LUT changes on the same photo; switching photos snaps.
@@ -1514,12 +1571,12 @@ export default function Home() {
       if (fade && fadeMix >= 1) lutFadeRef.current = null;
 
       renderer.render(
-        sourceCanvas,
-        sourceCanvas.width,
-        sourceCanvas.height,
+        renderSource,
+        renderSource.width,
+        renderSource.height,
         lut,
         lutKey,
-        adjustments,
+        glAdjustments,
         activeFaceGeom,
         lutFade,
       );
@@ -2739,10 +2796,25 @@ export default function Home() {
         (photo.adjustments.beautySlim ?? 0) > 0 ||
         (photo.adjustments.beautyEyes ?? 0) > 0 ||
         (photo.adjustments.beautyBrightEyes ?? 0) > 0 ||
-        (photo.adjustments.beautySmooth ?? 0) > 0;
+        (photo.adjustments.beautySmooth ?? 0) > 0 ||
+        (photo.adjustments.beautyBlemish ?? 0) > 0 ||
+        (photo.adjustments.beautyWrinkle ?? 0) > 0 ||
+        (photo.adjustments.beautyDarkCircle ?? 0) > 0 ||
+        (photo.adjustments.beautyWhiten ?? 0) > 0 ||
+        (photo.adjustments.beautyRosy ?? 0) > 0 ||
+        (photo.adjustments.beautyTeeth ?? 0) > 0 ||
+        (photo.adjustments.beautyLipTint ?? 0) > 0;
       const exportFaceGeom = needsFaceForExport
         ? await detectAndCacheFace(photo, true)
         : EMPTY_FACE_GEOMETRY;
+
+      const exportCpuBeauty = hasActiveCpuBeauty(photo.adjustments);
+      if (exportCpuBeauty) {
+        source = renderPortraitRetouchCanvas(source, outW, outH, photo.adjustments, exportFaceGeom);
+      }
+      const exportGlAdj: ShaderAdjustments = exportCpuBeauty
+        ? { ...photo.adjustments, beautySmooth: 0 }
+        : photo.adjustments;
 
       renderer.invalidateSource();
       renderer.render(
@@ -2751,7 +2823,7 @@ export default function Home() {
         outH,
         lut,
         `${photoPreset.id}:export`,
-        photo.adjustments,
+        exportGlAdj,
         exportFaceGeom,
       );
 
@@ -3648,12 +3720,52 @@ export default function Home() {
     setCropDrag(handle);
   };
 
-  // Split divider, crop box, radial relight handle, & zoom-pan pointer handlers
+  const isBeautyBrushActive =
+    inspectorTab === 'beauty' &&
+    beautyBrushMode !== 'none' &&
+    !isCropMode &&
+    !isActiveVideo &&
+    !peekOriginal &&
+    !!activePhoto;
+
+  // Split divider, crop box, radial relight handle, beauty brush, & zoom-pan pointer handlers
   const handleStagePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (pinchRef.current || zoom <= 1 || e.button !== 0 || draggingSplit || cropDrag || draggingRelight) return;
+    if (pinchRef.current || e.button !== 0 || draggingSplit || cropDrag || draggingRelight) return;
     if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .crop-box, .crop-handle, .relight-handle')) {
       return;
     }
+
+    // Interactive Beauty Brush: Spot Healing Tap or Wrinkle Softener Stroke
+    if (isBeautyBrushActive && stageWrapperRef.current) {
+      const rect = stageWrapperRef.current.getBoundingClientRect();
+      const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+      const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+      if (nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        if (beautyBrushMode === 'spot') {
+          const newSpot: BeautyHealSpot = {
+            id: `spot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            mode: 'spot',
+            x: Math.round(nx * 10000) / 10000,
+            y: Math.round(ny * 10000) / 10000,
+            radius: Math.round(beautyBrushSize) / 1000,
+            strength: 0.96,
+          };
+          updateActivePhoto((p) => ({
+            ...p,
+            adjustments: {
+              ...p.adjustments,
+              beautyHealSpots: [...(p.adjustments.beautyHealSpots ?? []), newSpot],
+            },
+          }));
+        } else if (beautyBrushMode === 'wrinkle') {
+          setBeautyWrinkleStroke({ x1: nx, y1: ny, x2: nx, y2: ny });
+        }
+        return;
+      }
+    }
+
+    if (zoom <= 1) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     panStartRef.current = {
       clientX: e.clientX,
@@ -3666,6 +3778,31 @@ export default function Home() {
 
   const handleStagePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (pinchRef.current) return;
+    if (isBeautyBrushActive && stageWrapperRef.current) {
+      const rect = stageWrapperRef.current.getBoundingClientRect();
+      const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+      const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+      if (nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1) {
+        setBeautyBrushHover({ x: nx, y: ny });
+      } else {
+        setBeautyBrushHover(null);
+      }
+      if (beautyWrinkleStroke) {
+        setBeautyWrinkleStroke((prev) =>
+          prev
+            ? {
+                ...prev,
+                x2: Math.max(0, Math.min(1, nx)),
+                y2: Math.max(0, Math.min(1, ny)),
+              }
+            : null,
+        );
+        return;
+      }
+    } else if (beautyBrushHover) {
+      setBeautyBrushHover(null);
+    }
+
     if (draggingRelight && stageWrapperRef.current) {
       const rect = stageWrapperRef.current.getBoundingClientRect();
       const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / Math.max(1, rect.width)));
@@ -3724,6 +3861,27 @@ export default function Home() {
   };
 
   const handleStagePointerUp = () => {
+    if (beautyWrinkleStroke) {
+      const s = beautyWrinkleStroke;
+      setBeautyWrinkleStroke(null);
+      const newStroke: BeautyHealSpot = {
+        id: `wrinkle-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        mode: 'wrinkle',
+        x: Math.round(s.x1 * 10000) / 10000,
+        y: Math.round(s.y1 * 10000) / 10000,
+        x2: Math.round(s.x2 * 10000) / 10000,
+        y2: Math.round(s.y2 * 10000) / 10000,
+        radius: Math.round(beautyBrushSize) / 1000,
+        strength: 0.78,
+      };
+      updateActivePhoto((p) => ({
+        ...p,
+        adjustments: {
+          ...p.adjustments,
+          beautyHealSpots: [...(p.adjustments.beautyHealSpots ?? []), newStroke],
+        },
+      }));
+    }
     if (draggingRelight) setDraggingRelight(false);
     if (cropDrag) {
       setCropDrag(null);
@@ -3734,7 +3892,7 @@ export default function Home() {
   };
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (isCropMode) return;
+    if (isCropMode || isBeautyBrushActive) return;
     if ((e.target as HTMLElement).closest('.stage-controls, .split-divider, .relight-handle')) return;
     if (zoom > 1.05 || zoom < 0.95) {
       resetZoom();
@@ -4413,6 +4571,43 @@ export default function Home() {
                             setDraggingRelight(true);
                           }}
                         />
+                      </div>
+                    );
+                  })()}
+
+                  {/* Interactive Beauty Brush Cursor & Wrinkle Stroke Guide */}
+                  {isBeautyBrushActive && (beautyBrushHover || beautyWrinkleStroke) && (() => {
+                    const dims = getCroppedDimensions(activePhoto.width, activePhoto.height, activeCrop);
+                    const shortEdge = Math.min(dims.width, dims.height);
+                    const rxPct = ((beautyBrushSize / 1000) * shortEdge / Math.max(1, dims.width)) * 200;
+                    const ryPct = ((beautyBrushSize / 1000) * shortEdge / Math.max(1, dims.height)) * 200;
+                    return (
+                      <div className="beauty-brush-overlay" aria-hidden="true">
+                        {beautyBrushHover && (
+                          <div
+                            className={`beauty-brush-cursor ${beautyBrushMode}`}
+                            style={{
+                              left: `${(beautyBrushHover.x * 100).toFixed(2)}%`,
+                              top: `${(beautyBrushHover.y * 100).toFixed(2)}%`,
+                              width: `${rxPct.toFixed(2)}%`,
+                              height: `${ryPct.toFixed(2)}%`,
+                            }}
+                          />
+                        )}
+                        {beautyWrinkleStroke && (
+                          <svg className="beauty-wrinkle-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+                            <line
+                              x1={beautyWrinkleStroke.x1 * 100}
+                              y1={beautyWrinkleStroke.y1 * 100}
+                              x2={beautyWrinkleStroke.x2 * 100}
+                              y2={beautyWrinkleStroke.y2 * 100}
+                              stroke="rgba(255, 224, 166, 0.9)"
+                              strokeWidth="0.65"
+                              strokeDasharray="1.5 1"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        )}
                       </div>
                     );
                   })()}
@@ -5438,7 +5633,7 @@ export default function Home() {
                   <div className="beauty-notice-box">
                     <strong>本機 AI 人像精修（100% 離線運算）</strong>
                     <p>
-                      初次使用人像美顏需下載約 4MB 本機 AI 模型，載入約需數秒（載入後會自動快取加速；所有照片 100% 僅在你的裝置處理，絕不上傳）。
+                      採用 468 特徵點精準保護眼鏡框、鼻翼、髮絲與下顎線，支援高低頻保留肌理磨皮、自動去痘去斑、淡化法令紋／黑眼圈、牙齒美白與手動點消筆（照片 100% 本機處理，絕不上傳）。
                     </p>
                     {faceStatus === 'idle' && (
                       <button
@@ -5447,18 +5642,18 @@ export default function Home() {
                         disabled={!activePhoto}
                         onClick={handleEnableFaceDetect}
                       >
-                        ✦ 啟用本機 AI 人臉偵測（瘦臉／大眼）
+                        ✦ 啟用本機 AI 人臉偵測（468 點精準修圖）
                       </button>
                     )}
                     {faceStatus === 'loading' && (
                       <div className="beauty-status-pill loading">⏳ 正在下載並初始化本機 AI 模型（約 4MB）…</div>
                     )}
                     {faceStatus === 'detected' && (
-                      <div className="beauty-status-pill ok">✓ 已偵測到人臉（468 特徵點已對齊）</div>
+                      <div className="beauty-status-pill ok">✓ 已偵測到人臉（468 特徵點精準對齊）</div>
                     )}
                     {faceStatus === 'no-face' && (
                       <div className="beauty-status-pill warn">
-                        未偵測到正面人臉，瘦臉與大眼暫不套用（自然磨皮與畫質增強仍可使用）
+                        未偵測到正面人臉，五官微調暫不套用（去痘、磨皮、美白與手動點消筆仍可使用）
                       </div>
                     )}
                     {faceStatus === 'error' && (
@@ -5468,14 +5663,158 @@ export default function Home() {
                     )}
                   </div>
 
-                  {!gpuActive && (
-                    <div className="beauty-status-pill warn">WebGL 不可用，人像美顏已停用（色調與 LUT 仍可用 CPU 預覽）</div>
-                  )}
+                  {/* One-Tap Beauty Presets */}
+                  <div className="beauty-section-block">
+                    <div className="beauty-section-head">
+                      <span className="control-label">一鍵美顏預設 Beauty Presets</span>
+                      <button
+                        type="button"
+                        className="beauty-mini-link"
+                        disabled={!activePhoto}
+                        onClick={() => {
+                          updateActivePhoto((p) => ({
+                            ...p,
+                            adjustments: {
+                              ...p.adjustments,
+                              beautyBlemish: 0,
+                              beautySmooth: 0,
+                              beautyTexture: 65,
+                              beautyWrinkle: 0,
+                              beautyDarkCircle: 0,
+                              beautyWhiten: 0,
+                              beautyRosy: 0,
+                              beautyTeeth: 0,
+                              beautyLipTint: 0,
+                              beautyBrightEyes: 0,
+                              beautySlim: 0,
+                              beautyEyes: 0,
+                              beautyHealSpots: [],
+                            },
+                          }));
+                          showToast('已重設全部美顏與手動點修');
+                        }}
+                      >
+                        ↺ 歸零
+                      </button>
+                    </div>
+                    <div className="beauty-preset-grid">
+                      {BEAUTY_PRESETS.map((bp) => (
+                        <button
+                          key={bp.id}
+                          type="button"
+                          className="beauty-preset-btn"
+                          title={bp.desc}
+                          disabled={!activePhoto}
+                          onClick={() => {
+                            if (faceStatus === 'idle') handleEnableFaceDetect();
+                            updateActivePhoto((p) => ({
+                              ...p,
+                              adjustments: {
+                                ...p.adjustments,
+                                ...bp.values,
+                              },
+                            }));
+                            showToast(`已套用「${bp.label}」美顏預設`);
+                          }}
+                        >
+                          <span className="beauty-preset-title">{bp.label}</span>
+                          <span className="beauty-preset-sub">{bp.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Interactive Canvas Manual Healing Brush */}
+                  <div className="beauty-section-block">
+                    <div className="beauty-section-head">
+                      <span className="control-label">手動點消筆 Manual Heal Brush</span>
+                      {(adjustments.beautyHealSpots?.length ?? 0) > 0 && (
+                        <span className="beauty-count-badge">{adjustments.beautyHealSpots?.length} 筆</span>
+                      )}
+                    </div>
+                    <div className="beauty-brush-row">
+                      <button
+                        type="button"
+                        className={`aspect-btn ${beautyBrushMode === 'none' ? 'active' : ''}`}
+                        onClick={() => setBeautyBrushMode('none')}
+                      >
+                        關閉
+                      </button>
+                      <button
+                        type="button"
+                        className={`aspect-btn ${beautyBrushMode === 'spot' ? 'active' : ''}`}
+                        disabled={!activePhoto}
+                        onClick={() => setBeautyBrushMode((m) => (m === 'spot' ? 'none' : 'spot'))}
+                      >
+                        ✦ 點消痘痘
+                      </button>
+                      <button
+                        type="button"
+                        className={`aspect-btn ${beautyBrushMode === 'wrinkle' ? 'active' : ''}`}
+                        disabled={!activePhoto}
+                        onClick={() => setBeautyBrushMode((m) => (m === 'wrinkle' ? 'none' : 'wrinkle'))}
+                      >
+                        〰 去紋筆
+                      </button>
+                    </div>
+                    {beautyBrushMode !== 'none' && (
+                      <div className="beauty-brush-panel">
+                        <p className="beauty-brush-hint">
+                          {beautyBrushMode === 'spot'
+                            ? '直接在照片上點擊任何痘痘、斑點或雜點即可無痕消除（保留周圍真實肌理）'
+                            : '在照片上沿著法令紋、眼下細紋或抬頭紋拖曳，即可自然淡化暗溝'}
+                        </p>
+                        <SliderRow
+                          label="筆刷大小 Brush Size"
+                          value={beautyBrushSize}
+                          min={10}
+                          max={48}
+                          defaultVal={20}
+                          onChange={(v) => setBeautyBrushSize(v)}
+                        />
+                        <div className="beauty-brush-actions">
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={(adjustments.beautyHealSpots?.length ?? 0) === 0}
+                            onClick={() => {
+                              updateActivePhoto((p) => ({
+                                ...p,
+                                adjustments: {
+                                  ...p.adjustments,
+                                  beautyHealSpots: (p.adjustments.beautyHealSpots ?? []).slice(0, -1),
+                                },
+                              }));
+                            }}
+                          >
+                            ↶ 復原上一筆
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={(adjustments.beautyHealSpots?.length ?? 0) === 0}
+                            onClick={() => {
+                              updateActivePhoto((p) => ({
+                                ...p,
+                                adjustments: {
+                                  ...p.adjustments,
+                                  beautyHealSpots: [],
+                                },
+                              }));
+                            }}
+                          >
+                            清除手動點修
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Categorized Pro Sliders */}
+                  <div className="beauty-group-title">肌膚修瑕 Skin &amp; Blemish</div>
                   <div className="slider-group">
-                    {BEAUTY_SLIDERS.map((s) => {
+                    {BEAUTY_SKIN_SLIDERS.map((s) => {
                       const val = adjustments[s.key] ?? s.defaultVal;
-                      const needsFace =
-                        s.key === 'beautySlim' || s.key === 'beautyEyes' || s.key === 'beautyBrightEyes';
                       return (
                         <SliderRow
                           key={s.key}
@@ -5484,9 +5823,65 @@ export default function Home() {
                           min={s.min}
                           max={s.max}
                           defaultVal={s.defaultVal}
-                          disabled={!gpuActive}
+                          disabled={!activePhoto}
                           onChange={(nextVal) => {
-                            if (needsFace && faceStatus === 'idle' && nextVal > 0) {
+                            if (faceStatus === 'idle' && nextVal !== s.defaultVal) {
+                              handleEnableFaceDetect();
+                            }
+                            handleSliderChange(s.key, nextVal);
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  <div className="beauty-group-title">膚色與氣色 Tone &amp; Glow</div>
+                  <div className="slider-group">
+                    {BEAUTY_TONE_SLIDERS.map((s) => {
+                      const val = adjustments[s.key] ?? s.defaultVal;
+                      return (
+                        <SliderRow
+                          key={s.key}
+                          label={s.label}
+                          value={val}
+                          min={s.min}
+                          max={s.max}
+                          defaultVal={s.defaultVal}
+                          disabled={!activePhoto}
+                          onChange={(nextVal) => {
+                            if (faceStatus === 'idle' && nextVal > 0) {
+                              handleEnableFaceDetect();
+                            }
+                            handleSliderChange(s.key, nextVal);
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  <div className="beauty-group-title">五官與微笑精修 Face &amp; Smile</div>
+                  {!gpuActive && (
+                    <div className="beauty-status-pill warn">WebGL 不可用，瘦臉／大眼／亮眼已停用（去痘、磨皮、美白、牙齒美白仍可用）</div>
+                  )}
+                  <div className="slider-group">
+                    {BEAUTY_FACE_SLIDERS.map((s) => {
+                      const val = adjustments[s.key] ?? s.defaultVal;
+                      const needsGpu =
+                        s.key === 'beautySlim' ||
+                        s.key === 'beautyEyes' ||
+                        s.key === 'beautyBrightEyes' ||
+                        s.key === 'hdEnhance';
+                      return (
+                        <SliderRow
+                          key={s.key}
+                          label={s.label}
+                          value={val}
+                          min={s.min}
+                          max={s.max}
+                          defaultVal={s.defaultVal}
+                          disabled={!activePhoto || (needsGpu && !gpuActive)}
+                          onChange={(nextVal) => {
+                            if (faceStatus === 'idle' && nextVal > 0 && s.key !== 'hdEnhance') {
                               handleEnableFaceDetect();
                             }
                             handleSliderChange(s.key, nextVal);
